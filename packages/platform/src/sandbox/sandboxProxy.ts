@@ -582,6 +582,12 @@ export class SandboxNetworkProxy {
           }
           res.end(`Upstream proxy error: ${err.message}\n`)
         })
+        res.once('close', () => {
+          if (!res.writableEnded) {
+            proxyReq.destroy()
+            dialed.socket.destroy()
+          }
+        })
         req.pipe(proxyReq)
       } catch (error) {
         if (!res.headersSent) res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' })
@@ -621,6 +627,8 @@ export class SandboxNetworkProxy {
       }
       const upstream = dialed.socket
       upstream.on('error', () => socket.destroy())
+      socket.once('close', () => upstream.destroy())
+      upstream.once('close', () => socket.destroy())
       socket.write('HTTP/1.1 200 Connection Established\r\n\r\n')
       if (head && head.length > 0) upstream.write(head)
       upstream.pipe(socket)
