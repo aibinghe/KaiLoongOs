@@ -184,6 +184,102 @@ function matchesAnyPathBoundary(target: string, boundaries?: readonly string[]):
   return false
 }
 
+type FsKindResolver = (
+  target: string | undefined,
+  defaultKind: 'filesystem-write' | 'filesystem-read',
+) => 'filesystem-write' | 'filesystem-read'
+
+interface StderrViolationRule {
+  readonly pattern: RegExp
+  extract(
+    match: RegExpExecArray,
+    line: string,
+    resolveFsKind: FsKindResolver,
+  ): { kind: PlatformSandboxViolationKind; operation: string; target?: string } | null
+}
+
+const STDERR_VIOLATION_RULES: readonly StderrViolationRule[] = [
+  {
+    // 1. FluxOs Sandbox Network Proxy explicit block line
+    pattern: /Connection blocked by FluxOs OS sandbox network policy:\s*([^\r\n]+)/i,
+    extract: match => {
+      const detail = match[1] || ''
+      const domainMatch = /Domain\s+"([^"]+)"/i.exec(detail)
+      return { kind: 'network', operation: 'proxy-connect', target: domainMatch?.[1] || detail.trim() }
+    },
+  },
+  {
+    // 2. Node.js / Python / Rust structured errno line (e.g. `EPERM: operation not permitted, open '/path'`)
+    pattern: /\b(EPERM|EROFS|EACCES):\s*[^,]+,\s*([a-z0-9_]+)\s+['"]([^'"]+)['"]/i,
+    extract: (match, _line, resolveFsKind) => {
+      const code = (match[1] || '').toUpperCase()
+      const verb = (match[2] || 'io').toLowerCase()
+      const target = match[3]
+      const defaultKind: 'filesystem-write' | 'filesystem-read' = code === 'EROFS'
+        ? 'filesystem-write'
+        : (READ_SYSCALL_VERBS.has(verb) ? 'filesystem-read' : 'filesystem-write')
+      const kind = code === 'EROFS' ? 'filesystem-write' : resolveFsKind(target, defaultKind)
+      return { kind, operation: `fs-${verb}-denied`, target }
+    },
+  },
+  {
+    // 3. PowerShell / .NET ACL denial (`Access to the path 'C:\...' is denied`)
+    pattern: /Access to the path\s+['"]([^'"]+)['"]\s+is denied/i,
+    extract: (match, _line, resolveFsKind) => ({
+      kind: resolveFsKind(match[1], 'filesystem-write'),
+      operation: 'acl-write-denied',
+      target: match[1],
+    }),
+  },
+  {
+    // 4. Coreutils `cannot create directory / touch / remove`
+    pattern: /\bcannot\s+(create directory|create|touch|remove|unlink|move|open)\s+['"`]?([^'"`:\r\n]+)['"`]?:\s*(?:Read-only file system|Operation not permitted|Permission denied|Access is denied)/i,
+    extract: (match, _line, resolveFsKind) => {
+      const defaultKind = (match[1] || '').toLowerCase() === 'open' ? 'filesystem-read' : 'filesystem-write'
+      return { kind: resolveFsKind(match[2], defaultKind), operation: 'fs-write-denied', target: match[2] }
+    },
+  },
+  {
+    // 5a. Zsh reversed format (`zsh:1: operation not permitted: .git/hooks/pre-commit`)
+    pattern: /(?:read-only file system|operation not permitted):\s*([^\r\n]+)/i,
+    extract: (match, line, resolveFsKind) => {
+      const target = match[1]?.trim()
+      if (/^(?:read-only file system|operation not permitted)/i.test(target || '')) return null
+      const kind = /read-only file system/i.test(line) ? 'filesystem-write' : resolveFsKind(target, 'filesystem-write')
+      return { kind, operation: kind === 'filesystem-read' ? 'fs-read-denied' : 'fs-write-denied', target }
+    },
+  },
+  {
+    // 5b. Zsh reversed permission denied (`zsh:1: permission denied: /path`)
+    pattern: /permission denied:\s*([^\r\n]+)/i,
+    extract: (match, _line, resolveFsKind) => {
+      const target = match[1]?.trim()
+      const kind = resolveFsKind(target, 'filesystem-read')
+      return { kind, operation: kind === 'filesystem-write' ? 'fs-write-denied' : 'fs-permission-denied', target }
+    },
+  },
+  {
+    // 6. Standard POSIX `<tool>: <path>: Operation not permitted / Read-only file system / Access is denied`
+    pattern: /(?:^|:\s+|\s)([A-Za-z]:[\\/][^\r\n:']+|[^\s:'"]+):\s*(Read-only file system|Operation not permitted|Access is denied)\b/i,
+    extract: (match, _line, resolveFsKind) => {
+      const target = match[1]?.trim()
+      const kind = (match[2] || '').toLowerCase().includes('read-only')
+        ? 'filesystem-write'
+        : resolveFsKind(target, 'filesystem-write')
+      return { kind, operation: kind === 'filesystem-read' ? 'fs-read-denied' : 'fs-write-denied', target }
+    },
+  },
+  {
+    // 7. Standard POSIX `<tool>: <path>: Permission denied`
+    pattern: /(?:^|:\s+|\s)([A-Za-z]:[\\/][^\r\n:']+|[^\s:'"]+):\s*Permission denied\b/i,
+    extract: (match, _line, resolveFsKind) => {
+      const target = match[1]?.trim()
+      const kind = resolveFsKind(target, 'filesystem-read')
+      return { kind, operation: kind === 'filesystem-write' ? 'fs-write-denied' : 'fs-permission-denied', target }
+    },
+  },
+]
+
 export function detectStderrSandboxViolations(options: {
   backend: PlatformSandboxBackendId
   stdout?: string
@@ -218,10 +314,7 @@ export function detectStderrSandboxViolations(options: {
     })
   }
 
-  const resolveFsKind = (
-    target: string | undefined,
-    defaultKind: 'filesystem-write' | 'filesystem-read',
-  ): 'filesystem-write' | 'filesystem-read' => {
+  const resolveFsKind: FsKindResolver = (target, defaultKind) => {
     if (!target) return defaultKind
     const hitRead = matchesAnyPathBoundary(target, options.deniedReadPaths)
     const hitWrite = matchesAnyPathBoundary(target, options.deniedWritePaths)
@@ -233,83 +326,14 @@ export function detectStderrSandboxViolations(options: {
   for (const rawLine of combined.split(/\r?\n/)) {
     const line = rawLine.trim()
     if (!line) continue
-
-    // 1. FluxOs Sandbox Network Proxy explicit block line
-    const proxyMatch = /Connection blocked by FluxOs OS sandbox network policy:\s*([^\r\n]+)/i.exec(line)
-    if (proxyMatch) {
-      const domainMatch = /Domain\s+"([^"]+)"/i.exec(proxyMatch[1] || '')
-      pushViolation('network', 'proxy-connect', domainMatch?.[1] || proxyMatch[1]?.trim(), line)
-      continue
-    }
-
-    // 2. Node.js / Python / Rust structured errno line (e.g. `EPERM: operation not permitted, open '/path'`)
-    const errnoMatch = /\b(EPERM|EROFS|EACCES):\s*[^,]+,\s*([a-z0-9_]+)\s+['"]([^'"]+)['"]/i.exec(line)
-    if (errnoMatch) {
-      const code = (errnoMatch[1] || '').toUpperCase()
-      const verb = (errnoMatch[2] || 'io').toLowerCase()
-      const target = errnoMatch[3]
-      const defaultKind: 'filesystem-write' | 'filesystem-read' = code === 'EROFS'
-        ? 'filesystem-write'
-        : (READ_SYSCALL_VERBS.has(verb) ? 'filesystem-read' : 'filesystem-write')
-      const kind = code === 'EROFS' ? 'filesystem-write' : resolveFsKind(target, defaultKind)
-      pushViolation(kind, `fs-${verb}-denied`, target, line)
-      continue
-    }
-
-    // 3. PowerShell / .NET ACL denial (`Access to the path 'C:\...' is denied`)
-    const dotnetAclMatch = /Access to the path\s+['"]([^'"]+)['"]\s+is denied/i.exec(line)
-    if (dotnetAclMatch) {
-      const target = dotnetAclMatch[1]
-      pushViolation(resolveFsKind(target, 'filesystem-write'), 'acl-write-denied', target, line)
-      continue
-    }
-
-    // 4. Coreutils `cannot create directory / touch / remove` (`mkdir: cannot create directory '.fluxagent': Read-only file system`)
-    const cannotVerbMatch = /\bcannot\s+(create directory|create|touch|remove|unlink|move|open)\s+['"`]?([^'"`:\r\n]+)['"`]?:\s*(?:Read-only file system|Operation not permitted|Permission denied|Access is denied)/i.exec(line)
-    if (cannotVerbMatch) {
-      const verb = (cannotVerbMatch[1] || '').toLowerCase()
-      const target = cannotVerbMatch[2]
-      const defaultKind = verb === 'open' ? 'filesystem-read' : 'filesystem-write'
-      pushViolation(resolveFsKind(target, defaultKind), 'fs-write-denied', target, line)
-      continue
-    }
-
-    // 5. Zsh reversed format (`zsh:1: operation not permitted: .git/hooks/pre-commit`)
-    const zshWriteMatch = /(?:read-only file system|operation not permitted):\s*([^\r\n]+)/i.exec(line)
-    if (zshWriteMatch && !/^(?:read-only file system|operation not permitted)/i.test(zshWriteMatch[1] || '')) {
-      const target = zshWriteMatch[1]?.trim()
-      const kind = /read-only file system/i.test(line)
-        ? 'filesystem-write'
-        : resolveFsKind(target, 'filesystem-write')
-      pushViolation(kind, kind === 'filesystem-read' ? 'fs-read-denied' : 'fs-write-denied', target, line)
-      continue
-    }
-    const zshPermMatch = /permission denied:\s*([^\r\n]+)/i.exec(line)
-    if (zshPermMatch) {
-      const target = zshPermMatch[1]?.trim()
-      const kind = resolveFsKind(target, 'filesystem-read')
-      pushViolation(kind, kind === 'filesystem-write' ? 'fs-write-denied' : 'fs-permission-denied', target, line)
-      continue
-    }
-
-    // 6. Standard POSIX `<tool>: <path>: Operation not permitted / Read-only file system / Access is denied`
-    const posixWriteMatch = /(?:^|:\s+|\s)([A-Za-z]:[\\/][^\r\n:']+|[^\s:'"]+):\s*(Read-only file system|Operation not permitted|Access is denied)\b/i.exec(line)
-    if (posixWriteMatch) {
-      const target = posixWriteMatch[1]?.trim()
-      const reason = (posixWriteMatch[2] || '').toLowerCase()
-      const kind = reason.includes('read-only')
-        ? 'filesystem-write'
-        : resolveFsKind(target, 'filesystem-write')
-      pushViolation(kind, kind === 'filesystem-read' ? 'fs-read-denied' : 'fs-write-denied', target, line)
-      continue
-    }
-
-    // 7. Standard POSIX `<tool>: <path>: Permission denied`
-    const posixPermMatch = /(?:^|:\s+|\s)([A-Za-z]:[\\/][^\r\n:']+|[^\s:'"]+):\s*Permission denied\b/i.exec(line)
-    if (posixPermMatch) {
-      const target = posixPermMatch[1]?.trim()
-      const kind = resolveFsKind(target, 'filesystem-read')
-      pushViolation(kind, kind === 'filesystem-write' ? 'fs-write-denied' : 'fs-permission-denied', target, line)
+    for (const rule of STDERR_VIOLATION_RULES) {
+      const match = rule.pattern.exec(line)
+      if (!match) continue
+      const parsed = rule.extract(match, line, resolveFsKind)
+      if (parsed) {
+        pushViolation(parsed.kind, parsed.operation, parsed.target, line)
+        break
+      }
     }
   }
 

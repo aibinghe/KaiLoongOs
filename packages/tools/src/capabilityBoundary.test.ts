@@ -278,4 +278,170 @@ describe('CapabilityBoundary', () => {
       rmSync(fakeProfileRoot, { recursive: true, force: true })
     }
   })
+
+  it('enforces denyRead glob patterns in resolvePath and read_file across case-insensitive platforms and symlinks', async () => {
+    const workspace = mkdtempSync(join(tmpdir(), 'fluxagent-cap-deny-glob-'))
+    try {
+      mkdirSync(join(workspace, 'certs'), { recursive: true })
+      writeFileSync(join(workspace, 'certs', 'server.pem'), 'PRIVATE-PEM', 'utf-8')
+      writeFileSync(join(workspace, 'certs', 'public.pem'), 'PUBLIC-PEM', 'utf-8')
+      writeFileSync(join(workspace, '.env.local'), 'API_KEY=secret', 'utf-8')
+      writeFileSync(join(workspace, 'README.md'), '# Safe docs\n', 'utf-8')
+      symlinkSync(join(workspace, 'certs', 'server.pem'), join(workspace, 'safe-link.txt'))
+
+      const sandboxConfig = {
+        ...DEFAULT_SANDBOX_CONFIG,
+        filesystem: {
+          ...DEFAULT_SANDBOX_CONFIG.filesystem,
+          denyRead: ['*.pem', '.env*'],
+          allowRead: ['certs/public.pem'],
+        },
+      }
+
+      // 1. Direct CapabilityBoundary enforcement on darwin & win32 (case-insensitive)
+      for (const platform of ['darwin', 'win32'] as const) {
+        const boundary = new CapabilityBoundary(workspace, 'workspace-write', sandboxConfig, { platform })
+
+        expect(() => boundary.resolvePath('certs/server.pem', 'read')).toThrow(CapabilityViolationError)
+        expect(() => boundary.resolvePath('certs/server.PEM', 'read')).toThrow(CapabilityViolationError)
+        expect(() => boundary.resolvePath('.env.local', 'read')).toThrow(CapabilityViolationError)
+        expect(() => boundary.resolvePath('.ENV.LOCAL', 'read')).toThrow(CapabilityViolationError)
+        // Symlink with benign name pointing to a denied glob target is also blocked
+        expect(() => boundary.resolvePath('safe-link.txt', 'read')).toThrow(CapabilityViolationError)
+        // Unrelated files remain readable
+        expect(boundary.resolvePath('README.md', 'read')).toBe(resolve(boundary.workspaceRoot, 'README.md'))
+        // Explicit allowRead exception permits read ONLY and still blocks write
+        expect(boundary.resolvePath('certs/public.pem', 'read')).toBe(resolve(boundary.workspaceRoot, 'certs/public.pem'))
+        expect(() => boundary.resolvePath('certs/public.pem', 'write')).toThrow(CapabilityViolationError)
+
+        // Even danger-full-access enforces denyRead globs unless allowProtectedTarget is set
+        const fullAccess = new CapabilityBoundary(workspace, 'danger-full-access', sandboxConfig, { platform })
+        expect(() => fullAccess.resolvePath('certs/server.pem', 'read')).toThrow(CapabilityViolationError)
+        expect(() => fullAccess.resolvePath('certs/server.PEM', 'read')).toThrow(CapabilityViolationError)
+        expect(() => fullAccess.resolvePath('.env.local', 'read')).toThrow(CapabilityViolationError)
+      }
+
+      // 2. Case-sensitive Linux behavior: exact lowercase matches, uppercase distinct
+      const linuxBoundary = new CapabilityBoundary(workspace, 'workspace-write', sandboxConfig, { platform: 'linux' })
+      expect(() => linuxBoundary.resolvePath('certs/server.pem', 'read')).toThrow(CapabilityViolationError)
+      expect(() => linuxBoundary.resolvePath('.env.local', 'read')).toThrow(CapabilityViolationError)
+      expect(linuxBoundary.resolvePath('certs/nonexistent.PEM', 'read')).toBe(
+        resolve(linuxBoundary.workspaceRoot, 'certs/nonexistent.PEM'),
+      )
+
+      // 3. End-to-end NodeToolExecutor.readFile enforcement
+      const executor = new NodeToolExecutor(workspace, {
+        capabilityProfile: 'workspace-write',
+        sandbox: sandboxConfig,
+      })
+      expect((await executor.readFile('certs/server.pem')).success).toBe(false)
+      expect((await executor.readFile('.env.local')).success).toBe(false)
+      expect((await executor.readFile('safe-link.txt')).success).toBe(false)
+      if (process.platform === 'darwin' || process.platform === 'win32') {
+        expect((await executor.readFile('certs/server.PEM')).success).toBe(false)
+      }
+      expect(await executor.readFile('README.md')).toMatchObject({ success: true, data: '# Safe docs\n' })
+      expect(await executor.readFile('certs/public.pem')).toMatchObject({ success: true, data: 'PUBLIC-PEM' })
+      expect((await executor.writeFile('certs/public.pem', 'TAMPERED')).success).toBe(false)
+    } finally {
+      rmSync(workspace, { recursive: true, force: true })
+    }
+  })
+
+  it('restricts allowRead inside a denyRead directory to read access only and denies writes', () => withDirectories((workspace, outside) => {
+    const insideSecretDir = join(workspace, 'secrets')
+    const insideAllowedFile = join(insideSecretDir, 'public-cert.txt')
+    const insidePrivateFile = join(insideSecretDir, 'private.key')
+    mkdirSync(insideSecretDir, { recursive: true })
+    writeFileSync(insideAllowedFile, 'ok-to-read', 'utf-8')
+    writeFileSync(insidePrivateFile, 'top-secret', 'utf-8')
+
+    const outsideSecretDir = join(outside, 'vault')
+    const outsideAllowedFile = join(outsideSecretDir, 'readme.txt')
+    mkdirSync(outsideSecretDir, { recursive: true })
+    writeFileSync(outsideAllowedFile, 'vault-readme', 'utf-8')
+
+    const sandboxConfig = {
+      ...DEFAULT_SANDBOX_CONFIG,
+      filesystem: {
+        ...DEFAULT_SANDBOX_CONFIG.filesystem,
+        writableRoots: [outsideSecretDir],
+        denyRead: [insideSecretDir, outsideSecretDir],
+        allowRead: [insideAllowedFile, outsideAllowedFile],
+      },
+    }
+
+    const wsBoundary = new CapabilityBoundary(workspace, 'workspace-write', sandboxConfig)
+    // Inside workspace: allowRead permits read, strictly denies write, and keeps sibling denied
+    expect(wsBoundary.resolvePath('secrets/public-cert.txt', 'read')).toBe(
+      resolve(wsBoundary.workspaceRoot, 'secrets/public-cert.txt'),
+    )
+    expect(() => wsBoundary.resolvePath('secrets/public-cert.txt', 'write')).toThrow(CapabilityViolationError)
+    expect(() => wsBoundary.resolvePath('secrets/private.key', 'read')).toThrow(CapabilityViolationError)
+    expect(() => wsBoundary.resolvePath('secrets/private.key', 'write')).toThrow(CapabilityViolationError)
+
+    // Outside workspace (even with writableRoots): allowRead permits read ONLY and denies write
+    expect(wsBoundary.resolvePath(outsideAllowedFile, 'read')).toBe(
+      resolve(new CapabilityBoundary(outside).workspaceRoot, 'vault/readme.txt'),
+    )
+    expect(() => wsBoundary.resolvePath(outsideAllowedFile, 'write')).toThrow(CapabilityViolationError)
+
+    // Same invariant holds in danger-full-access
+    const fullBoundary = new CapabilityBoundary(workspace, 'danger-full-access', sandboxConfig)
+    expect(fullBoundary.resolvePath('secrets/public-cert.txt', 'read')).toBe(
+      resolve(fullBoundary.workspaceRoot, 'secrets/public-cert.txt'),
+    )
+    expect(() => fullBoundary.resolvePath('secrets/public-cert.txt', 'write')).toThrow(CapabilityViolationError)
+    expect(() => fullBoundary.resolvePath(outsideAllowedFile, 'write')).toThrow(CapabilityViolationError)
+  }))
+
+  it('blocks case-insensitive write bypasses for .FLUXAGENT and .Git metadata on darwin and win32', () => withDirectories((workspace) => {
+    const protectedTargets = [
+      '.FLUXAGENT/settings.json',
+      '.FLUXAGENT/hooks.json',
+      '.FluxAgent/SETTINGS.LOCAL.JSON',
+      '.FLUXAGENT/hooks/pre-tool.sh',
+      '.Git/hooks/pre-commit',
+      '.GIT/HOOKS/post-checkout',
+    ]
+
+    for (const platform of ['darwin', 'win32'] as const) {
+      const wsBoundary = new CapabilityBoundary(workspace, 'workspace-write', DEFAULT_SANDBOX_CONFIG, { platform })
+      const wsAllowGitConfig = new CapabilityBoundary(
+        workspace,
+        'workspace-write',
+        {
+          ...DEFAULT_SANDBOX_CONFIG,
+          filesystem: {
+            ...DEFAULT_SANDBOX_CONFIG.filesystem,
+            allowGitConfig: true,
+          },
+        },
+        { platform },
+      )
+      const fullBoundary = new CapabilityBoundary(workspace, 'danger-full-access', DEFAULT_SANDBOX_CONFIG, { platform })
+
+      for (const target of protectedTargets) {
+        expect(() => wsBoundary.resolvePath(target, 'write')).toThrow(CapabilityViolationError)
+        expect(() => wsAllowGitConfig.resolvePath(target, 'write')).toThrow(CapabilityViolationError)
+        expect(() => fullBoundary.resolvePath(target, 'write')).toThrow(CapabilityViolationError)
+      }
+
+      // Literal denyRead directories also block case-variant lookups on darwin/win32
+      const secretDir = join(workspace, 'secrets')
+      const denyCaseBoundary = new CapabilityBoundary(
+        workspace,
+        'workspace-write',
+        {
+          ...DEFAULT_SANDBOX_CONFIG,
+          filesystem: {
+            ...DEFAULT_SANDBOX_CONFIG.filesystem,
+            denyRead: [secretDir],
+          },
+        },
+        { platform },
+      )
+      expect(() => denyCaseBoundary.resolvePath('SECRETS/token.txt', 'read')).toThrow(CapabilityViolationError)
+    }
+  }))
 })

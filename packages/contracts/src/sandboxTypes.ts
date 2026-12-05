@@ -1,6 +1,12 @@
 import type { CapabilityProfile } from './agentTypes'
 
-export type SandboxBackendId = 'macos-seatbelt' | 'linux-bwrap' | 'windows-restricted' | 'none'
+export type SandboxBackendId =
+  | 'macos-seatbelt'
+  | 'linux-bwrap'
+  | 'linux-landlock'
+  | 'windows-appcontainer'
+  | 'windows-restricted'
+  | 'none'
 
 export type SandboxNetworkMode = 'isolated' | 'allowlist' | 'open'
 

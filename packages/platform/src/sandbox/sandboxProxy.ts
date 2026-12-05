@@ -8,31 +8,116 @@ import type { PlatformSandboxBackendId, PlatformSandboxViolation } from './types
 
 export const DEFAULT_INNER_HTTP_PROXY_PORT = 43128
 export const DEFAULT_INNER_SOCKS_PROXY_PORT = 41080
+export const MAX_SOCKS5_HANDSHAKE_BYTES = 512
+export const SOCKS5_HANDSHAKE_TIMEOUT_MS = 5_000
+export const MAX_ACTIVE_PROXY_SOCKETS = 256
 
-export function isNonPublicIpAddress(ip: string): boolean {
-  const trimmed = ip.trim().toLowerCase()
-  if (!trimmed) return true
+function stripBracketsAndZone(raw: string): string {
+  let clean = raw.trim().toLowerCase()
+  if (clean.startsWith('[') && clean.endsWith(']')) {
+    clean = clean.slice(1, -1)
+  }
+  const zoneIdx = clean.indexOf('%')
+  if (zoneIdx !== -1) {
+    clean = clean.slice(0, zoneIdx)
+  }
+  return clean
+}
 
-  // Handle IPv4-mapped IPv6 addresses (e.g. ::ffff:127.0.0.1 or ::ffff:7f00:1)
-  if (trimmed.startsWith('::ffff:')) {
-    const tail = trimmed.slice('::ffff:'.length)
-    if (isIPv4(tail)) return isNonPublicIpAddress(tail)
-    const hexParts = tail.split(':')
-    if (hexParts.length === 2) {
-      const hi = Number.parseInt(hexParts[0]!, 16)
-      const lo = Number.parseInt(hexParts[1]!, 16)
-      if (Number.isFinite(hi) && Number.isFinite(lo)) {
-        const ipv4 = `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`
-        return isNonPublicIpAddress(ipv4)
+function hextetsToIpv4(hi: number, lo: number): string {
+  return `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`
+}
+
+function parseIpv4Octets(addr: string): [number, number, number, number] | null {
+  if (!isIPv4(addr)) return null
+  const parts = addr.split('.')
+  if (parts.length !== 4) return null
+  const octets: number[] = []
+  for (const part of parts) {
+    if (!/^\d{1,3}$/.test(part)) return null
+    const value = Number.parseInt(part, 10)
+    if (!Number.isInteger(value) || value < 0 || value > 255) return null
+    octets.push(value)
+  }
+  return octets as [number, number, number, number]
+}
+
+/**
+ * Parses any valid RFC 4291 / RFC 5952 IPv6 address (full, compressed, mixed IPv4 tail,
+ * bracketed, or zone-scoped) into an 8-element array of 16-bit unsigned integers.
+ */
+export function parseIpv6ToHextets(rawIp: string): number[] | null {
+  const addr = stripBracketsAndZone(rawIp)
+  if (!addr || !addr.includes(':')) return null
+
+  const doubleColonParts = addr.split('::')
+  if (doubleColonParts.length > 2) return null
+
+  const hasCompression = doubleColonParts.length === 2
+  const leftRaw = doubleColonParts[0] ? doubleColonParts[0].split(':') : []
+  const rightRaw = hasCompression && doubleColonParts[1] ? doubleColonParts[1].split(':') : []
+
+  const parseGroupList = (groups: string[], allowIpv4Tail: boolean): number[] | null => {
+    const out: number[] = []
+    for (let i = 0; i < groups.length; i += 1) {
+      const token = groups[i]!
+      if (!token) return null
+      if (allowIpv4Tail && i === groups.length - 1 && token.includes('.')) {
+        const octets = parseIpv4Octets(token)
+        if (!octets) return null
+        out.push(((octets[0] << 8) | octets[1]) >>> 0)
+        out.push(((octets[2] << 8) | octets[3]) >>> 0)
+        continue
       }
+      if (!/^[0-9a-f]{1,4}$/.test(token)) return null
+      out.push(Number.parseInt(token, 16))
     }
-    return true
+    return out
   }
 
-  if (isIPv4(trimmed)) {
-    const octets = trimmed.split('.').map(part => Number.parseInt(part, 10))
-    if (octets.length !== 4 || octets.some(n => !Number.isInteger(n) || n < 0 || n > 255)) return true
-    const [a, b, c] = octets as [number, number, number, number]
+  const left = parseGroupList(leftRaw, !hasCompression)
+  if (!left) return null
+  const right = parseGroupList(rightRaw, hasCompression)
+  if (!right) return null
+
+  if (hasCompression) {
+    const missing = 8 - (left.length + right.length)
+    if (missing < 1) return null
+    return [...left, ...new Array<number>(missing).fill(0), ...right]
+  }
+
+  return left.length === 8 ? left : null
+}
+
+function isIpv6LoopbackHextets(h: readonly number[]): boolean {
+  return (
+    h[0] === 0 && h[1] === 0 && h[2] === 0 && h[3] === 0
+    && h[4] === 0 && h[5] === 0 && h[6] === 0 && h[7] === 1
+  )
+}
+
+function isLoopbackHost(rawHost: string): boolean {
+  const clean = stripBracketsAndZone(rawHost)
+  if (clean === 'localhost' || clean === '127.0.0.1' || clean === '::1') return true
+  const ipv4 = parseIpv4Octets(clean)
+  if (ipv4) return ipv4[0] === 127
+  const h = parseIpv6ToHextets(clean)
+  if (!h) return false
+  if (isIpv6LoopbackHextets(h)) return true
+  // ::ffff:127.0.0.0/104 (IPv4-mapped loopback)
+  if (h[0] === 0 && h[1] === 0 && h[2] === 0 && h[3] === 0 && h[4] === 0 && h[5] === 0xffff) {
+    return ((h[6]! >> 8) & 0xff) === 127
+  }
+  return false
+}
+
+export function isNonPublicIpAddress(ip: string): boolean {
+  const clean = stripBracketsAndZone(ip)
+  if (!clean) return true
+
+  const ipv4 = parseIpv4Octets(clean)
+  if (ipv4) {
+    const [a, b, c] = ipv4
     if (a === 0) return true // 0.0.0.0/8 current network
     if (a === 10) return true // 10.0.0.0/8 RFC1918
     if (a === 127) return true // 127.0.0.0/8 loopback
@@ -48,14 +133,52 @@ export function isNonPublicIpAddress(ip: string): boolean {
     return false
   }
 
-  if (isIPv6(trimmed)) {
-    if (trimmed === '::' || trimmed === '::1') return true
-    if (trimmed.startsWith('fc') || trimmed.startsWith('fd')) return true // fc00::/7 ULA
-    if (/^fe[89ab]/i.test(trimmed)) return true // fe80::/10 link-local
-    if (trimmed.startsWith('ff')) return true // ff00::/8 multicast
-    if (trimmed.startsWith('64:ff9b:')) return true // NAT64 well-known prefix
-    if (trimmed.startsWith('2001:db8:')) return true // documentation
-    if (trimmed.startsWith('2001:0:') || trimmed.startsWith('2001::')) return true // Teredo
+  const h = parseIpv6ToHextets(clean)
+  if (h) {
+    const [h0, h1, h2, h3, h4, h5, h6, h7] = h as [number, number, number, number, number, number, number, number]
+
+    // ::/128 (unspecified) & ::1/128 (loopback)
+    if (h0 === 0 && h1 === 0 && h2 === 0 && h3 === 0 && h4 === 0 && h5 === 0 && h6 === 0 && (h7 === 0 || h7 === 1)) {
+      return true
+    }
+
+    // Embedded IPv4 prefixes — extract embedded IPv4 and recursively check
+    // ::ffff:0:0/96 (IPv4-mapped IPv6)
+    if (h0 === 0 && h1 === 0 && h2 === 0 && h3 === 0 && h4 === 0 && h5 === 0xffff) {
+      return isNonPublicIpAddress(hextetsToIpv4(h6, h7))
+    }
+    // ::ffff:0:0:0/96 (IPv4-translated, RFC 2765)
+    if (h0 === 0 && h1 === 0 && h2 === 0 && h3 === 0 && h4 === 0xffff && h5 === 0) {
+      return isNonPublicIpAddress(hextetsToIpv4(h6, h7))
+    }
+    // ::/96 (IPv4-compatible, deprecated)
+    if (h0 === 0 && h1 === 0 && h2 === 0 && h3 === 0 && h4 === 0 && h5 === 0) {
+      return isNonPublicIpAddress(hextetsToIpv4(h6, h7))
+    }
+    // 64:ff9b::/96 (NAT64 well-known prefix, RFC 6052)
+    if (h0 === 0x0064 && h1 === 0xff9b && h2 === 0 && h3 === 0 && h4 === 0 && h5 === 0) {
+      return isNonPublicIpAddress(hextetsToIpv4(h6, h7))
+    }
+    // 64:ff9b:1::/48 (NAT64 local-use prefix, RFC 8215 — non-globally-routable)
+    if (h0 === 0x0064 && h1 === 0xff9b && h2 === 0x0001) {
+      return isNonPublicIpAddress(hextetsToIpv4(h6, h7)) || true
+    }
+    // 2002::/16 (6to4, RFC 3056 — embeds IPv4 in h1:h2)
+    if (h0 === 0x2002) {
+      return isNonPublicIpAddress(hextetsToIpv4(h1, h2))
+    }
+
+    // RFC 6890 special-use IPv6 ranges
+    if ((h0 & 0xfe00) === 0xfc00) return true // fc00::/7 Unique Local Address (ULA)
+    if ((h0 & 0xffc0) === 0xfe80) return true // fe80::/10 Link-Local
+    if ((h0 & 0xffc0) === 0xfec0) return true // fec0::/10 Deprecated Site-Local
+    if ((h0 & 0xff00) === 0xff00) return true // ff00::/8 Multicast
+    if (h0 === 0x0100 && h1 === 0 && h2 === 0 && h3 === 0) return true // 100::/64 Discard-Only (RFC 6666)
+    if (h0 === 0x2001 && h1 === 0x0db8) return true // 2001:db8::/32 Documentation (RFC 3849)
+    if (h0 === 0x2001 && (h1 & 0xfff0) === 0x0010) return true // 2001:10::/28 ORCHID (RFC 4843)
+    if (h0 === 0x2001 && (h1 & 0xfff0) === 0x0020) return true // 2001:20::/28 ORCHIDv2 (RFC 7343)
+    if (h0 === 0x2001 && h1 === 0x0000) return true // 2001::/32 Teredo (RFC 4380)
+    if (h0 === 0x2001 && h1 === 0x0002 && h2 === 0x0000) return true // 2001:2::/48 Benchmarking (RFC 5180)
     return false
   }
 
@@ -108,6 +231,10 @@ export interface SandboxNetworkProxyOptions {
   unixSocketsDir?: string
   /** Whether to also open `127.0.0.1` loopback TCP listeners. Defaults to `!unixSocketsDir`. */
   listenTcp?: boolean
+  /** Maximum concurrent tracked sockets (client + upstream). Defaults to `MAX_ACTIVE_PROXY_SOCKETS` (256). */
+  maxActiveSockets?: number
+  /** When true, policy is frozen at construction time and `updatePolicy()` throws. */
+  immutablePolicy?: boolean
   onViolation?: (violation: PlatformSandboxViolation) => void
 }
 
@@ -122,14 +249,21 @@ async function resolveAndValidateTargetIp(
   host: string,
   allowLocalBinding: boolean,
 ): Promise<{ ok: true; ip: string } | { ok: false; reason: string }> {
-  const cleanHost = host.trim().replace(/^\[|\]$/g, '')
-  const isLoopbackLiteral = cleanHost === 'localhost' || cleanHost === '127.0.0.1' || cleanHost === '::1'
+  const cleanHost = stripBracketsAndZone(host)
+  if (!cleanHost) {
+    return { ok: false, reason: 'Empty target host' }
+  }
+  const ipv6Hextets = parseIpv6ToHextets(cleanHost)
+  const isLoopbackLiteral = cleanHost === 'localhost'
+    || cleanHost === '127.0.0.1'
+    || cleanHost === '::1'
+    || (ipv6Hextets !== null && isIpv6LoopbackHextets(ipv6Hextets))
   if (isLoopbackLiteral) {
     return allowLocalBinding
-      ? { ok: true, ip: cleanHost === '::1' ? '::1' : '127.0.0.1' }
+      ? { ok: true, ip: ipv6Hextets ? '::1' : '127.0.0.1' }
       : { ok: false, reason: 'Loopback target blocked when allowLocalBinding is false' }
   }
-  if (isIPv4(cleanHost) || isIPv6(cleanHost)) {
+  if (isIPv4(cleanHost) || isIPv6(cleanHost) || ipv6Hextets !== null) {
     if (isNonPublicIpAddress(cleanHost)) {
       return { ok: false, reason: `Non-public IP target blocked (${cleanHost})` }
     }
@@ -149,6 +283,41 @@ async function resolveAndValidateTargetIp(
     }
   }
   return { ok: true, ip: records[0]!.address }
+}
+
+function parseConnectAuthority(authority: string): { host: string; port: number } | null {
+  const trimmed = authority.trim()
+  if (!trimmed) return null
+
+  let host: string
+  let portStr: string
+  if (trimmed.startsWith('[')) {
+    const closeIdx = trimmed.indexOf(']')
+    if (closeIdx <= 1) return null
+    host = trimmed.slice(1, closeIdx)
+    const rest = trimmed.slice(closeIdx + 1)
+    if (!rest) {
+      portStr = '443'
+    } else if (rest.startsWith(':')) {
+      portStr = rest.slice(1)
+    } else {
+      return null
+    }
+  } else {
+    const colonIdx = trimmed.lastIndexOf(':')
+    if (colonIdx > 0) {
+      host = trimmed.slice(0, colonIdx)
+      portStr = trimmed.slice(colonIdx + 1)
+    } else {
+      host = trimmed
+      portStr = '443'
+    }
+  }
+
+  if (!host || !/^\d+$/.test(portStr)) return null
+  const port = Number(portStr)
+  if (!Number.isSafeInteger(port) || port < 1 || port > 65535) return null
+  return { host, port }
 }
 
 export interface BlockedProxyRequestRecord {
@@ -174,14 +343,34 @@ export class SandboxNetworkProxy {
   private options: SandboxNetworkProxyOptions
   private readonly activeSockets = new Set<Socket>()
   private readonly blockedRequests: BlockedProxyRequestRecord[] = []
+  private readonly maxActiveSockets: number
+  private readonly immutablePolicy: boolean
   private nextBlockedSeq = 1
 
   constructor(options: SandboxNetworkProxyOptions) {
-    this.options = { ...options }
+    this.immutablePolicy = options.immutablePolicy === true
+    this.maxActiveSockets =
+      typeof options.maxActiveSockets === 'number' && options.maxActiveSockets > 0
+        ? Math.floor(options.maxActiveSockets)
+        : MAX_ACTIVE_PROXY_SOCKETS
+    this.options = Object.freeze({
+      ...options,
+      allowedDomains: Object.freeze([...options.allowedDomains]),
+      deniedDomains: Object.freeze([...options.deniedDomains]),
+    })
   }
 
+  /** @deprecated Prefer constructing an immutable per-invocation proxy instead of mutating policy in place. */
   updatePolicy(options: Partial<SandboxNetworkProxyOptions>): void {
-    this.options = { ...this.options, ...options }
+    if (this.immutablePolicy) {
+      throw new Error('Cannot mutate SandboxNetworkProxy policy when immutablePolicy is enabled')
+    }
+    this.options = Object.freeze({
+      ...this.options,
+      ...options,
+      allowedDomains: Object.freeze([...(options.allowedDomains ?? this.options.allowedDomains)]),
+      deniedDomains: Object.freeze([...(options.deniedDomains ?? this.options.deniedDomains)]),
+    })
   }
 
   get httpPort(): number {
@@ -237,6 +426,11 @@ export class SandboxNetworkProxy {
     })
   }
 
+  private isOwnProxyPort(port: number): boolean {
+    return (this.httpPortNumber > 0 && port === this.httpPortNumber)
+      || (this.socksPortNumber > 0 && port === this.socksPortNumber)
+  }
+
   private async authorizeAndDial(
     host: string,
     port: number,
@@ -248,8 +442,26 @@ export class SandboxNetworkProxy {
       return { ok: false, reason }
     }
 
-    const cleanHost = host.trim().replace(/^\[|\]$/g, '')
-    const isLoopback = cleanHost === 'localhost' || cleanHost === '127.0.0.1' || cleanHost === '::1'
+    if (this.activeSockets.size >= this.maxActiveSockets) {
+      const reason = `Sandbox proxy concurrent socket limit (${this.maxActiveSockets}) exceeded`
+      this.recordBlockedDomain(host, port, operation, reason)
+      return { ok: false, reason }
+    }
+
+    const cleanHost = stripBracketsAndZone(host)
+    const ipv6Hextets = parseIpv6ToHextets(cleanHost)
+    const isLoopback = cleanHost === 'localhost'
+      || cleanHost === '127.0.0.1'
+      || cleanHost === '::1'
+      || (ipv6Hextets !== null && isIpv6LoopbackHextets(ipv6Hextets))
+
+    // Never allow connecting back to the proxy's own listening ports (prevents recursive self-proxy DoS)
+    if (isLoopbackHost(cleanHost) && this.isOwnProxyPort(port)) {
+      const reason = `Recursive connection to sandbox proxy port (${port}) is blocked`
+      this.recordBlockedDomain(cleanHost, port, operation, reason)
+      return { ok: false, reason }
+    }
+
     if (!isLoopback) {
       const policyCheck = evaluateDomainPolicy(
         cleanHost,
@@ -279,10 +491,19 @@ export class SandboxNetworkProxy {
       return { ok: false, reason: resolved.reason }
     }
 
+    if (isLoopbackHost(resolved.ip) && this.isOwnProxyPort(port)) {
+      const reason = `Recursive connection to sandbox proxy port (${port}) is blocked`
+      this.recordBlockedDomain(cleanHost, port, operation, reason)
+      return { ok: false, reason }
+    }
+
     return new Promise(resolveDial => {
       // Connect directly to the DNS-validated IP to prevent DNS rebinding TOCTOU
       const upstream = createConnection({ host: resolved.ip, port, timeout: 15_000 })
-      this.trackSocket(upstream)
+      if (!this.trackSocket(upstream)) {
+        resolveDial({ ok: false, reason: `Sandbox proxy concurrent socket limit (${this.maxActiveSockets}) exceeded` })
+        return
+      }
       const onError = (err: Error) => {
         upstream.destroy()
         resolveDial({ ok: false, reason: err.message })
@@ -300,9 +521,15 @@ export class SandboxNetworkProxy {
     })
   }
 
-  private trackSocket(socket: Socket): void {
+  private trackSocket(socket: Socket): boolean {
+    if (this.activeSockets.has(socket)) return true
+    if (this.activeSockets.size >= this.maxActiveSockets) {
+      socket.destroy()
+      return false
+    }
     this.activeSockets.add(socket)
     socket.once('close', () => this.activeSockets.delete(socket))
+    return true
   }
 
   private createHttpProxyServerInstance(): HttpServer {
@@ -315,25 +542,36 @@ export class SandboxNetworkProxy {
           return
         }
         const parsed = new URL(rawUrl)
-        const port = parsed.port ? Number.parseInt(parsed.port, 10) : 80
+        const port = parsed.port
+          ? (/^\d+$/.test(parsed.port) ? Number(parsed.port) : Number.NaN)
+          : 80
         const dialed = await this.authorizeAndDial(parsed.hostname, port, 'http-proxy')
         if (!dialed.ok) {
           res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' })
           res.end(`Connection blocked by FluxOs OS sandbox network policy: ${dialed.reason}\n`)
           return
         }
-        const headers: Record<string, string | string[] | undefined> = { ...req.headers, host: parsed.host }
+        const headers: Record<string, string | string[] | undefined> = {
+          ...req.headers,
+          host: parsed.host,
+          connection: 'close',
+        }
         delete headers['proxy-connection']
         delete headers['proxy-authorization']
+        // Note: `agent: undefined` (NOT `agent: false`) is required with `createConnection` in Node's
+        // `node:http` so ClientRequest bypasses `globalAgent` AND actually uses our DNS-pinned socket
+        // (`agent: false` constructs a default `http.Agent` that ignores `options.createConnection`).
         const proxyReq = httpRequest(
           {
             method: req.method,
             path: `${parsed.pathname}${parsed.search}`,
             headers,
+            agent: undefined,
             createConnection: () => dialed.socket,
           },
           proxyRes => {
             res.writeHead(proxyRes.statusCode || 502, proxyRes.headers)
+            proxyRes.once('end', () => dialed.socket.destroy())
             proxyRes.pipe(res)
           },
         )
@@ -351,17 +589,29 @@ export class SandboxNetworkProxy {
       }
     })
 
-    server.on('connection', socket => this.trackSocket(socket))
+    server.on('connection', socket => {
+      this.trackSocket(socket)
+    })
 
     server.on('connect', async (req: IncomingMessage, clientSocket: Duplex, head: Buffer) => {
       const socket = clientSocket as Socket
-      this.trackSocket(socket)
+      if (!this.trackSocket(socket)) return
       socket.on('error', () => socket.destroy())
-      const authority = req.url || ''
-      const colonIdx = authority.lastIndexOf(':')
-      const host = colonIdx > 0 ? authority.slice(0, colonIdx) : authority
-      const port = colonIdx > 0 ? Number.parseInt(authority.slice(colonIdx + 1), 10) : 443
-      const dialed = await this.authorizeAndDial(host, port, 'https-connect')
+      const parsedAuthority = parseConnectAuthority(req.url || '')
+      if (!parsedAuthority) {
+        const reason = `Invalid CONNECT authority: ${req.url || ''}`
+        this.recordBlockedDomain(req.url || '', 0, 'https-connect', reason)
+        socket.write(
+          `HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n${reason}\n`,
+        )
+        socket.end()
+        return
+      }
+      const dialed = await this.authorizeAndDial(parsedAuthority.host, parsedAuthority.port, 'https-connect')
+      if (socket.destroyed) {
+        if (dialed.ok) dialed.socket.destroy()
+        return
+      }
       if (!dialed.ok) {
         socket.write(
           `HTTP/1.1 403 Forbidden\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\nConnection blocked by FluxOs OS sandbox network policy: ${dialed.reason}\n`,
@@ -382,7 +632,7 @@ export class SandboxNetworkProxy {
 
   private createSocksProxyServerInstance(): NetServer {
     return createNetServer(client => {
-      this.trackSocket(client)
+      if (!this.trackSocket(client)) return
       this.handleSocks5Connection(client)
     })
   }
@@ -484,10 +734,34 @@ export class SandboxNetworkProxy {
   private handleSocks5Connection(client: Socket): void {
     let stage: 'greeting' | 'request' | 'streaming' = 'greeting'
     let buffer = Buffer.alloc(0)
-    client.on('error', () => client.destroy())
+    let handshakeTimer: ReturnType<typeof setTimeout> | null = setTimeout(() => {
+      handshakeTimer = null
+      if (stage !== 'streaming') {
+        client.destroy()
+      }
+    }, SOCKS5_HANDSHAKE_TIMEOUT_MS)
+    handshakeTimer.unref?.()
+
+    const clearHandshakeTimer = () => {
+      if (handshakeTimer) {
+        clearTimeout(handshakeTimer)
+        handshakeTimer = null
+      }
+    }
+
+    client.once('close', clearHandshakeTimer)
+    client.on('error', () => {
+      clearHandshakeTimer()
+      client.destroy()
+    })
 
     const onData = async (chunk: Buffer) => {
       if (stage === 'streaming') return
+      if (buffer.length + chunk.length > MAX_SOCKS5_HANDSHAKE_BYTES) {
+        clearHandshakeTimer()
+        client.destroy()
+        return
+      }
       buffer = Buffer.concat([buffer, chunk])
 
       if (stage === 'greeting') {
@@ -495,6 +769,7 @@ export class SandboxNetworkProxy {
         const version = buffer[0]!
         const nmethods = buffer[1]!
         if (version !== 0x05) {
+          clearHandshakeTimer()
           client.destroy()
           return
         }
@@ -502,6 +777,7 @@ export class SandboxNetworkProxy {
         const methods = buffer.subarray(2, 2 + nmethods)
         buffer = buffer.subarray(2 + nmethods)
         if (!methods.includes(0x00)) {
+          clearHandshakeTimer()
           client.write(Buffer.from([0x05, 0xff]))
           client.end()
           return
@@ -517,6 +793,7 @@ export class SandboxNetworkProxy {
         const atyp = buffer[3]!
         if (version !== 0x05 || cmd !== 0x01) {
           // Command not supported (only CONNECT 0x01 is permitted)
+          clearHandshakeTimer()
           client.write(Buffer.from([0x05, 0x07, 0x00, 0x01, 0, 0, 0, 0, 0, 0]))
           client.end()
           return
@@ -543,6 +820,7 @@ export class SandboxNetworkProxy {
           targetHost = groups.join(':')
           offset = 20
         } else {
+          clearHandshakeTimer()
           client.write(Buffer.from([0x05, 0x08, 0x00, 0x01, 0, 0, 0, 0, 0, 0]))
           client.end()
           return
@@ -554,6 +832,11 @@ export class SandboxNetworkProxy {
         client.removeListener('data', onData)
 
         const dialed = await this.authorizeAndDial(targetHost, targetPort, 'socks5-connect')
+        clearHandshakeTimer()
+        if (client.destroyed) {
+          if (dialed.ok) dialed.socket.destroy()
+          return
+        }
         if (!dialed.ok) {
           // 0x02 = connection not allowed by ruleset
           client.write(Buffer.from([0x05, 0x02, 0x00, 0x01, 0, 0, 0, 0, 0, 0]))

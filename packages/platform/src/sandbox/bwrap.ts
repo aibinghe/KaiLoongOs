@@ -3,9 +3,10 @@ import { accessSync, constants, existsSync, lstatSync, readdirSync, readFileSync
 import { homedir } from 'node:os'
 import { delimiter, dirname, isAbsolute, join, resolve } from 'node:path'
 import {
+  buildIsolatedToolchainCacheEnv,
   computeDefaultDenyReadPaths,
   computeProtectedWriteCarveouts,
-  detectToolchainWritableCaches,
+  detectToolchainReadOnlyCaches,
   findSymlinkedWritableRootComponent,
   prepareProtectedDotfileGuardPlan,
   safeRealpath,
@@ -25,6 +26,9 @@ export function isWsl1Environment(procVersionText?: string): boolean {
   }
 }
 
+export const DEFAULT_BWRAP_MAX_PROCS = 512
+export const DEFAULT_BWRAP_MAX_FSIZE_BYTES = 1024 * 1024 * 1024 // 1 GiB
+
 function isPathTrustedForSandboxBinary(
   candidatePath: string,
   disallowedRoots: readonly string[],
@@ -39,14 +43,16 @@ function isPathTrustedForSandboxBinary(
     }
     const st = statSync(real)
     if (!st.isFile()) return false
+    // Require root-owned binary so user-writable directories (e.g. ~/.local/bin/bwrap) cannot hijack the sandbox
+    if (st.uid !== 0) return false
     accessSync(real, constants.X_OK)
-    const euid = typeof process.geteuid === 'function' ? process.geteuid() : -1
-    // System root-owned binaries (uid 0) are trusted unless we are non-root and they are world-writable
-    if (euid !== 0 && (st.mode & 0o002) !== 0) return false
+    // Reject group/world-writable binaries
+    if ((st.mode & 0o002) !== 0) return false
     let ancestor = dirname(real)
     while (true) {
       const ancStat = statSync(ancestor)
-      if (euid !== 0 && (ancStat.mode & 0o002) !== 0 && (ancStat.mode & 0o1000) === 0) {
+      if (ancStat.uid !== 0) return false
+      if ((ancStat.mode & 0o002) !== 0 && (ancStat.mode & 0o1000) === 0) {
         return false
       }
       const parent = dirname(ancestor)
@@ -385,6 +391,8 @@ export function expandBoundedDenyReadGlobs(
 export interface BwrapCompilationInput {
   bwrapPath: string
   socatPath?: string
+  /** Optional trusted `prlimit` binary path for enforcing RLIMIT_NPROC/RLIMIT_FSIZE when not shell-wrapped. */
+  prlimitPath?: string
   profile: PlatformCapabilityProfile
   workspaceRoot: string
   cwd: string
@@ -400,6 +408,11 @@ export interface BwrapCompilationInput {
   seccompFd?: number
   /** Optional host path to compiled Seccomp-BPF bytecode; opens on FD 3 via `/bin/sh` wrapper before `exec bwrap --seccomp 3`. */
   seccompBpfPath?: string
+  /** Resource caps applied to sandboxed child processes; pass `false` to disable. */
+  resourceLimits?: {
+    maxProcesses?: number
+    maxFileSizeBytes?: number
+  } | false
 }
 
 export interface CompiledBwrapInvocation {
@@ -409,6 +422,8 @@ export interface CompiledBwrapInvocation {
   deniedReadPaths: string[]
   cleanupEmptyMountStubs: string[]
   dotfileGuardPlan: ProtectedDotfileGuardPlan
+  /** Isolated toolchain cache environment variables pointing into `${scratchDir}/cache`. */
+  extraEnv: Record<string, string>
   buildCommandArgs(command: string, args: readonly string[]): string[]
 }
 
@@ -419,16 +434,12 @@ function shellSingleQuote(value: string): string {
 export function compileLinuxBwrapInvocation(input: BwrapCompilationInput): CompiledBwrapInvocation {
   const rawWritableRoots: string[] = [input.scratchDir]
   const toolchainCacheRoots = input.profile === 'workspace-write'
-    ? detectToolchainWritableCaches(input.workspaceRoot, undefined, { platform: 'linux' })
+    ? detectToolchainReadOnlyCaches(input.workspaceRoot, undefined, { platform: 'linux' })
     : []
-  const toolchainCacheSet = new Set<string>(toolchainCacheRoots)
   if (input.profile === 'workspace-write') {
     rawWritableRoots.unshift(input.workspaceRoot)
     for (const extra of input.config.filesystem.writableRoots) {
       rawWritableRoots.push(extra)
-    }
-    for (const cacheRoot of toolchainCacheRoots) {
-      rawWritableRoots.push(cacheRoot)
     }
   }
 
@@ -449,7 +460,8 @@ export function compileLinuxBwrapInvocation(input: BwrapCompilationInput): Compi
   writableRoots.sort((a, b) => a.length - b.length)
 
   const canonicalScratch = safeRealpath(input.scratchDir, 'linux')
-  const userWriteRoots = writableRoots.filter(r => r !== canonicalScratch && !toolchainCacheSet.has(r))
+  const extraEnv = buildIsolatedToolchainCacheEnv(canonicalScratch)
+  const userWriteRoots = writableRoots.filter(r => r !== canonicalScratch)
   const carveouts = computeProtectedWriteCarveouts(userWriteRoots, input.config.filesystem.denyWrite, {
     allowGitConfig: input.config.filesystem.allowGitConfig,
     platform: 'linux',
@@ -488,6 +500,7 @@ export function compileLinuxBwrapInvocation(input: BwrapCompilationInput): Compi
     '--unshare-user',
     '--unshare-ipc',
     '--unshare-pid',
+    '--unshare-uts',
     '--cap-drop', 'ALL',
   ]
 
@@ -517,6 +530,20 @@ export function compileLinuxBwrapInvocation(input: BwrapCompilationInput): Compi
     if (existsSync(root)) {
       bwrapArgs.push('--bind', root, root)
     }
+  }
+
+  // Mount global host toolchain caches READ-ONLY (never RW) to prevent host cache poisoning;
+  // package managers write into isolated `${scratchDir}/cache` via --setenv below.
+  for (const cacheRoot of toolchainCacheRoots) {
+    const resolvedCache = safeRealpath(cacheRoot, 'linux')
+    if (existsSync(resolvedCache)) {
+      bwrapArgs.push('--ro-bind', resolvedCache, resolvedCache)
+    }
+  }
+
+  // Direct package manager caches into isolated scratch directory inside the sandbox
+  for (const [envKey, envValue] of Object.entries(extraEnv)) {
+    bwrapArgs.push('--setenv', envKey, envValue)
   }
 
   // Overlay read-only carveouts inside writable roots (shallowest first).
@@ -553,20 +580,24 @@ export function compileLinuxBwrapInvocation(input: BwrapCompilationInput): Compi
   const deniedWriteReport = [...deniedWriteSet]
   const dotfileGuardPlan = prepareProtectedDotfileGuardPlan(sortedCarveouts, cleanupEmptyMountStubs)
 
-  // Mask denied read paths
+  // Mask denied read paths (follow symlinks via statSync so directory symlinks receive --tmpfs, not --ro-bind /dev/null)
   const deniedReadReport: string[] = []
   for (const denied of denyReadPaths) {
-    if (!existsSync(denied)) continue
-    deniedReadReport.push(denied)
+    let st: ReturnType<typeof statSync>
     try {
-      const st = lstatSync(denied)
-      if (st.isDirectory()) {
-        bwrapArgs.push('--perms', '000', '--tmpfs', denied, '--remount-ro', denied)
-      } else {
-        bwrapArgs.push('--ro-bind', '/dev/null', denied)
-      }
+      st = statSync(denied)
     } catch {
-      // Ignore transient disappearance
+      try {
+        st = lstatSync(denied)
+      } catch {
+        continue
+      }
+    }
+    deniedReadReport.push(denied)
+    if (st.isDirectory()) {
+      bwrapArgs.push('--perms', '000', '--tmpfs', denied, '--remount-ro', denied)
+    } else {
+      bwrapArgs.push('--ro-bind', '/dev/null', denied)
     }
   }
 
@@ -600,6 +631,19 @@ export function compileLinuxBwrapInvocation(input: BwrapCompilationInput): Compi
 
   bwrapArgs.push('--chdir', safeRealpath(input.cwd, 'linux'))
 
+  const limitsConfig = input.resourceLimits
+  const limitsEnabled = limitsConfig !== false
+  const maxProcs = limitsEnabled
+    ? Math.max(16, Math.floor(limitsConfig?.maxProcesses ?? DEFAULT_BWRAP_MAX_PROCS))
+    : 0
+  const maxFsizeBytes = limitsEnabled
+    ? Math.max(1024 * 1024, Math.floor(limitsConfig?.maxFileSizeBytes ?? DEFAULT_BWRAP_MAX_FSIZE_BYTES))
+    : 0
+  const maxFsizeBlocks = limitsEnabled ? Math.max(1, Math.floor(maxFsizeBytes / 512)) : 0
+  const ulimitPrelude = limitsEnabled
+    ? `ulimit -u ${maxProcs} 2>/dev/null || ulimit -p ${maxProcs} 2>/dev/null || true; ulimit -f ${maxFsizeBlocks} 2>/dev/null || true;`
+    : ''
+
   const wrapWithSeccompFd = (rawBwrapArgs: string[]): string[] => {
     if (!input.seccompBpfPath) return rawBwrapArgs
     return [
@@ -619,23 +663,49 @@ export function compileLinuxBwrapInvocation(input: BwrapCompilationInput): Compi
     deniedReadPaths: deniedReadReport,
     cleanupEmptyMountStubs,
     dotfileGuardPlan,
+    extraEnv,
     buildCommandArgs(command: string, args: readonly string[]): string[] {
+      const execLine = `exec ${[command, ...args].map(shellSingleQuote).join(' ')}`
       if (useSocatBridge && input.socatPath && input.proxyUnixSockets) {
         const socat = shellSingleQuote(input.socatPath)
         const httpSock = shellSingleQuote(input.proxyUnixSockets.httpSocketPath)
         const httpPort = input.proxyUnixSockets.innerHttpPort ?? DEFAULT_INNER_HTTP_PROXY_PORT
         const socksPort = input.proxyUnixSockets.innerSocksPort ?? DEFAULT_INNER_SOCKS_PROXY_PORT
         const bridgeCommands = [
-          `${socat} TCP-LISTEN:${httpPort},bind=127.0.0.1,fork,reuseaddr UNIX-CONNECT:${httpSock} >/dev/null 2>&1 &`,
+          `${socat} TCP-LISTEN:${httpPort},bind=127.0.0.1,fork,reuseaddr,max-children=64 UNIX-CONNECT:${httpSock} >/dev/null 2>&1 &`,
         ]
         if (input.proxyUnixSockets.socksSocketPath) {
           const socksSock = shellSingleQuote(input.proxyUnixSockets.socksSocketPath)
           bridgeCommands.push(
-            `${socat} TCP-LISTEN:${socksPort},bind=127.0.0.1,fork,reuseaddr UNIX-CONNECT:${socksSock} >/dev/null 2>&1 &`,
+            `${socat} TCP-LISTEN:${socksPort},bind=127.0.0.1,fork,reuseaddr,max-children=64 UNIX-CONNECT:${socksSock} >/dev/null 2>&1 &`,
           )
         }
-        const execLine = `exec ${[command, ...args].map(shellSingleQuote).join(' ')}`
-        return wrapWithSeccompFd([...bwrapArgs, '--', '/bin/sh', '-c', `${bridgeCommands.join(' ')} ${execLine}`])
+        // Bounded ~150ms readiness wait polling /proc/net/tcp so fast commands don't hit ECONNREFUSED
+        const httpPortHex = httpPort.toString(16).toUpperCase().padStart(4, '0')
+        const socksPortHex = input.proxyUnixSockets.socksSocketPath
+          ? socksPort.toString(16).toUpperCase().padStart(4, '0')
+          : null
+        const readyCheck = socksPortHex
+          ? `case "$_t" in *":${httpPortHex} "*) case "$_t" in *":${socksPortHex} "*) break;; esac;; esac`
+          : `case "$_t" in *":${httpPortHex} "*) break;; esac`
+        const waitLoop = `_i=0; while [ "$_i" -lt 15 ]; do _t="$(cat /proc/net/tcp 2>/dev/null)" || break; ${readyCheck}; sleep 0.01 2>/dev/null || break; _i=$((_i+1)); done;`
+        const script = [ulimitPrelude, ...bridgeCommands, waitLoop, execLine].filter(Boolean).join(' ')
+        return wrapWithSeccompFd([...bwrapArgs, '--', '/bin/sh', '-c', script])
+      }
+      if (limitsEnabled && input.prlimitPath) {
+        return wrapWithSeccompFd([
+          ...bwrapArgs,
+          '--',
+          input.prlimitPath,
+          `--nproc=${maxProcs}`,
+          `--fsize=${maxFsizeBytes}`,
+          '--',
+          command,
+          ...args,
+        ])
+      }
+      if (limitsEnabled) {
+        return wrapWithSeccompFd([...bwrapArgs, '--', '/bin/sh', '-c', `${ulimitPrelude} ${execLine}`])
       }
       return wrapWithSeccompFd([...bwrapArgs, '--', command, ...args])
     },

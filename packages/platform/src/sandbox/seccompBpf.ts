@@ -42,8 +42,25 @@ export interface BlockedSyscallMap {
   readonly process_vm_readv: number
   readonly process_vm_writev: number
   readonly kexec_load: number
+  readonly kexec_file_load: number
   readonly bpf: number
   readonly userfaultfd: number
+  readonly unshare: number
+  readonly setns: number
+  readonly mount: number
+  readonly umount2: number
+  readonly pivot_root: number
+  readonly open_tree: number
+  readonly move_mount: number
+  readonly fsmount: number
+  readonly init_module: number
+  readonly finit_module: number
+  readonly delete_module: number
+  readonly open_by_handle_at: number
+  readonly perf_event_open: number
+  readonly add_key: number
+  readonly request_key: number
+  readonly keyctl: number
   readonly socket: number
 }
 
@@ -55,8 +72,25 @@ export const LINUX_SYSCALLS_X64: BlockedSyscallMap = {
   process_vm_readv: 310,
   process_vm_writev: 311,
   kexec_load: 246,
+  kexec_file_load: 320,
   bpf: 321,
   userfaultfd: 323,
+  unshare: 272,
+  setns: 308,
+  mount: 165,
+  umount2: 166,
+  pivot_root: 155,
+  open_tree: 428,
+  move_mount: 429,
+  fsmount: 432,
+  init_module: 175,
+  finit_module: 313,
+  delete_module: 176,
+  open_by_handle_at: 304,
+  perf_event_open: 298,
+  add_key: 248,
+  request_key: 249,
+  keyctl: 250,
   socket: 41,
 } as const
 
@@ -68,8 +102,25 @@ export const LINUX_SYSCALLS_ARM64: BlockedSyscallMap = {
   process_vm_readv: 270,
   process_vm_writev: 271,
   kexec_load: 104,
+  kexec_file_load: 294,
   bpf: 280,
   userfaultfd: 282,
+  unshare: 97,
+  setns: 268,
+  mount: 40,
+  umount2: 39,
+  pivot_root: 41,
+  open_tree: 428,
+  move_mount: 429,
+  fsmount: 432,
+  init_module: 105,
+  finit_module: 273,
+  delete_module: 106,
+  open_by_handle_at: 265,
+  perf_event_open: 241,
+  add_key: 217,
+  request_key: 218,
+  keyctl: 219,
   socket: 198,
 } as const
 
@@ -153,8 +204,27 @@ export function compileSeccompBpf(options: SeccompBpfOptions = {}): Buffer {
     syscalls.process_vm_readv,
     syscalls.process_vm_writev,
     syscalls.kexec_load,
+    syscalls.kexec_file_load,
     syscalls.bpf,
     syscalls.userfaultfd,
+    // Nested userns & mount-namespace escape surface
+    syscalls.unshare,
+    syscalls.setns,
+    syscalls.mount,
+    syscalls.umount2,
+    syscalls.pivot_root,
+    syscalls.open_tree,
+    syscalls.move_mount,
+    syscalls.fsmount,
+    // Kernel module & host escape / keyring attack surface
+    syscalls.init_module,
+    syscalls.finit_module,
+    syscalls.delete_module,
+    syscalls.open_by_handle_at,
+    syscalls.perf_event_open,
+    syscalls.add_key,
+    syscalls.request_key,
+    syscalls.keyctl,
   ]
 
   const insns: SymbolicInsn[] = [
@@ -223,117 +293,4 @@ export function compileSeccompBpf(options: SeccompBpfOptions = {}): Buffer {
   )
 
   return assembleBpf(insns)
-}
-
-export function decodeSeccompBpfInstructions(bytecode: Buffer): SockFilterInstruction[] {
-  if (bytecode.length === 0 || bytecode.length % 8 !== 0) {
-    throw new Error(`Invalid BPF bytecode length ${bytecode.length} (must be a positive multiple of 8 bytes)`)
-  }
-  const count = bytecode.length / 8
-  const instructions: SockFilterInstruction[] = []
-  for (let i = 0; i < count; i += 1) {
-    const off = i * 8
-    instructions.push({
-      code: bytecode.readUInt16LE(off),
-      jt: bytecode.readUInt8(off + 2),
-      jf: bytecode.readUInt8(off + 3),
-      k: bytecode.readUInt32LE(off + 4),
-    })
-  }
-  return instructions
-}
-
-export function validateSeccompBpfProgram(bytecode: Buffer): { valid: boolean; reason?: string; instructionCount: number } {
-  if (bytecode.length === 0 || bytecode.length % 8 !== 0) {
-    return { valid: false, reason: `Bytecode length (${bytecode.length}) is not a positive multiple of 8`, instructionCount: 0 }
-  }
-  const insns = decodeSeccompBpfInstructions(bytecode)
-  if (insns.length > BPF_MAXINSNS) {
-    return { valid: false, reason: `Instruction count (${insns.length}) exceeds BPF_MAXINSNS (${BPF_MAXINSNS})`, instructionCount: insns.length }
-  }
-
-  for (let pc = 0; pc < insns.length; pc += 1) {
-    const insn = insns[pc]!
-    if (insn.code === BPF_LD_W_ABS) {
-      if (insn.k % 4 !== 0 || insn.k >= SECCOMP_DATA_SIZE) {
-        return { valid: false, reason: `Invalid seccomp_data load offset ${insn.k} at pc=${pc}`, instructionCount: insns.length }
-      }
-    } else if (insn.code === BPF_JMP_JEQ_K || insn.code === BPF_JMP_JGE_K) {
-      const trueTarget = pc + 1 + insn.jt
-      const falseTarget = pc + 1 + insn.jf
-      if (trueTarget >= insns.length || falseTarget >= insns.length) {
-        return {
-          valid: false,
-          reason: `Out-of-bounds jump target at pc=${pc} (jt->${trueTarget}, jf->${falseTarget}, len=${insns.length})`,
-          instructionCount: insns.length,
-        }
-      }
-    } else if (insn.code === BPF_JMP_JA) {
-      const target = pc + 1 + insn.k
-      if (target >= insns.length) {
-        return { valid: false, reason: `Out-of-bounds unconditional jump at pc=${pc} (->${target})`, instructionCount: insns.length }
-      }
-    } else if (insn.code === BPF_RET_K) {
-      // Valid return instruction
-    } else {
-      return { valid: false, reason: `Unsupported classic BPF opcode 0x${insn.code.toString(16)} at pc=${pc}`, instructionCount: insns.length }
-    }
-  }
-
-  const last = insns[insns.length - 1]!
-  if (last.code !== BPF_RET_K) {
-    return { valid: false, reason: 'Final BPF instruction must be BPF_RET_K', instructionCount: insns.length }
-  }
-  return { valid: true, instructionCount: insns.length }
-}
-
-export interface SeccompSimulationInput {
-  nr: number
-  arch: number
-  instructionPointer?: bigint
-  args?: readonly (number | bigint)[]
-}
-
-export function simulateSeccompBpf(bytecode: Buffer, input: SeccompSimulationInput): number {
-  const check = validateSeccompBpfProgram(bytecode)
-  if (!check.valid) {
-    throw new Error(`Invalid Seccomp-BPF program: ${check.reason}`)
-  }
-  const data = Buffer.alloc(SECCOMP_DATA_SIZE)
-  data.writeInt32LE(input.nr | 0, SECCOMP_DATA_OFFSET_NR)
-  data.writeUInt32LE(input.arch >>> 0, SECCOMP_DATA_OFFSET_ARCH)
-  data.writeBigUInt64LE(input.instructionPointer ?? 0n, 8)
-  const args = input.args ?? []
-  for (let i = 0; i < Math.min(6, args.length); i += 1) {
-    const raw = args[i]!
-    const asBig = typeof raw === 'bigint' ? BigInt.asUintN(64, raw) : BigInt(raw >>> 0)
-    data.writeBigUInt64LE(asBig, 16 + i * 8)
-  }
-
-  const insns = decodeSeccompBpfInstructions(bytecode)
-  let accumulator = 0
-  let pc = 0
-  while (pc < insns.length) {
-    const insn = insns[pc]!
-    switch (insn.code) {
-      case BPF_LD_W_ABS:
-        accumulator = data.readUInt32LE(insn.k)
-        pc += 1
-        break
-      case BPF_JMP_JA:
-        pc = pc + 1 + insn.k
-        break
-      case BPF_JMP_JEQ_K:
-        pc = pc + 1 + ((accumulator >>> 0) === (insn.k >>> 0) ? insn.jt : insn.jf)
-        break
-      case BPF_JMP_JGE_K:
-        pc = pc + 1 + ((accumulator >>> 0) >= (insn.k >>> 0) ? insn.jt : insn.jf)
-        break
-      case BPF_RET_K:
-        return insn.k >>> 0
-      default:
-        throw new Error(`Unsupported BPF opcode 0x${insn.code.toString(16)}`)
-    }
-  }
-  throw new Error('Seccomp-BPF execution fell off end of program without return')
 }

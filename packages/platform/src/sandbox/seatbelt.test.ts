@@ -2,18 +2,25 @@ import { spawn, spawnSync } from 'node:child_process'
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { DEFAULT_SANDBOX_ALLOWED_DOMAINS, DEFAULT_SANDBOX_CONFIG, normalizeSandboxConfig } from '@fluxos/contracts/sandboxTypes'
 import {
+  buildIsolatedToolchainCacheEnv,
+  compileGlobRegex,
   compileLinuxBwrapInvocation,
   compileMacosSeatbeltPolicy,
+  computeDefaultDenyReadPaths,
   DEFAULT_DENY_READ_GLOB_MAX_DEPTH,
   DEFAULT_DENY_READ_GLOB_MAX_ENTRIES,
   expandBoundedDenyReadGlobs,
+  globToSbplRegex,
+  matchesDenyReadGlob,
   SandboxManager,
   shouldQueryMacosSeatbeltLog,
+  toCaseInsensitiveSbplRegex,
+  wrapShellCommandWithResourceLimits,
 } from './index'
 
 const tempDirs: string[] = []
@@ -503,6 +510,224 @@ describe('Default allowlist proxy & Seatbelt isolated/allowlist loopback policy'
       } finally {
         await manager.shutdown()
       }
+    },
+  )
+
+  it('exports shared denyRead glob matching, expanded default credential denies, and isolated toolchain cache env', () => {
+    // 1. Shared glob matching across case-insensitive and case-sensitive modes
+    expect(matchesDenyReadGlob('/repo/secret.PEM', '*.pem', true)).toBe(true)
+    expect(matchesDenyReadGlob('/repo/secret.PEM', '*.pem', false)).toBe(false)
+    expect(matchesDenyReadGlob('/repo/a/b/cert.key', '*.{pem,key}', true)).toBe(true)
+    expect(matchesDenyReadGlob('/repo/.env.production', '.env*', true)).toBe(true)
+    expect(matchesDenyReadGlob('/repo/secrets/token.pem', 'secrets/*.pem', true)).toBe(true)
+    expect(matchesDenyReadGlob('/repo/secrets/nested/token.pem', 'secrets/*.pem', true)).toBe(false)
+    expect(matchesDenyReadGlob('/repo/secrets/nested/token.pem', 'secrets/**/*.pem', true)).toBe(true)
+    expect(matchesDenyReadGlob('C:\\repo\\Secret.PEM', '*.pem', true)).toBe(true)
+    expect(compileGlobRegex('~/.aws/*', { homeDir: '/Users/alice', caseInsensitive: true }).test('/Users/alice/.AWS/credentials')).toBe(true)
+
+    // 2. Expanded default denyRead paths (histories, package/cloud creds, macOS browser/personal dirs)
+    const home = homedir()
+    const darwinDenies = computeDefaultDenyReadPaths('darwin')
+    for (const expected of [
+      join(home, '.zsh_history'),
+      join(home, '.bash_history'),
+      join(home, '.sh_history'),
+      join(home, '.node_repl_history'),
+      join(home, '.python_history'),
+      join(home, '.psql_history'),
+      join(home, '.cargo', 'credentials'),
+      join(home, '.cargo', 'credentials.toml'),
+      join(home, '.gem', 'credentials'),
+      join(home, '.composer', 'auth.json'),
+      join(home, '.m2', 'settings.xml'),
+      join(home, '.gradle', 'gradle.properties'),
+      join(home, '.terraform.d', 'credentials.tfrc.json'),
+      join(home, '.config', 'op'),
+      join(home, '.config', 'stripe'),
+      join(home, '.pgpass'),
+      join(home, '.my.cnf'),
+      join(home, 'Library', 'Cookies'),
+      join(home, 'Library', 'Messages'),
+      join(home, 'Library', 'Mail'),
+      join(home, 'Library', 'Safari'),
+      join(home, 'Library', 'Application Support', 'Google', 'Chrome'),
+      join(home, 'Library', 'Application Support', 'Firefox'),
+      join(home, 'Library', 'Application Support', 'Arc'),
+    ]) {
+      expect(darwinDenies).toContain(expected)
+    }
+
+    // 3. Isolated toolchain cache env redirects all major package managers into scratchDir
+    const scratch = makeTempDir('fluxsbx-cache-env-')
+    const cacheEnv = buildIsolatedToolchainCacheEnv(scratch)
+    expect(cacheEnv.NPM_CONFIG_CACHE).toBe(join(scratch, 'toolchain-cache', 'npm'))
+    expect(cacheEnv.PNPM_STORE_DIR).toBe(join(scratch, 'toolchain-cache', 'pnpm-store'))
+    expect(cacheEnv.PIP_CACHE_DIR).toBe(join(scratch, 'toolchain-cache', 'pip'))
+    expect(cacheEnv.UV_CACHE_DIR).toBe(join(scratch, 'toolchain-cache', 'uv'))
+    expect(cacheEnv.GOMODCACHE).toBe(join(scratch, 'toolchain-cache', 'gomod'))
+    expect(cacheEnv.YARN_CACHE_FOLDER).toBe(join(scratch, 'toolchain-cache', 'yarn'))
+  })
+
+  it('tightens Seatbelt IPC/sysctl/preferences/metadata, emits case-insensitive SBPL regexes, and wraps shell resource limits safely', () => {
+    const workspace = makeTempDir('fluxsbx-harden-ws-')
+    const scratch = makeTempDir('fluxsbx-harden-scratch-')
+    writeFileSync(join(workspace, 'package.json'), '{"name":"demo"}')
+
+    const compiled = compileMacosSeatbeltPolicy({
+      sessionTag: 'FLUXSBX_HARDEN',
+      profile: 'workspace-write',
+      workspaceRoot: workspace,
+      scratchDir: scratch,
+      config: normalizeSandboxConfig({
+        filesystem: {
+          ...DEFAULT_SANDBOX_CONFIG.filesystem,
+          denyRead: ['*.pem'],
+        },
+      }),
+      proxyPorts: { httpPort: 43190 },
+      resourceLimits: { maxFileSizeBytes: 1024 * 1024, maxProcesses: 128 },
+    })
+
+    // Hardened Mach IPC, preferences, and sysctl
+    expect(compiled.policy).not.toContain('com.apple.SecurityServer')
+    expect(compiled.policy).toContain('com.apple.trustd.agent')
+    expect(compiled.policy).toContain('com.apple.TrustEvaluationAgent')
+    expect(compiled.policy).not.toContain('(allow user-preference-read)')
+    expect(compiled.policy).not.toContain('kern.grade_cputype')
+
+    // Metadata probing blocked on denyRead literals and globs
+    expect(compiled.policy).toContain('(deny file-read-data file-read-xattr file-read-metadata')
+
+    // Host global toolchain caches are NEVER mounted writable
+    expect(compiled.writableRoots.some(r => r.endsWith('/.npm'))).toBe(false)
+    expect(compiled.writableRoots.some(r => r.endsWith('/.cargo/registry'))).toBe(false)
+    expect(compiled.extraEnv.NPM_CONFIG_CACHE).toBe(join(scratch, 'toolchain-cache', 'npm'))
+
+    // Case-insensitive SBPL regexes for APFS protection
+    expect(toCaseInsensitiveSbplRegex('.git/hooks')).toBe('\\.[gG][iI][tT]/[hH][oO][oO][kK][sS]')
+    expect(globToSbplRegex('*.pem')).toBe('(^|/)[^/]*\\.[pP][eE][mM](/.*)?$')
+    expect(compiled.policy).toContain('\\.[fF][lL][uU][xX][aA][gG][eE][nN][tT]')
+    expect(compiled.policy).toContain('\\.[gG][iI][tT]/[hH][oO][oO][kK][sS]')
+
+    // Shell resource-limit wrapper applies to sh/zsh/bash -c only, leaving direct binaries untouched
+    const wrappedShell = wrapShellCommandWithResourceLimits(
+      '/bin/sh',
+      ['-c', 'echo hi'],
+      { maxFileSizeBytes: 2048, maxProcesses: 64 },
+    )
+    expect(wrappedShell.args[1]).toContain('ulimit -f 4')
+    expect(wrappedShell.args[1]).toContain('ulimit -u 64')
+    expect(wrappedShell.args[1]).toContain('echo hi')
+
+    const untouchedNode = wrapShellCommandWithResourceLimits(
+      '/usr/local/bin/node',
+      ['-e', 'console.log(1)'],
+      { maxFileSizeBytes: 2048, maxProcesses: 64 },
+    )
+    expect(untouchedNode).toEqual({ command: '/usr/local/bin/node', args: ['-e', 'console.log(1)'] })
+  })
+
+  it.skipIf(process.platform !== 'darwin')(
+    'kernel-blocks APFS case-insensitive bypasses (.FLUXAGENT, nested .Git/hooks, secret.PEM read+stat) and host ~/.npm writes while allowing scratchDir NPM_CONFIG_CACHE',
+    async () => {
+      const workspace = makeTempDir('fluxsbx-apfs-live-')
+      const scratch = makeTempDir('fluxsbx-apfs-scratch-')
+      writeFileSync(join(workspace, 'package.json'), '{"name":"apfs-test"}')
+      writeFileSync(join(workspace, 'secret.PEM'), 'PRIVATE-KEY-DATA')
+      mkdirSync(join(workspace, 'packages', 'nested', 'deep'), { recursive: true })
+
+      const compiled = compileMacosSeatbeltPolicy({
+        sessionTag: 'FLUXSBX_APFS01',
+        profile: 'workspace-write',
+        workspaceRoot: workspace,
+        scratchDir: scratch,
+        config: normalizeSandboxConfig({
+          filesystem: {
+            ...DEFAULT_SANDBOX_CONFIG.filesystem,
+            denyRead: ['*.pem'],
+          },
+          network: {
+            ...DEFAULT_SANDBOX_CONFIG.network,
+            mode: 'isolated',
+            allowLocalBinding: false,
+          },
+        }),
+      })
+
+      // 1. Case-insensitive bypass: creating `.FLUXAGENT/evil` must be BLOCKED by Seatbelt
+      const fluxUpperProc = spawnSync(
+        compiled.executable,
+        compiled.buildCommandArgs('/bin/sh', ['-c', 'mkdir -p .FLUXAGENT && echo pwn > .FLUXAGENT/evil']),
+        { cwd: workspace, encoding: 'utf8' },
+      )
+      expect(fluxUpperProc.status).not.toBe(0)
+      expect(existsSync(join(workspace, '.FLUXAGENT'))).toBe(false)
+      expect(existsSync(join(workspace, '.fluxagent'))).toBe(false)
+
+      // 2. Arbitrary-depth + case-insensitive bypass: `packages/nested/deep/.Git/hooks/pre-commit` must be BLOCKED
+      const nestedGitProc = spawnSync(
+        compiled.executable,
+        compiled.buildCommandArgs('/bin/sh', ['-c', 'mkdir -p packages/nested/deep/.Git/hooks && echo pwn > packages/nested/deep/.Git/hooks/pre-commit']),
+        { cwd: workspace, encoding: 'utf8' },
+      )
+      expect(nestedGitProc.status).not.toBe(0)
+      expect(existsSync(join(workspace, 'packages', 'nested', 'deep', '.Git'))).toBe(false)
+
+      // 3. Case-insensitive denyRead glob (`*.pem`): reading AND stat()ing `secret.PEM` must BOTH be BLOCKED
+      const readPemProc = spawnSync(
+        compiled.executable,
+        compiled.buildCommandArgs('/bin/cat', [join(workspace, 'secret.PEM')]),
+        { cwd: workspace, encoding: 'utf8' },
+      )
+      expect(readPemProc.status).not.toBe(0)
+      expect(readPemProc.stdout).not.toContain('PRIVATE-KEY-DATA')
+
+      const statPemProc = spawnSync(
+        compiled.executable,
+        compiled.buildCommandArgs('/usr/bin/stat', [join(workspace, 'secret.PEM')]),
+        { cwd: workspace, encoding: 'utf8' },
+      )
+      expect(statPemProc.status).not.toBe(0)
+
+      // 4. Host `~/.npm` write attempt is BLOCKED while `$NPM_CONFIG_CACHE` inside scratchDir is writable!
+      const hostNpmProbe = join(homedir(), '.npm', `fluxsbx-poison-probe-${Date.now()}.tmp`)
+      const hostNpmWriteProc = spawnSync(
+        compiled.executable,
+        compiled.buildCommandArgs('/bin/sh', ['-c', `mkdir -p "$HOME/.npm" && echo poisoned > "${hostNpmProbe}"`]),
+        { cwd: workspace, env: { ...process.env }, encoding: 'utf8' },
+      )
+      expect(hostNpmWriteProc.status).not.toBe(0)
+      expect(existsSync(hostNpmProbe)).toBe(false)
+
+      const scratchCacheWriteProc = spawnSync(
+        compiled.executable,
+        compiled.buildCommandArgs('/bin/sh', [
+          '-c',
+          'mkdir -p "$NPM_CONFIG_CACHE" && echo isolated-ok > "$NPM_CONFIG_CACHE/probe.txt" && cat "$NPM_CONFIG_CACHE/probe.txt"',
+        ]),
+        { cwd: workspace, env: { ...process.env }, encoding: 'utf8' },
+      )
+      expect(scratchCacheWriteProc.status).toBe(0)
+      expect(scratchCacheWriteProc.stdout.trim()).toBe('isolated-ok')
+      expect(existsSync(join(scratch, 'toolchain-cache', 'npm', 'probe.txt'))).toBe(true)
+
+      // 5. Resource limit (`ulimit -f`) enforced live on shell invocation
+      const limited = compileMacosSeatbeltPolicy({
+        sessionTag: 'FLUXSBX_RLIM01',
+        profile: 'workspace-write',
+        workspaceRoot: workspace,
+        scratchDir: scratch,
+        config: normalizeSandboxConfig({
+          network: { ...DEFAULT_SANDBOX_CONFIG.network, mode: 'isolated', allowLocalBinding: false },
+        }),
+        resourceLimits: { maxFileSizeBytes: 1024 },
+      })
+      const rlimProc = spawnSync(
+        limited.executable,
+        limited.buildCommandArgs('/bin/sh', ['-c', 'dd if=/dev/zero of=big.bin bs=1024 count=32 2>/dev/null']),
+        { cwd: workspace, encoding: 'utf8' },
+      )
+      expect(rlimProc.status).not.toBe(0)
     },
   )
 })

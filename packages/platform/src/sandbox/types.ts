@@ -1,6 +1,27 @@
 export type PlatformCapabilityProfile = 'read-only' | 'workspace-write' | 'danger-full-access'
 
-export type PlatformSandboxBackendId = 'macos-seatbelt' | 'linux-bwrap' | 'windows-restricted' | 'none'
+export type PlatformSandboxBackendId =
+  | 'macos-seatbelt'
+  | 'linux-bwrap'
+  | 'linux-landlock'
+  | 'windows-appcontainer'
+  | 'windows-restricted'
+  | 'none'
+
+export interface SandboxResourceLimits {
+  /** Maximum concurrent processes/threads permitted inside the sandbox (fork-bomb cap). */
+  maxProcesses?: number
+  /** Maximum single file size in bytes (RLIMIT_FSIZE / ulimit -f). */
+  maxFileSizeBytes?: number
+  /** Maximum memory budget in bytes (Windows Job Object memory cap / Linux rlimit). */
+  maxMemoryBytes?: number
+}
+
+export const DEFAULT_SANDBOX_RESOURCE_LIMITS: Readonly<Required<SandboxResourceLimits>> = {
+  maxProcesses: 256,
+  maxFileSizeBytes: 512 * 1024 * 1024, // 512 MiB
+  maxMemoryBytes: 4 * 1024 * 1024 * 1024, // 4 GiB
+} as const
 
 export type PlatformSandboxNetworkMode = 'isolated' | 'allowlist' | 'open'
 
@@ -92,6 +113,8 @@ export interface SandboxWrapRequest {
   unsandboxed?: boolean
   /** Permit explicit user-approved dangerous env overrides (e.g. PATH, PYTHONPATH) through env scrubbing. */
   allowApprovedEnvOverrides?: boolean
+  /** Optional OS-level resource limits (fork-bomb cap, file size cap, memory cap). */
+  resourceLimits?: SandboxResourceLimits
 }
 
 export type SandboxInvocationRequest = SandboxWrapRequest

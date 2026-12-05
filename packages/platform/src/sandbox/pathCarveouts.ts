@@ -229,6 +229,7 @@ export function computeDefaultDenyReadPaths(platform: NodeJS.Platform = process.
   const activeProfile = getActiveProfilePaths()
   const profileParent = dirname(activeProfile.configRoot)
   const candidates = [
+    // SSH, GPG, cloud CLIs, and signing keys
     join(home, '.ssh'),
     join(home, '.gnupg'),
     join(home, '.aws'),
@@ -236,13 +237,33 @@ export function computeDefaultDenyReadPaths(platform: NodeJS.Platform = process.
     join(home, '.azure'),
     join(home, '.config', 'gcloud'),
     join(home, '.config', 'gh'),
+    join(home, '.config', 'op'),
+    join(home, '.config', 'stripe'),
     join(home, '.config', 'fluxagent', 'signing'),
+    // Package manager, VCS, database, and vault credentials
     join(home, '.netrc'),
     join(home, '.npmrc'),
     join(home, '.pypirc'),
     join(home, '.git-credentials'),
     join(home, '.docker', 'config.json'),
     join(home, '.vault-token'),
+    join(home, '.cargo', 'credentials'),
+    join(home, '.cargo', 'credentials.toml'),
+    join(home, '.gem', 'credentials'),
+    join(home, '.composer', 'auth.json'),
+    join(home, '.m2', 'settings.xml'),
+    join(home, '.gradle', 'gradle.properties'),
+    join(home, '.terraform.d', 'credentials.tfrc.json'),
+    join(home, '.pgpass'),
+    join(home, '.my.cnf'),
+    // Shell and REPL command histories (frequently contain pasted tokens/passwords)
+    join(home, '.zsh_history'),
+    join(home, '.bash_history'),
+    join(home, '.sh_history'),
+    join(home, '.node_repl_history'),
+    join(home, '.python_history'),
+    join(home, '.psql_history'),
+    // macOS Keychains & FluxAgent profile secrets
     join(home, 'Library', 'Keychains'),
     join(activeProfile.configRoot, 'config.json'),
     join(activeProfile.configRoot, 'connection-state.json'),
@@ -251,6 +272,17 @@ export function computeDefaultDenyReadPaths(platform: NodeJS.Platform = process.
     join(activeProfile.configRoot, 'connections.tx.json'),
     join(profileParent, 'device-bound'),
   ]
+  if (platform === 'darwin') {
+    candidates.push(
+      join(home, 'Library', 'Cookies'),
+      join(home, 'Library', 'Messages'),
+      join(home, 'Library', 'Mail'),
+      join(home, 'Library', 'Safari'),
+      join(home, 'Library', 'Application Support', 'Google', 'Chrome'),
+      join(home, 'Library', 'Application Support', 'Firefox'),
+      join(home, 'Library', 'Application Support', 'Arc'),
+    )
+  }
   const out = new Set<string>()
   for (const item of candidates) {
     const logical = normalizeMacSystemAliases(item, platform)
@@ -259,6 +291,145 @@ export function computeDefaultDenyReadPaths(platform: NodeJS.Platform = process.
     out.add(real)
   }
   return [...out]
+}
+
+export interface CompileGlobRegexOptions {
+  /** Case-insensitive matching (defaults to `true` on darwin/win32, `false` on Linux). */
+  caseInsensitive?: boolean
+  /** Match subpaths beneath a matched directory (defaults to `true`). */
+  matchSubpaths?: boolean
+  /** Override `homedir()` for `~/` expansion in tests. */
+  homeDir?: string
+  /** Override platform for macOS alias normalization. */
+  platform?: NodeJS.Platform
+}
+
+function escapeJsRegexChar(ch: string): string {
+  return ch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+function globFragmentToJsRegexSource(fragment: string): string {
+  let out = ''
+  let i = 0
+  while (i < fragment.length) {
+    const ch = fragment[i]!
+    if (ch === '*') {
+      if (fragment[i + 1] === '*') {
+        if (fragment[i + 2] === '/') {
+          out += '(?:.*/)?'
+          i += 3
+          continue
+        }
+        out += '.*'
+        i += 2
+        continue
+      }
+      out += '[^/]*'
+      i += 1
+      continue
+    }
+    if (ch === '?') {
+      out += '[^/]'
+      i += 1
+      continue
+    }
+    if (ch === '{') {
+      const closeIdx = fragment.indexOf('}', i + 1)
+      if (closeIdx > i + 1) {
+        const inner = fragment.slice(i + 1, closeIdx)
+        const parts = inner.split(',').map(part => globFragmentToJsRegexSource(part))
+        out += `(?:${parts.join('|')})`
+        i = closeIdx + 1
+        continue
+      }
+    }
+    if (ch === '[') {
+      const closeIdx = fragment.indexOf(']', i + 1)
+      if (closeIdx > i + 1) {
+        let body = fragment.slice(i + 1, closeIdx)
+        if (body.startsWith('!')) {
+          body = `^${body.slice(1)}`
+        }
+        out += `[${body.replace(/\\/g, '\\\\')}]`
+        i = closeIdx + 1
+        continue
+      }
+    }
+    out += escapeJsRegexChar(ch)
+    i += 1
+  }
+  return out
+}
+
+function normalizeGlobPath(rawPath: string, platform: NodeJS.Platform): string {
+  let normalized = rawPath.replace(/\\/g, '/')
+  if (platform === 'darwin') {
+    for (const [alias, real] of [
+      ['/tmp', '/private/tmp'],
+      ['/var', '/private/var'],
+      ['/etc', '/private/etc'],
+    ] as const) {
+      if (normalized === alias) return real
+      if (normalized.startsWith(`${alias}/`)) return `${real}${normalized.slice(alias.length)}`
+    }
+  }
+  return normalized
+}
+
+/**
+ * Compiles a `denyRead` glob pattern (e.g. `*.pem`, `.env*`, `secrets/*.key`, `~/.aws/*`, `*.{pem,key}`)
+ * into a deterministic JS RegExp shared across OS sandbox backends and `CapabilityBoundary`.
+ */
+export function compileGlobRegex(pattern: string, options: CompileGlobRegexOptions = {}): RegExp {
+  const platform = options.platform ?? process.platform
+  const caseInsensitive = options.caseInsensitive ?? (platform === 'darwin' || platform === 'win32')
+  const matchSubpaths = options.matchSubpaths !== false
+  const home = (options.homeDir ?? homedir()).replace(/\\/g, '/').replace(/\/+$/, '')
+
+  let normalized = pattern.trim().replace(/\\/g, '/')
+  if (normalized === '~') {
+    normalized = home
+  } else if (normalized.startsWith('~/')) {
+    normalized = `${home}${normalized.slice(1)}`
+  }
+  normalized = normalizeGlobPath(normalized, platform)
+
+  const isAbsolutePattern = normalized.startsWith('/') || /^[A-Za-z]:\//.test(normalized)
+  let body = normalized
+  let prefix = '^'
+  if (!isAbsolutePattern) {
+    if (body.startsWith('./')) {
+      body = body.slice(2)
+    }
+    if (body.startsWith('**/')) {
+      body = body.slice(3)
+    }
+    prefix = '(?:^|/)'
+  }
+
+  const suffix = matchSubpaths ? '(?:/.*)?$' : '$'
+  const source = `${prefix}${globFragmentToJsRegexSource(body)}${suffix}`
+  return new RegExp(source, caseInsensitive ? 'i' : '')
+}
+
+/**
+ * Evaluates whether `filePath` matches a `denyRead` glob pattern using the canonical
+ * shared glob semantics across `@fluxos/platform` and `@fluxos/tools`.
+ */
+export function matchesDenyReadGlob(
+  filePath: string,
+  pattern: string,
+  caseInsensitive?: boolean,
+): boolean {
+  const trimmed = pattern.trim()
+  if (!trimmed) return false
+  const platform = process.platform
+  const regex = compileGlobRegex(trimmed, { caseInsensitive, platform })
+  const normalizedForward = filePath.replace(/\\/g, '/')
+  if (regex.test(normalizedForward)) return true
+  const aliased = normalizeGlobPath(normalizedForward, platform)
+  if (aliased !== normalizedForward && regex.test(aliased)) return true
+  return false
 }
 
 function discoverBoundedWorkspaceSubdirectories(
@@ -474,7 +645,30 @@ export function computeProtectedWriteCarveouts(
   return [...seen.values()]
 }
 
-export function detectToolchainWritableCaches(
+/**
+ * Redirects package manager and build toolchain caches into an ephemeral per-invocation
+ * directory inside `scratchDir` so sandboxed commands can NEVER poison host caches
+ * (`~/.npm`, `~/.pnpm-store`, `~/.cache/pip`, `~/.cache/uv`, `~/go/pkg/mod`, etc.).
+ */
+export function buildIsolatedToolchainCacheEnv(scratchDir: string): Record<string, string> {
+  const cacheRoot = join(scratchDir, 'toolchain-cache')
+  return {
+    NPM_CONFIG_CACHE: join(cacheRoot, 'npm'),
+    PNPM_STORE_DIR: join(cacheRoot, 'pnpm-store'),
+    PIP_CACHE_DIR: join(cacheRoot, 'pip'),
+    UV_CACHE_DIR: join(cacheRoot, 'uv'),
+    GOMODCACHE: join(cacheRoot, 'gomod'),
+    GOCACHE: join(cacheRoot, 'go-build'),
+    YARN_CACHE_FOLDER: join(cacheRoot, 'yarn'),
+  }
+}
+
+/**
+ * Discovers validated host toolchain cache directories strictly for READ-ONLY reference/mounting.
+ * Sandboxed processes MUST NOT be granted write access to these host directories; use
+ * `buildIsolatedToolchainCacheEnv(scratchDir)` for writable per-run caches instead.
+ */
+export function detectToolchainReadOnlyCaches(
   workspaceRoot: string,
   homeDir: string = homedir(),
   options: { platform?: NodeJS.Platform; uid?: number | null } = {},
@@ -561,6 +755,19 @@ export function detectToolchainWritableCaches(
   }
 
   return [...accepted]
+}
+
+/**
+ * @deprecated Use `detectToolchainReadOnlyCaches` for read-only inspection and
+ * `buildIsolatedToolchainCacheEnv(scratchDir)` for writable caches so sandboxed commands
+ * never poison host `~/.npm`, `~/.cargo/registry`, `~/.cache/pip`, or `~/go/pkg/mod`.
+ */
+export function detectToolchainWritableCaches(
+  workspaceRoot: string,
+  homeDir: string = homedir(),
+  options: { platform?: NodeJS.Platform; uid?: number | null } = {},
+): string[] {
+  return detectToolchainReadOnlyCaches(workspaceRoot, homeDir, options)
 }
 
 export function collectProtectedAncestorsWithinRoots(

@@ -1,16 +1,22 @@
 import { existsSync, lstatSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { basename } from 'node:path'
 import {
+  buildIsolatedToolchainCacheEnv,
   collectProtectedAncestorsWithinRoots,
   computeDefaultDenyReadPaths,
   computeProtectedWriteCarveouts,
-  detectToolchainWritableCaches,
   findSymlinkedWritableRootComponent,
   normalizeMacSystemAliases,
+  PROTECTED_METADATA_DIR_NAMES,
+  PROTECTED_METADATA_FILE_NAMES,
   safeRealpath,
 } from './pathCarveouts'
-import type { PlatformCapabilityProfile, PlatformSandboxConfig } from './types'
+import type { PlatformCapabilityProfile, PlatformSandboxConfig, SandboxResourceLimits } from './types'
 
 export const MACOS_SEATBELT_EXECUTABLE = '/usr/bin/sandbox-exec'
+
+const POSIX_SHELL_BASENAMES = new Set(['sh', 'zsh', 'bash', 'dash'])
 
 const SEATBELT_BASE_BODY = `
 (allow process-exec)
@@ -75,9 +81,6 @@ const SEATBELT_BASE_BODY = `
   (sysctl-name-prefix "kern.proc.pid.")
   (sysctl-name-prefix "net.routetable."))
 
-(allow sysctl-write
-  (sysctl-name "kern.grade_cputype"))
-
 (allow iokit-open
   (iokit-registry-entry-class "RootDomainUserClient"))
 
@@ -111,22 +114,12 @@ const SEATBELT_NETWORK_SUPPORT_SERVICES = `
 
 (allow mach-lookup
   (global-name "com.apple.system.opendirectoryd.membership")
-  (global-name "com.apple.SecurityServer")
   (global-name "com.apple.networkd")
   (global-name "com.apple.ocspd")
   (global-name "com.apple.trustd.agent")
   (global-name "com.apple.TrustEvaluationAgent")
   (global-name "com.apple.SystemConfiguration.DNSConfiguration")
   (global-name "com.apple.SystemConfiguration.configd"))
-`.trim()
-
-const SEATBELT_PREFERENCES_READ = `
-(allow ipc-posix-shm-read* (ipc-posix-name-prefix "apple.cfprefs."))
-(allow mach-lookup
-  (global-name "com.apple.cfprefsd.daemon")
-  (global-name "com.apple.cfprefsd.agent")
-  (local-name "com.apple.cfprefsd.agent"))
-(allow user-preference-read)
 `.trim()
 
 export function isMacosSeatbeltAvailable(executablePath = MACOS_SEATBELT_EXECUTABLE): boolean {
@@ -140,14 +133,71 @@ export function escapeSbplRegexLiteral(text: string): string {
   })
 }
 
-export function globToSbplRegex(pattern: string): string {
-  let regex = '^'
+/**
+ * Converts a literal path segment into a case-insensitive SBPL POSIX ERE regex
+ * (`a` -> `[aA]`) because macOS Seatbelt regexes do not support `(?i)` while APFS
+ * is case-insensitive by default.
+ */
+export function toCaseInsensitiveSbplRegex(segment: string): string {
+  let out = ''
+  for (let i = 0; i < segment.length; i += 1) {
+    const ch = segment[i]!
+    const code = ch.charCodeAt(0)
+    if ((code >= 65 && code <= 90) || (code >= 97 && code <= 122)) {
+      const lower = ch.toLowerCase()
+      const upper = ch.toUpperCase()
+      out += `[${lower}${upper}]`
+    } else {
+      out += escapeSbplRegexLiteral(ch)
+    }
+  }
+  return out
+}
+
+function expandSbplCharClass(body: string, caseInsensitive: boolean): string {
+  let inner = body
+  let negated = false
+  if (inner.startsWith('!') || inner.startsWith('^')) {
+    negated = true
+    inner = inner.slice(1)
+  }
+  let out = negated ? '[^' : '['
+  for (let i = 0; i < inner.length; i += 1) {
+    const ch = inner[i]!
+    if (ch === '"') {
+      out += '\\"'
+      continue
+    }
+    if (
+      caseInsensitive
+      && i + 2 < inner.length
+      && inner[i + 1] === '-'
+      && /[A-Za-z]/.test(ch)
+      && /[A-Za-z]/.test(inner[i + 2]!)
+    ) {
+      const end = inner[i + 2]!
+      out += `${ch.toLowerCase()}-${end.toLowerCase()}${ch.toUpperCase()}-${end.toUpperCase()}`
+      i += 2
+      continue
+    }
+    if (caseInsensitive && /[A-Za-z]/.test(ch)) {
+      out += `${ch.toLowerCase()}${ch.toUpperCase()}`
+      continue
+    }
+    out += ch
+  }
+  out += ']'
+  return out
+}
+
+function globFragmentToSbplRegex(fragment: string, caseInsensitive: boolean): string {
+  let regex = ''
   let i = 0
-  while (i < pattern.length) {
-    const ch = pattern[i]!
+  while (i < fragment.length) {
+    const ch = fragment[i]!
     if (ch === '*') {
-      if (pattern[i + 1] === '*') {
-        if (pattern[i + 2] === '/') {
+      if (fragment[i + 1] === '*') {
+        if (fragment[i + 2] === '/') {
           regex += '(.*/)?'
           i += 3
           continue
@@ -165,15 +215,129 @@ export function globToSbplRegex(pattern: string): string {
       i += 1
       continue
     }
-    regex += escapeSbplRegexLiteral(ch)
+    if (ch === '{') {
+      const closeIdx = fragment.indexOf('}', i + 1)
+      if (closeIdx > i + 1) {
+        const inner = fragment.slice(i + 1, closeIdx)
+        const branches = inner.split(',').map(part => globFragmentToSbplRegex(part, caseInsensitive))
+        regex += `(${branches.join('|')})`
+        i = closeIdx + 1
+        continue
+      }
+    }
+    if (ch === '[') {
+      const closeIdx = fragment.indexOf(']', i + 1)
+      if (closeIdx > i + 1) {
+        regex += expandSbplCharClass(fragment.slice(i + 1, closeIdx), caseInsensitive)
+        i = closeIdx + 1
+        continue
+      }
+    }
+    regex += caseInsensitive ? toCaseInsensitiveSbplRegex(ch) : escapeSbplRegexLiteral(ch)
     i += 1
   }
-  regex += '(/.*)?$'
   return regex
+}
+
+export function globToSbplRegex(
+  pattern: string,
+  options: { caseInsensitive?: boolean; homeDir?: string } = {},
+): string {
+  const caseInsensitive = options.caseInsensitive !== false
+  const home = (options.homeDir ?? homedir()).replace(/\\/g, '/').replace(/\/+$/, '')
+
+  let normalized = pattern.trim().replace(/\\/g, '/')
+  if (normalized === '~') {
+    normalized = home
+  } else if (normalized.startsWith('~/')) {
+    normalized = `${home}${normalized.slice(1)}`
+  }
+
+  let anchor = '^'
+  if (normalized.startsWith('/')) {
+    normalized = normalizeMacSystemAliases(normalized, 'darwin')
+  } else {
+    if (normalized.startsWith('./')) {
+      normalized = normalized.slice(2)
+    }
+    if (normalized.startsWith('**/')) {
+      normalized = normalized.slice(3)
+    }
+    anchor = '(^|/)'
+  }
+
+  return `${anchor}${globFragmentToSbplRegex(normalized, caseInsensitive)}(/.*)?$`
 }
 
 function hasGlobSyntax(pattern: string): boolean {
   return /[*?[\]{}]/.test(pattern)
+}
+
+/**
+ * Wraps POSIX shell `-c <script>` invocations with `ulimit -f` / `ulimit -u` guards
+ * when `resourceLimits` are configured, leaving direct non-shell binaries untouched.
+ */
+export function wrapShellCommandWithResourceLimits(
+  command: string,
+  args: readonly string[],
+  limits?: SandboxResourceLimits,
+): { command: string; args: string[] } {
+  if (!limits) {
+    return { command, args: [...args] }
+  }
+  const shellName = basename(command).toLowerCase()
+  if (!POSIX_SHELL_BASENAMES.has(shellName)) {
+    return { command, args: [...args] }
+  }
+  if (args.length < 2 || args[0] !== '-c' || typeof args[1] !== 'string') {
+    return { command, args: [...args] }
+  }
+
+  const ulimitCommands: string[] = []
+  if (typeof limits.maxFileSizeBytes === 'number' && Number.isFinite(limits.maxFileSizeBytes) && limits.maxFileSizeBytes > 0) {
+    const blocks512 = Math.max(1, Math.ceil(limits.maxFileSizeBytes / 512))
+    ulimitCommands.push(`ulimit -f ${blocks512} 2>/dev/null || true`)
+  }
+  if (typeof limits.maxProcesses === 'number' && Number.isFinite(limits.maxProcesses) && limits.maxProcesses > 0) {
+    const maxProcs = Math.max(1, Math.floor(limits.maxProcesses))
+    ulimitCommands.push(`ulimit -u ${maxProcs} 2>/dev/null || true`)
+  }
+
+  if (ulimitCommands.length === 0) {
+    return { command, args: [...args] }
+  }
+
+  const nextArgs = [...args]
+  nextArgs[1] = `${ulimitCommands.join('; ')}; ${args[1]}`
+  return { command, args: nextArgs }
+}
+
+function buildArbitraryDepthProtectedWriteRegexes(
+  canonicalRoot: string,
+  allowGitConfig: boolean,
+): string[] {
+  const ciRoot = toCaseInsensitiveSbplRegex(canonicalRoot)
+  const protectedNames: string[] = ['.fluxagent', '.git/hooks']
+  for (const dirName of PROTECTED_METADATA_DIR_NAMES) {
+    if (dirName === '.git' && allowGitConfig) continue
+    protectedNames.push(dirName)
+  }
+  for (const fileName of PROTECTED_METADATA_FILE_NAMES) {
+    if (fileName === '.gitconfig' && allowGitConfig) continue
+    protectedNames.push(fileName)
+  }
+
+  const seen = new Set<string>()
+  const regexes: string[] = []
+  for (const name of protectedNames) {
+    const ciName = toCaseInsensitiveSbplRegex(name)
+    const pattern = `^${ciRoot}(/.*)?/${ciName}(/.*)?$`
+    if (!seen.has(pattern)) {
+      seen.add(pattern)
+      regexes.push(pattern)
+    }
+  }
+  return regexes
 }
 
 export interface SeatbeltCompilationInput {
@@ -189,6 +353,8 @@ export interface SeatbeltCompilationInput {
   }
   /** Optional explicit readable roots for minimal plugin sandboxes; omit for standard full-read minus denyRead. */
   explicitReadableRoots?: string[]
+  /** Optional OS-level resource limits applied to shell commands (`ulimit -f` / `ulimit -u`). */
+  resourceLimits?: SandboxResourceLimits
 }
 
 export interface CompiledSeatbeltInvocation {
@@ -198,6 +364,8 @@ export interface CompiledSeatbeltInvocation {
   writableRoots: string[]
   deniedWritePaths: string[]
   deniedReadPaths: string[]
+  /** Isolated per-invocation toolchain cache environment variables redirected into `scratchDir`. */
+  extraEnv: Record<string, string>
   buildCommandArgs(command: string, args: readonly string[]): string[]
 }
 
@@ -214,20 +382,15 @@ export function compileMacosSeatbeltPolicy(input: SeatbeltCompilationInput): Com
     return key
   }
 
-  // 1. Resolve and validate writable roots (including ecosystem toolchain caches in workspace-write mode)
+  // 1. Resolve and validate writable roots.
+  // Host global toolchain caches (~/.npm, ~/.cargo/registry, ~/.cache/pip, ~/go/pkg/mod)
+  // are NEVER mounted writable — instead we redirect them into scratchDir via extraEnv.
   const rawWritableRoots: string[] = input.omitScratchDir ? [] : [input.scratchDir]
-  const toolchainCacheRoots = input.profile === 'workspace-write'
-    ? detectToolchainWritableCaches(input.workspaceRoot, undefined, { platform: 'darwin' })
-    : []
-  const toolchainCacheSet = new Set<string>(toolchainCacheRoots)
   if (input.profile === 'workspace-write') {
     rawWritableRoots.unshift(input.workspaceRoot)
   }
   for (const extra of input.config.filesystem.writableRoots) {
     rawWritableRoots.push(extra)
-  }
-  for (const cacheRoot of toolchainCacheRoots) {
-    rawWritableRoots.push(cacheRoot)
   }
 
   const writableRoots: string[] = []
@@ -246,7 +409,8 @@ export function compileMacosSeatbeltPolicy(input: SeatbeltCompilationInput): Com
 
   // 2. Compute protected write carveouts and protected ancestors on user workspace roots
   const canonicalScratch = safeRealpath(input.scratchDir, 'darwin')
-  const userWriteRoots = writableRoots.filter(r => r !== canonicalScratch && !toolchainCacheSet.has(r))
+  const extraEnv = input.omitScratchDir ? {} : buildIsolatedToolchainCacheEnv(canonicalScratch)
+  const userWriteRoots = writableRoots.filter(r => r !== canonicalScratch)
   const carveouts = computeProtectedWriteCarveouts(userWriteRoots, input.config.filesystem.denyWrite, {
     allowGitConfig: input.config.filesystem.allowGitConfig,
     platform: 'darwin',
@@ -319,12 +483,10 @@ export function compileMacosSeatbeltPolicy(input: SeatbeltCompilationInput): Com
     }
   } else {
     sections.push('(allow file-read*)')
-    if (userDenyReads.length === 0) {
-      sections.push(SEATBELT_PREFERENCES_READ)
-    }
   }
 
   // 5. File Write Section
+  const finalCaseInsensitiveDenyWriteRegexes = new Set<string>()
   for (const root of writableRoots) {
     const rootKey = bindParam('WRITABLE_ROOT', root)
     let isFile = false
@@ -340,6 +502,24 @@ export function compileMacosSeatbeltPolicy(input: SeatbeltCompilationInput): Com
     }
 
     const exclusions: string[] = []
+    const seenRootRegexes = new Set<string>()
+
+    if (root !== canonicalScratch) {
+      // Arbitrary-depth case-insensitive protection against APFS case bypasses
+      // (e.g. `.FLUXAGENT/settings.json`, `a/b/.Git/hooks/pre-commit`, `.EnvRc`)
+      const depthRegexes = buildArbitraryDepthProtectedWriteRegexes(
+        root,
+        input.config.filesystem.allowGitConfig,
+      )
+      for (const re of depthRegexes) {
+        if (!seenRootRegexes.has(re)) {
+          seenRootRegexes.add(re)
+          exclusions.push(`(require-not (regex #"${re}"))`)
+          finalCaseInsensitiveDenyWriteRegexes.add(re)
+        }
+      }
+    }
+
     for (const carveout of carveouts) {
       const matchesRoot = carveout.logicalPath.startsWith(`${root}/`) || carveout.resolvedPath.startsWith(`${root}/`)
       if (!matchesRoot) continue
@@ -352,9 +532,14 @@ export function compileMacosSeatbeltPolicy(input: SeatbeltCompilationInput): Com
         exclusions.push(`(require-not (subpath (param "${resolvedKey}")))`)
       }
       if (carveout.writableRootCreationGuard && carveout.writableRootCreationGuard.rootPath === root) {
-        const escapedRoot = escapeSbplRegexLiteral(root)
-        const escapedRel = escapeSbplRegexLiteral(carveout.writableRootCreationGuard.relativeName)
-        exclusions.push(`(require-not (regex #"^${escapedRoot}/${escapedRel}(/.*)?$"))`)
+        const ciRoot = toCaseInsensitiveSbplRegex(root)
+        const ciRel = toCaseInsensitiveSbplRegex(carveout.writableRootCreationGuard.relativeName)
+        const guardRegex = `^${ciRoot}/${ciRel}(/.*)?$`
+        if (!seenRootRegexes.has(guardRegex)) {
+          seenRootRegexes.add(guardRegex)
+          exclusions.push(`(require-not (regex #"${guardRegex}"))`)
+          finalCaseInsensitiveDenyWriteRegexes.add(guardRegex)
+        }
       }
     }
 
@@ -422,13 +607,14 @@ export function compileMacosSeatbeltPolicy(input: SeatbeltCompilationInput): Com
   // 7. Final Mandatory Kernel Overrides (Last-Rule-Wins, all tagged with sessionTag)
   sections.push(`(deny mach-lookup (xpc-service-name-prefix "") (with message "${escapedTag}"))`)
 
-  // Enforce denyRead literals and globs (and block writes to them as well)
+  // Enforce denyRead literals and globs (including file-read-metadata to block stat() existence probing,
+  // and blocking writes to denied targets as well).
   const deniedReadReport: string[] = []
   for (const deniedPath of denyReadLiterals) {
     deniedReadReport.push(deniedPath)
     const key = bindParam('DENY_READ', deniedPath)
     sections.push(
-      `(deny file-read-data file-read-xattr (literal (param "${key}")) (subpath (param "${key}")) (with message "${escapedTag}"))`,
+      `(deny file-read-data file-read-xattr file-read-metadata (literal (param "${key}")) (subpath (param "${key}")) (with message "${escapedTag}"))`,
     )
     sections.push(
       `(deny file-write* (literal (param "${key}")) (subpath (param "${key}")) (with message "${escapedTag}"))`,
@@ -436,8 +622,10 @@ export function compileMacosSeatbeltPolicy(input: SeatbeltCompilationInput): Com
   }
   for (const glob of denyReadGlobs) {
     deniedReadReport.push(glob)
-    const sbplRegex = globToSbplRegex(glob)
-    sections.push(`(deny file-read-data file-read-xattr (regex #"${sbplRegex}") (with message "${escapedTag}"))`)
+    const sbplRegex = globToSbplRegex(glob, { caseInsensitive: true })
+    sections.push(
+      `(deny file-read-data file-read-xattr file-read-metadata (regex #"${sbplRegex}") (with message "${escapedTag}"))`,
+    )
     sections.push(`(deny file-write* (regex #"${sbplRegex}") (with message "${escapedTag}"))`)
   }
 
@@ -447,7 +635,7 @@ export function compileMacosSeatbeltPolicy(input: SeatbeltCompilationInput): Com
     sections.push(`(allow file-read* (literal (param "${key}")) (subpath (param "${key}")))`)
   }
 
-  // Re-assert write denial on all protected carveouts & ancestor unlink protection
+  // Re-assert write denial on all protected carveouts, case-insensitive regex guards, & ancestor unlink protection
   const deniedWriteReport = new Set<string>()
   const emittedFinalDenyWrite = new Set<string>()
   for (const carveout of carveouts) {
@@ -460,6 +648,9 @@ export function compileMacosSeatbeltPolicy(input: SeatbeltCompilationInput): Com
         `(deny file-write* (literal (param "${key}")) (subpath (param "${key}")) (with message "${escapedTag}"))`,
       )
     }
+  }
+  for (const re of finalCaseInsensitiveDenyWriteRegexes) {
+    sections.push(`(deny file-write* (regex #"${re}") (with message "${escapedTag}"))`)
   }
   for (const ancestor of protectedAncestors) {
     const ancKey = bindParam('PROTECTED_ANCESTOR', ancestor)
@@ -482,6 +673,8 @@ export function compileMacosSeatbeltPolicy(input: SeatbeltCompilationInput): Com
     parameterArgs.push(`-D${key}=${value}`)
   }
 
+  const extraEnvEntries = Object.entries(extraEnv)
+
   return {
     executable: MACOS_SEATBELT_EXECUTABLE,
     policy,
@@ -489,8 +682,14 @@ export function compileMacosSeatbeltPolicy(input: SeatbeltCompilationInput): Com
     writableRoots,
     deniedWritePaths: [...deniedWriteReport],
     deniedReadPaths: deniedReadReport,
+    extraEnv,
     buildCommandArgs(command: string, args: readonly string[]): string[] {
-      return ['-p', policy, ...parameterArgs, '--', command, ...args]
+      const wrapped = wrapShellCommandWithResourceLimits(command, args, input.resourceLimits)
+      if (extraEnvEntries.length > 0) {
+        const envArgs = extraEnvEntries.map(([k, v]) => `${k}=${v}`)
+        return ['-p', policy, ...parameterArgs, '--', '/usr/bin/env', ...envArgs, wrapped.command, ...wrapped.args]
+      }
+      return ['-p', policy, ...parameterArgs, '--', wrapped.command, ...wrapped.args]
     },
   }
 }

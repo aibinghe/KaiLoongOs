@@ -9,8 +9,16 @@ import {
   type LinuxSandboxAvailability,
 } from './bwrap'
 import {
+  detectLinuxLandlockSupport,
+  prepareLinuxLandlockSandbox,
+  type LinuxLandlockSupport,
+} from './linuxLandlock'
+import {
   BARE_GIT_ESCAPE_MARKERS,
+  computeDefaultDenyReadPaths,
+  computeProtectedWriteCarveouts,
   prepareBareGitScrubPlan,
+  prepareProtectedDotfileGuardPlan,
   safeRealpath,
   type BareGitScrubPlan,
   type ProtectedDotfileGuardPlan,
@@ -19,8 +27,10 @@ import { DEFAULT_INNER_HTTP_PROXY_PORT, DEFAULT_INNER_SOCKS_PROXY_PORT, SandboxN
 import { compileMacosSeatbeltPolicy, isMacosSeatbeltAvailable } from './seatbelt'
 import { compileSeccompBpf, isSeccompArchSupported } from './seccompBpf'
 import type {
+  PlatformCapabilityProfile,
   PlatformSandboxBackendId,
   PlatformSandboxConfig,
+  PlatformSandboxNetworkMode,
   PlatformSandboxReceipt,
   PlatformSandboxStatus,
   PlatformSandboxViolation,
@@ -35,8 +45,7 @@ import {
 } from './violationDetector'
 import {
   detectWindowsSandboxSupport,
-  prepareWindowsRestrictedSandbox,
-  type WindowsAclRunner,
+  prepareWindowsSandbox,
   type WindowsSandboxSupport,
 } from './windowsSandbox'
 
@@ -58,9 +67,16 @@ export class SandboxPolicyViolationError extends Error {
   }
 }
 
+export interface DetectSandboxRuntimeStatusOptions {
+  linuxBwrapProbe?: (disallowedRoots: readonly string[]) => LinuxSandboxAvailability
+  linuxLandlockProbe?: () => LinuxLandlockSupport
+  windowsSandboxProbe?: () => WindowsSandboxSupport
+}
+
 export function detectSandboxRuntimeStatus(
   platform: NodeJS.Platform = process.platform,
   disallowedRoots: readonly string[] = [],
+  options?: DetectSandboxRuntimeStatusOptions,
 ): PlatformSandboxStatus {
   if (platform === 'darwin') {
     const available = isMacosSeatbeltAvailable()
@@ -81,37 +97,114 @@ export function detectSandboxRuntimeStatus(
   }
 
   if (platform === 'linux') {
-    const probe = detectLinuxBwrapAvailability(disallowedRoots)
+    const bwrapProbe = options?.linuxBwrapProbe
+      ? options.linuxBwrapProbe(disallowedRoots)
+      : detectLinuxBwrapAvailability(disallowedRoots)
+    if (bwrapProbe.available) {
+      return {
+        available: true,
+        backend: 'linux-bwrap',
+        platform,
+        capabilities: {
+          filesystemReadDeny: true,
+          filesystemWriteAllowlist: true,
+          protectedSubpathCarveouts: true,
+          networkIsolation: true,
+          proxyDomainFiltering: Boolean(bwrapProbe.socatPath),
+          violationTelemetry: true,
+        },
+      }
+    }
+
+    // Automatic Ubuntu 24.04+ AppArmor userns fallback: probe kernel Landlock LSM + helper binary
+    const landlockProbe = options?.linuxLandlockProbe
+      ? options.linuxLandlockProbe()
+      : detectLinuxLandlockSupport({ platform })
+    if (landlockProbe.available && landlockProbe.helperPath) {
+      const hasNetworkIsolation = landlockProbe.abiVersion >= 4
+      return {
+        available: true,
+        backend: 'linux-landlock',
+        platform,
+        ...(bwrapProbe.reason
+          ? { reason: `Falling back to Linux Landlock ABI v${landlockProbe.abiVersion} (${bwrapProbe.reason})` }
+          : {}),
+        capabilities: {
+          filesystemReadDeny: true,
+          filesystemWriteAllowlist: true,
+          protectedSubpathCarveouts: false,
+          networkIsolation: hasNetworkIsolation,
+          proxyDomainFiltering: hasNetworkIsolation,
+          violationTelemetry: true,
+        },
+      }
+    }
+
+    const combinedReason = [bwrapProbe.reason, landlockProbe.reason].filter(Boolean).join('; ')
     return {
-      available: probe.available,
-      backend: probe.available ? 'linux-bwrap' : 'none',
+      available: false,
+      backend: 'none',
       platform,
-      ...(probe.reason ? { reason: probe.reason } : {}),
+      ...(combinedReason ? { reason: combinedReason } : {}),
       capabilities: {
-        filesystemReadDeny: probe.available,
-        filesystemWriteAllowlist: probe.available,
-        protectedSubpathCarveouts: probe.available,
-        networkIsolation: probe.available,
-        proxyDomainFiltering: probe.available && Boolean(probe.socatPath),
-        violationTelemetry: probe.available,
+        filesystemReadDeny: false,
+        filesystemWriteAllowlist: false,
+        protectedSubpathCarveouts: false,
+        networkIsolation: false,
+        proxyDomainFiltering: false,
+        violationTelemetry: false,
       },
     }
   }
 
   if (platform === 'win32') {
-    const probe = detectWindowsSandboxSupport({ platform })
+    const probe = options?.windowsSandboxProbe
+      ? options.windowsSandboxProbe()
+      : detectWindowsSandboxSupport({ platform })
+    if (!probe.available || !probe.backend || probe.backend === 'none') {
+      return {
+        available: false,
+        backend: 'none',
+        platform,
+        ...(probe.reason ? { reason: probe.reason } : {}),
+        capabilities: {
+          filesystemReadDeny: false,
+          filesystemWriteAllowlist: false,
+          protectedSubpathCarveouts: false,
+          networkIsolation: false,
+          proxyDomainFiltering: false,
+          violationTelemetry: false,
+        },
+      }
+    }
+
+    if (probe.backend === 'windows-appcontainer') {
+      return {
+        available: true,
+        backend: 'windows-appcontainer',
+        platform,
+        capabilities: {
+          filesystemReadDeny: true,
+          filesystemWriteAllowlist: true,
+          protectedSubpathCarveouts: false,
+          networkIsolation: true,
+          proxyDomainFiltering: true,
+          violationTelemetry: true,
+        },
+      }
+    }
+
     return {
-      available: probe.available,
-      backend: probe.available ? 'windows-restricted' : 'none',
+      available: true,
+      backend: 'windows-restricted',
       platform,
-      ...(probe.reason ? { reason: probe.reason } : {}),
       capabilities: {
         filesystemReadDeny: false,
         filesystemWriteAllowlist: false,
-        protectedSubpathCarveouts: probe.available,
+        protectedSubpathCarveouts: false,
         networkIsolation: false,
-        proxyDomainFiltering: probe.available,
-        violationTelemetry: probe.available,
+        proxyDomainFiltering: true,
+        violationTelemetry: true,
       },
     }
   }
@@ -129,6 +222,98 @@ export function detectSandboxRuntimeStatus(
       proxyDomainFiltering: false,
       violationTelemetry: false,
     },
+  }
+}
+
+export type EffectiveSandboxPlan =
+  | {
+      kind: 'error'
+      errorType: 'unavailable' | 'policy-violation'
+      message: string
+    }
+  | {
+      kind: 'unsandboxed'
+      profile: PlatformCapabilityProfile
+      allowDangerousOverrides: boolean
+    }
+  | {
+      kind: 'sandboxed'
+      profile: PlatformCapabilityProfile
+      effectiveNetworkMode: PlatformSandboxNetworkMode
+      forcedByDenyRead: boolean
+      requiresReadDeny: boolean
+      effectiveRequest: SandboxWrapRequest
+    }
+
+/**
+ * Pure single source of truth shared by both `prepareInvocation()` (async) and
+ * `prepareInvocationSync()` (sync) so policy validation, `forcedByDenyRead`
+ * enforcement, and effective network/profile derivation can never diverge.
+ */
+export function resolveEffectiveSandboxPlan(request: SandboxWrapRequest): EffectiveSandboxPlan {
+  const hasDenyRead = request.config.filesystem.denyRead.length > 0
+  const wantsUnsandboxed =
+    request.unsandboxed === true
+    || request.profile === 'danger-full-access'
+    || !request.config.enabled
+
+  if (wantsUnsandboxed) {
+    if (request.profile !== 'danger-full-access' && !request.config.enabled && request.config.failIfUnavailable) {
+      return {
+        kind: 'error',
+        errorType: 'unavailable',
+        message: `Capability profile "${request.profile}" requires OS sandboxing, which is currently disabled in configuration.`,
+      }
+    }
+    if (request.unsandboxed === true && !request.config.allowUnsandboxedCommands) {
+      return {
+        kind: 'error',
+        errorType: 'policy-violation',
+        message: 'Unsandboxed command escalation is prohibited by sandbox.allowUnsandboxedCommands=false.',
+      }
+    }
+    if (hasDenyRead) {
+      // Denied-Read Invariant: whenever denyRead rules exist, NEVER drop the OS sandbox —
+      // even when `enabled: false`, `profile === 'danger-full-access'`, or `unsandboxed === true`.
+      const effectiveProfile: PlatformCapabilityProfile =
+        request.profile === 'read-only' && !request.unsandboxed ? 'read-only' : 'workspace-write'
+      const effectiveNetworkMode: PlatformSandboxNetworkMode =
+        effectiveProfile === 'read-only' && request.config.network.mode === 'open'
+          ? 'isolated'
+          : request.config.network.mode
+      return {
+        kind: 'sandboxed',
+        profile: effectiveProfile,
+        effectiveNetworkMode,
+        forcedByDenyRead: true,
+        requiresReadDeny: true,
+        effectiveRequest: {
+          ...request,
+          unsandboxed: false,
+          profile: effectiveProfile,
+        },
+      }
+    }
+    return {
+      kind: 'unsandboxed',
+      profile: request.profile,
+      allowDangerousOverrides:
+        request.profile === 'danger-full-access' || Boolean(request.allowApprovedEnvOverrides),
+    }
+  }
+
+  const effectiveProfile = request.profile
+  const effectiveNetworkMode: PlatformSandboxNetworkMode =
+    effectiveProfile === 'read-only' && request.config.network.mode === 'open'
+      ? 'isolated'
+      : request.config.network.mode
+  return {
+    kind: 'sandboxed',
+    profile: effectiveProfile,
+    effectiveNetworkMode,
+    forcedByDenyRead: false,
+    requiresReadDeny: hasDenyRead && request.config.failIfUnavailable,
+    effectiveRequest: request,
   }
 }
 
@@ -243,10 +428,11 @@ export interface PreparedProxyContext {
 }
 
 export interface SandboxManagerOptions {
+  platform?: NodeJS.Platform
   statusResolver?: (workspaceRoot?: string) => PlatformSandboxStatus
   linuxBwrapProbe?: (disallowedRoots: readonly string[]) => LinuxSandboxAvailability
+  linuxLandlockProbe?: () => LinuxLandlockSupport
   windowsSandboxProbe?: () => WindowsSandboxSupport
-  windowsAclRunner?: WindowsAclRunner
 }
 
 function mapBlockedProxyEntriesToViolations(
@@ -275,9 +461,15 @@ function mapBlockedProxyEntriesToViolations(
   return out
 }
 
+function backendToPlatform(backend: PlatformSandboxBackendId): NodeJS.Platform {
+  if (backend === 'linux-bwrap' || backend === 'linux-landlock') return 'linux'
+  if (backend === 'windows-appcontainer' || backend === 'windows-restricted') return 'win32'
+  if (backend === 'macos-seatbelt') return 'darwin'
+  return process.platform
+}
+
 export class SandboxManager {
-  private proxy: SandboxNetworkProxy | null = null
-  private readonly activeUdsProxies = new Set<SandboxNetworkProxy>()
+  private readonly activeProxies = new Set<SandboxNetworkProxy>()
   private readonly recentViolations: PlatformSandboxViolation[] = []
 
   constructor(private readonly options: SandboxManagerOptions = {}) {}
@@ -286,7 +478,15 @@ export class SandboxManager {
     if (this.options.statusResolver) {
       return this.options.statusResolver(workspaceRoot)
     }
-    return detectSandboxRuntimeStatus(process.platform, workspaceRoot ? [workspaceRoot] : [])
+    return detectSandboxRuntimeStatus(
+      this.options.platform ?? process.platform,
+      workspaceRoot ? [workspaceRoot] : [],
+      {
+        linuxBwrapProbe: this.options.linuxBwrapProbe,
+        linuxLandlockProbe: this.options.linuxLandlockProbe,
+        windowsSandboxProbe: this.options.windowsSandboxProbe,
+      },
+    )
   }
 
   getRecentViolations(): PlatformSandboxViolation[] {
@@ -302,35 +502,34 @@ export class SandboxManager {
     }
   }
 
-  private async ensureNetworkProxy(
+  private async startPerInvocationTcpProxy(
     config: PlatformSandboxConfig,
-    backend: PlatformSandboxStatus['backend'],
+    backend: PlatformSandboxBackendId,
   ): Promise<PreparedProxyContext> {
-    if (!this.proxy) {
-      this.proxy = new SandboxNetworkProxy({
-        allowedDomains: config.network.allowedDomains,
-        deniedDomains: config.network.deniedDomains,
-        allowLocalBinding: config.network.allowLocalBinding,
-        backend,
-      })
-    } else {
-      this.proxy.updatePolicy({
-        allowedDomains: config.network.allowedDomains,
-        deniedDomains: config.network.deniedDomains,
-        allowLocalBinding: config.network.allowLocalBinding,
-        backend,
-      })
-    }
-    const activeProxy = this.proxy
-    const ports = await activeProxy.start()
-    const targetPlatform: NodeJS.Platform = backend === 'windows-restricted' ? 'win32' : process.platform
+    const proxy = new SandboxNetworkProxy({
+      allowedDomains: config.network.allowedDomains,
+      deniedDomains: config.network.deniedDomains,
+      allowLocalBinding: config.network.allowLocalBinding,
+      backend,
+      immutablePolicy: true,
+    })
+    const ports = await proxy.start()
+    this.activeProxies.add(proxy)
+    const targetPlatform = backendToPlatform(backend)
+    let disposed = false
     return {
       httpPort: ports.httpPort,
       socksPort: ports.socksPort,
-      env: activeProxy.buildProxyEnvironment({ platform: targetPlatform }),
-      captureBlockedCursor: () => activeProxy.getBlockedRequestCursor(),
+      env: proxy.buildProxyEnvironment({ platform: targetPlatform }),
+      captureBlockedCursor: () => proxy.getBlockedRequestCursor(),
       collectBlockedViolations: (sinceCursor, activeBackend, commandLabel) =>
-        mapBlockedProxyEntriesToViolations(activeProxy, sinceCursor, activeBackend, commandLabel),
+        mapBlockedProxyEntriesToViolations(proxy, sinceCursor, activeBackend, commandLabel),
+      dispose: async () => {
+        if (disposed) return
+        disposed = true
+        this.activeProxies.delete(proxy)
+        await proxy.stop()
+      },
     }
   }
 
@@ -346,11 +545,13 @@ export class SandboxManager {
       backend: 'linux-bwrap',
       unixSocketsDir,
       listenTcp: false,
+      immutablePolicy: true,
     })
     const started = await udsProxy.start()
-    this.activeUdsProxies.add(udsProxy)
+    this.activeProxies.add(udsProxy)
     const innerHttpPort = DEFAULT_INNER_HTTP_PROXY_PORT
     const innerSocksPort = DEFAULT_INNER_SOCKS_PROXY_PORT
+    let disposed = false
     return {
       httpPort: innerHttpPort,
       socksPort: innerSocksPort,
@@ -366,47 +567,93 @@ export class SandboxManager {
       collectBlockedViolations: (sinceCursor, activeBackend, commandLabel) =>
         mapBlockedProxyEntriesToViolations(udsProxy, sinceCursor, activeBackend, commandLabel),
       dispose: async () => {
-        this.activeUdsProxies.delete(udsProxy)
+        if (disposed) return
+        disposed = true
+        this.activeProxies.delete(udsProxy)
         await udsProxy.stop()
       },
     }
   }
 
-  async prepareInvocation(request: SandboxWrapRequest): Promise<PreparedSandboxInvocation> {
-    const wantsUnsandboxed = request.unsandboxed === true || request.profile === 'danger-full-access' || !request.config.enabled
-    const forcedByDenyRead = (request.unsandboxed === true || request.profile === 'danger-full-access')
-      && request.config.enabled
-      && request.config.filesystem.denyRead.length > 0
-      && (request.unsandboxed !== true || request.config.allowUnsandboxedCommands)
-    const effectiveProfile = forcedByDenyRead ? 'workspace-write' : request.profile
-    const effectiveNetworkMode = effectiveProfile === 'read-only' && request.config.network.mode === 'open'
-      ? 'isolated'
-      : request.config.network.mode
+  private buildUnsandboxedInvocation(
+    request: SandboxWrapRequest,
+    plan: Extract<EffectiveSandboxPlan, { kind: 'unsandboxed' }>,
+  ): PreparedSandboxInvocation {
+    const env = buildSanitizedChildEnv({
+      overrides: request.env,
+      scrubVcsTokens: false,
+      allowDangerousOverrides: plan.allowDangerousOverrides,
+    })
+    return {
+      executable: request.executable,
+      args: [...request.args],
+      cwd: request.cwd,
+      env,
+      sandboxed: false,
+      backend: 'none',
+      finalize: async (): Promise<PlatformSandboxReceipt> => ({
+        sandboxed: false,
+        backend: 'none',
+        profile: plan.profile,
+        networkMode: 'open',
+        writableRoots: [],
+        deniedWritePaths: [],
+        deniedReadPaths: [],
+      }),
+    }
+  }
 
+  async prepareInvocation(request: SandboxWrapRequest): Promise<PreparedSandboxInvocation> {
+    const plan = resolveEffectiveSandboxPlan(request)
+    if (plan.kind === 'error') {
+      throw plan.errorType === 'policy-violation'
+        ? new SandboxPolicyViolationError(plan.message)
+        : new SandboxUnavailableError(plan.message)
+    }
+    if (plan.kind === 'unsandboxed') {
+      return this.buildUnsandboxedInvocation(request, plan)
+    }
+
+    const status = this.getStatus(request.workspaceRoot)
     let proxyInfo: PreparedProxyContext | undefined
-    if ((!wantsUnsandboxed || forcedByDenyRead) && effectiveNetworkMode === 'allowlist') {
-      const status = this.getStatus(request.workspaceRoot)
-      if (status.available && (status.backend === 'macos-seatbelt' || status.backend === 'windows-restricted')) {
-        proxyInfo = await this.ensureNetworkProxy(request.config, status.backend)
-      } else if (status.available && status.backend === 'linux-bwrap') {
-        if (status.capabilities.proxyDomainFiltering) {
-          const scratchDir = createIsolatedScratchDir('linux')
-          try {
-            proxyInfo = await this.startLinuxUdsProxy(request.config, scratchDir)
-          } catch (error) {
-            try { rmSync(scratchDir, { recursive: true, force: true }) } catch {}
-            throw error
+
+    if (status.available && plan.effectiveNetworkMode === 'allowlist') {
+      const canEnforceReadDeny = !plan.requiresReadDeny || status.capabilities.filesystemReadDeny
+      if (canEnforceReadDeny) {
+        if (
+          status.backend === 'macos-seatbelt'
+          || status.backend === 'windows-appcontainer'
+          || status.backend === 'windows-restricted'
+        ) {
+          proxyInfo = await this.startPerInvocationTcpProxy(request.config, status.backend)
+        } else if (status.backend === 'linux-landlock') {
+          if (status.capabilities.networkIsolation && status.capabilities.proxyDomainFiltering) {
+            proxyInfo = await this.startPerInvocationTcpProxy(request.config, 'linux-landlock')
+          } else if (request.config.failIfUnavailable) {
+            throw new SandboxUnavailableError(
+              'Linux Landlock network allowlist mode requires Landlock ABI v4+ (Linux 6.7+), which is unavailable on this host.',
+            )
           }
-        } else if (request.config.failIfUnavailable) {
-          throw new SandboxUnavailableError(
-            'Linux sandbox network allowlist mode requires both bubblewrap (bwrap) and socat, which is unavailable on this host.',
-          )
+        } else if (status.backend === 'linux-bwrap') {
+          if (status.capabilities.proxyDomainFiltering) {
+            const scratchDir = createIsolatedScratchDir('linux')
+            try {
+              proxyInfo = await this.startLinuxUdsProxy(request.config, scratchDir)
+            } catch (error) {
+              try { rmSync(scratchDir, { recursive: true, force: true }) } catch {}
+              throw error
+            }
+          } else if (request.config.failIfUnavailable) {
+            throw new SandboxUnavailableError(
+              'Linux sandbox network allowlist mode requires both bubblewrap (bwrap) and socat, which is unavailable on this host.',
+            )
+          }
         }
       }
     }
 
     try {
-      return this.prepareInvocationSync(request, proxyInfo)
+      return this.prepareInvocationSyncWithPlan(plan, status, proxyInfo)
     } catch (error) {
       if (proxyInfo?.dispose) {
         await proxyInfo.dispose()
@@ -422,114 +669,54 @@ export class SandboxManager {
     request: SandboxWrapRequest,
     prewarmedProxy?: PreparedProxyContext,
   ): PreparedSandboxInvocation {
-    const wantsUnsandboxed = request.unsandboxed === true || request.profile === 'danger-full-access' || !request.config.enabled
-
-    // Enforce Denied-Read Invariant & allowUnsandboxedCommands lock
-    if (wantsUnsandboxed) {
-      if (request.profile !== 'danger-full-access' && !request.config.enabled && request.config.failIfUnavailable) {
-        throw new SandboxUnavailableError(
-          `Capability profile "${request.profile}" requires OS sandboxing, which is currently disabled in configuration.`,
-        )
-      }
-      if (request.unsandboxed === true && !request.config.allowUnsandboxedCommands) {
-        throw new SandboxPolicyViolationError(
-          'Unsandboxed command escalation is prohibited by sandbox.allowUnsandboxedCommands=false.',
-        )
-      }
-      if ((request.unsandboxed === true || request.profile === 'danger-full-access') && request.config.filesystem.denyRead.length > 0) {
-        // When denyRead restrictions exist, never drop the OS sandbox: widen to workspace-write inside an OS sandbox that supports read-deny!
-        const status = this.getStatus(request.workspaceRoot)
-        if (!status.available || !status.capabilities.filesystemReadDeny) {
-          throw new SandboxUnavailableError(
-            'Cannot enforce sandbox.filesystem.denyRead restrictions because OS read-deny sandboxing is unavailable on this host.',
-          )
-        }
-        return this.prepareSandboxedInvocationSync({
-          ...request,
-          unsandboxed: false,
-          profile: 'workspace-write',
-        }, status, prewarmedProxy)
-      }
-
-      const env = buildSanitizedChildEnv({
-        overrides: request.env,
-        scrubVcsTokens: false,
-        allowDangerousOverrides: request.profile === 'danger-full-access' || Boolean(request.allowApprovedEnvOverrides),
-      })
-      return {
-        executable: request.executable,
-        args: [...request.args],
-        cwd: request.cwd,
-        env,
-        sandboxed: false,
-        backend: 'none',
-        finalize: async (): Promise<PlatformSandboxReceipt> => ({
-          sandboxed: false,
-          backend: 'none',
-          profile: request.profile,
-          networkMode: 'open',
-          writableRoots: [],
-          deniedWritePaths: [],
-          deniedReadPaths: [],
-        }),
-      }
+    const plan = resolveEffectiveSandboxPlan(request)
+    if (plan.kind === 'error') {
+      throw plan.errorType === 'policy-violation'
+        ? new SandboxPolicyViolationError(plan.message)
+        : new SandboxUnavailableError(plan.message)
+    }
+    if (plan.kind === 'unsandboxed') {
+      return this.buildUnsandboxedInvocation(request, plan)
     }
 
     const status = this.getStatus(request.workspaceRoot)
-    if (!status.available) {
-      if (request.config.failIfUnavailable || request.profile !== 'danger-full-access') {
-        throw new SandboxUnavailableError(
-          status.reason || `OS-level sandboxing is required for "${request.profile}" profile, but no supported kernel sandbox is available.`,
-        )
-      }
-      const env = buildSanitizedChildEnv({
-        overrides: request.env,
-        allowDangerousOverrides: Boolean(request.allowApprovedEnvOverrides),
-      })
-      return {
-        executable: request.executable,
-        args: [...request.args],
-        cwd: request.cwd,
-        env,
-        sandboxed: false,
-        backend: 'none',
-        finalize: async (): Promise<PlatformSandboxReceipt> => ({
-          sandboxed: false,
-          backend: 'none',
-          profile: request.profile,
-          networkMode: 'open',
-          writableRoots: [],
-          deniedWritePaths: [],
-          deniedReadPaths: [],
-        }),
-      }
-    }
-
-    return this.prepareSandboxedInvocationSync(request, status, prewarmedProxy)
+    return this.prepareInvocationSyncWithPlan(plan, status, prewarmedProxy)
   }
 
-  private prepareSandboxedInvocationSync(
-    request: SandboxWrapRequest,
+  private prepareInvocationSyncWithPlan(
+    plan: Extract<EffectiveSandboxPlan, { kind: 'sandboxed' }>,
     status: PlatformSandboxStatus,
     proxyInfo?: PreparedProxyContext,
   ): PreparedSandboxInvocation {
-    if (
-      request.config.filesystem.denyRead.length > 0
-      && !status.capabilities.filesystemReadDeny
-      && request.config.failIfUnavailable
-    ) {
+    const request = plan.effectiveRequest
+
+    if (!status.available) {
+      if (plan.requiresReadDeny) {
+        throw new SandboxUnavailableError(
+          'Cannot enforce sandbox.filesystem.denyRead restrictions because OS read-deny sandboxing is unavailable on this host.',
+        )
+      }
+      if (request.config.failIfUnavailable || plan.profile !== 'danger-full-access') {
+        throw new SandboxUnavailableError(
+          status.reason || `OS-level sandboxing is required for "${plan.profile}" profile, but no supported kernel sandbox is available.`,
+        )
+      }
+      return this.buildUnsandboxedInvocation(request, {
+        kind: 'unsandboxed',
+        profile: plan.profile,
+        allowDangerousOverrides: Boolean(request.allowApprovedEnvOverrides),
+      })
+    }
+
+    if (plan.requiresReadDeny && !status.capabilities.filesystemReadDeny) {
       throw new SandboxUnavailableError(
         `Cannot enforce sandbox.filesystem.denyRead restrictions because backend "${status.backend}" does not support kernel read-deny.`,
       )
     }
 
-    const effectiveNetworkMode = request.profile === 'read-only' && request.config.network.mode === 'open'
-      ? 'isolated'
-      : request.config.network.mode
-
     if (
       status.backend === 'linux-bwrap'
-      && effectiveNetworkMode === 'allowlist'
+      && plan.effectiveNetworkMode === 'allowlist'
       && !status.capabilities.proxyDomainFiltering
       && request.config.failIfUnavailable
     ) {
@@ -538,10 +725,25 @@ export class SandboxManager {
       )
     }
 
-    const backendPlatform: NodeJS.Platform = status.backend === 'linux-bwrap'
-      ? 'linux'
-      : (status.backend === 'windows-restricted' ? 'win32' : process.platform)
+    if (
+      status.backend === 'linux-landlock'
+      && plan.effectiveNetworkMode === 'allowlist'
+      && (!status.capabilities.networkIsolation || !status.capabilities.proxyDomainFiltering)
+      && request.config.failIfUnavailable
+    ) {
+      throw new SandboxUnavailableError(
+        'Linux Landlock network allowlist mode requires Landlock ABI v4+ (Linux 6.7+), which is unavailable on this host.',
+      )
+    }
 
+    // Fail closed for sync callers requesting allowlist without a pre-started proxy:
+    // drop to `isolated` instead of running with an unconfigured allowlist.
+    const effectiveNetworkMode: PlatformSandboxNetworkMode =
+      plan.effectiveNetworkMode === 'allowlist' && !proxyInfo
+        ? 'isolated'
+        : plan.effectiveNetworkMode
+
+    const backendPlatform = backendToPlatform(status.backend)
     const scratchDir = proxyInfo?.scratchDir ?? createIsolatedScratchDir(backendPlatform)
     const sessionTag = `FLUXSBX_${randomBytes(6).toString('hex')}`
     const effectiveConfig: PlatformSandboxConfig = {
@@ -595,7 +797,11 @@ export class SandboxManager {
           scratchDir,
           config: effectiveConfig,
           proxyPorts: proxyInfo ? { httpPort: proxyInfo.httpPort, socksPort: proxyInfo.socksPort } : undefined,
+          resourceLimits: request.resourceLimits,
         })
+        for (const [key, value] of Object.entries(compiled.extraEnv)) {
+          childEnv[key] = value
+        }
         const wrappedArgs = compiled.buildCommandArgs(request.executable, request.args)
         return {
           executable: compiled.executable,
@@ -606,15 +812,19 @@ export class SandboxManager {
           backend: 'macos-seatbelt',
           sessionTag,
           finalize: async outcome => {
-            const proxyViolations = proxyInfo?.collectBlockedViolations
-              ? proxyInfo.collectBlockedViolations(proxyBlockedCursor, 'macos-seatbelt', request.commandLabel)
-              : []
-            if (proxyInfo?.dispose) {
-              await proxyInfo.dispose()
-            }
+            let proxyViolations: PlatformSandboxViolation[] = []
             try {
-              rmSync(scratchDir, { recursive: true, force: true })
-            } catch {}
+              proxyViolations = proxyInfo?.collectBlockedViolations
+                ? proxyInfo.collectBlockedViolations(proxyBlockedCursor, 'macos-seatbelt', request.commandLabel)
+                : []
+            } finally {
+              if (proxyInfo?.dispose) {
+                await proxyInfo.dispose()
+              }
+              try {
+                rmSync(scratchDir, { recursive: true, force: true })
+              } catch {}
+            }
             const scrubViolations = scrubBareGitEscapeMarkers(bareGitPlan, 'macos-seatbelt', request.commandLabel)
             const seatbeltViolations = shouldQueryMacosSeatbeltLog(
               outcome.exitCode,
@@ -691,6 +901,7 @@ export class SandboxManager {
           scratchDir,
           config: effectiveConfig,
           seccompBpfPath,
+          resourceLimits: request.resourceLimits,
           proxyUnixSockets: proxyInfo?.httpSocketPath
             ? {
                 httpSocketPath: proxyInfo.httpSocketPath,
@@ -700,6 +911,9 @@ export class SandboxManager {
               }
             : undefined,
         })
+        for (const [key, value] of Object.entries(compiled.extraEnv)) {
+          childEnv[key] = value
+        }
         const wrappedArgs = compiled.buildCommandArgs(request.executable, request.args)
         return {
           executable: compiled.executable,
@@ -711,15 +925,19 @@ export class SandboxManager {
           sessionTag,
           cleanupEmptyMountStubs: [...compiled.cleanupEmptyMountStubs],
           finalize: async outcome => {
-            const proxyViolations = proxyInfo?.collectBlockedViolations
-              ? proxyInfo.collectBlockedViolations(proxyBlockedCursor, 'linux-bwrap', request.commandLabel)
-              : []
-            if (proxyInfo?.dispose) {
-              await proxyInfo.dispose()
-            }
+            let proxyViolations: PlatformSandboxViolation[] = []
             try {
-              rmSync(scratchDir, { recursive: true, force: true })
-            } catch {}
+              proxyViolations = proxyInfo?.collectBlockedViolations
+                ? proxyInfo.collectBlockedViolations(proxyBlockedCursor, 'linux-bwrap', request.commandLabel)
+                : []
+            } finally {
+              if (proxyInfo?.dispose) {
+                await proxyInfo.dispose()
+              }
+              try {
+                rmSync(scratchDir, { recursive: true, force: true })
+              } catch {}
+            }
             cleanupEmptyMountStubDirs(compiled.cleanupEmptyMountStubs)
             const dotfileViolations = scrubProtectedDotfileViolations(
               compiled.dotfileGuardPlan,
@@ -769,41 +987,62 @@ export class SandboxManager {
       }
     }
 
-    if (status.backend === 'windows-restricted') {
+    if (status.backend === 'linux-landlock') {
       try {
-        const support = this.options.windowsSandboxProbe
-          ? this.options.windowsSandboxProbe()
-          : detectWindowsSandboxSupport({ platform: 'win32' })
-        if (!support.available) {
-          throw new SandboxUnavailableError(support.reason || 'Windows restricted sandbox is unavailable')
+        const probe = this.options.linuxLandlockProbe
+          ? this.options.linuxLandlockProbe()
+          : detectLinuxLandlockSupport({ platform: 'linux' })
+        if (!probe.available || !probe.helperPath) {
+          throw new SandboxUnavailableError(probe.reason || 'Linux Landlock helper binary unavailable')
         }
 
-        const compiled = prepareWindowsRestrictedSandbox({
-          support,
+        const compiled = prepareLinuxLandlockSandbox({
+          helperPath: probe.helperPath,
+          abiVersion: probe.abiVersion,
           profile: request.profile,
           workspaceRoot: request.workspaceRoot,
           cwd: request.cwd,
           scratchDir,
           config: effectiveConfig,
-          aclRunner: this.options.windowsAclRunner,
+          proxyPorts: proxyInfo && probe.abiVersion >= 4
+            ? { httpPort: proxyInfo.httpPort, socksPort: proxyInfo.socksPort }
+            : undefined,
+          resourceLimits: request.resourceLimits,
         })
-
         for (const [key, value] of Object.entries(compiled.extraEnv)) {
           childEnv[key] = value
         }
 
-        const wrapped = compiled.wrapExecutableAndArgs(request.executable, request.args)
+        const canonicalScratch = safeRealpath(scratchDir, 'linux')
+        const userWriteRoots = compiled.writableRoots.filter(r => r !== canonicalScratch)
+        const carveouts = computeProtectedWriteCarveouts(userWriteRoots, effectiveConfig.filesystem.denyWrite, {
+          allowGitConfig: effectiveConfig.filesystem.allowGitConfig,
+          platform: 'linux',
+        })
+        const dotfileGuardPlan = prepareProtectedDotfileGuardPlan(carveouts)
+        const deniedWritePaths = [...new Set(carveouts.map(c => c.resolvedPath))]
+        const deniedReadPaths = [
+          ...new Set([
+            ...computeDefaultDenyReadPaths('linux'),
+            ...effectiveConfig.filesystem.denyRead,
+          ]),
+        ]
+
+        const wrappedArgs = compiled.buildCommandArgs(request.executable, request.args)
         return {
-          executable: wrapped.executable,
-          args: wrapped.args,
+          executable: compiled.executable,
+          args: wrappedArgs,
           cwd: request.cwd,
           env: childEnv,
           sandboxed: true,
-          backend: 'windows-restricted',
+          backend: 'linux-landlock',
           sessionTag,
           finalize: async outcome => {
+            let proxyViolations: PlatformSandboxViolation[] = []
             try {
-              compiled.restoreLocks()
+              proxyViolations = proxyInfo?.collectBlockedViolations
+                ? proxyInfo.collectBlockedViolations(proxyBlockedCursor, 'linux-landlock', request.commandLabel)
+                : []
             } finally {
               if (proxyInfo?.dispose) {
                 await proxyInfo.dispose()
@@ -812,18 +1051,111 @@ export class SandboxManager {
                 rmSync(scratchDir, { recursive: true, force: true })
               } catch {}
             }
-            const proxyViolations = proxyInfo?.collectBlockedViolations
-              ? proxyInfo.collectBlockedViolations(proxyBlockedCursor, 'windows-restricted', request.commandLabel)
-              : []
             const dotfileViolations = scrubProtectedDotfileViolations(
-              compiled.dotfileGuardPlan,
-              'windows-restricted',
+              dotfileGuardPlan,
+              'linux-landlock',
               request.commandLabel,
             )
-            const scrubViolations = scrubBareGitEscapeMarkers(bareGitPlan, 'windows-restricted', request.commandLabel)
+            const scrubViolations = scrubBareGitEscapeMarkers(bareGitPlan, 'linux-landlock', request.commandLabel)
             const merged = [...proxyViolations, ...dotfileViolations, ...scrubViolations]
             const analysis = analyzeOutputForSandboxDenial({
-              backend: 'windows-restricted',
+              backend: 'linux-landlock',
+              exitCode: outcome.exitCode,
+              exitSignal: outcome.exitSignal,
+              stdout: outcome.stdout,
+              stderr: outcome.stderr,
+              commandLabel: request.commandLabel,
+              existingViolations: merged,
+              deniedWritePaths,
+              deniedReadPaths,
+            })
+            const allViolations = [...merged, ...analysis.synthesizedViolations]
+            if (allViolations.length > 0) {
+              this.pushViolations(allViolations)
+            }
+            return {
+              sandboxed: true,
+              backend: 'linux-landlock',
+              profile: request.profile,
+              networkMode: effectiveNetworkMode,
+              writableRoots: compiled.writableRoots,
+              deniedWritePaths,
+              deniedReadPaths,
+              ...(proxyInfo ? { proxy: { httpPort: proxyInfo.httpPort, socksPort: proxyInfo.socksPort } } : {}),
+              likelySandboxDenied:
+                analysis.likelySandboxDenied
+                || proxyViolations.length > 0
+                || dotfileViolations.length > 0
+                || scrubViolations.length > 0,
+              ...(allViolations.length > 0 ? { violations: allViolations } : {}),
+            }
+          },
+        }
+      } catch (error) {
+        try {
+          rmSync(scratchDir, { recursive: true, force: true })
+        } catch {}
+        throw error
+      }
+    }
+
+    if (status.backend === 'windows-appcontainer' || status.backend === 'windows-restricted') {
+      try {
+        const support = this.options.windowsSandboxProbe
+          ? this.options.windowsSandboxProbe()
+          : detectWindowsSandboxSupport({ platform: 'win32' })
+        if (!support.available) {
+          throw new SandboxUnavailableError(support.reason || 'Windows native sandbox is unavailable')
+        }
+
+        const compiled = prepareWindowsSandbox({
+          support,
+          profile: request.profile,
+          workspaceRoot: request.workspaceRoot,
+          cwd: request.cwd,
+          scratchDir,
+          config: effectiveConfig,
+          preferredMode: status.backend === 'windows-appcontainer' ? 'appcontainer' : 'restricted',
+          resourceLimits: request.resourceLimits,
+        })
+
+        for (const [key, value] of Object.entries(compiled.extraEnv)) {
+          childEnv[key] = value
+        }
+
+        const wrapped = compiled.wrapExecutableAndArgs(request.executable, request.args)
+        const activeBackend = compiled.backend
+        return {
+          executable: wrapped.executable,
+          args: wrapped.args,
+          cwd: request.cwd,
+          env: childEnv,
+          sandboxed: true,
+          backend: activeBackend,
+          sessionTag,
+          finalize: async outcome => {
+            let proxyViolations: PlatformSandboxViolation[] = []
+            try {
+              proxyViolations = proxyInfo?.collectBlockedViolations
+                ? proxyInfo.collectBlockedViolations(proxyBlockedCursor, activeBackend, request.commandLabel)
+                : []
+            } finally {
+              if (proxyInfo?.dispose) {
+                await proxyInfo.dispose()
+              }
+              try {
+                rmSync(scratchDir, { recursive: true, force: true })
+              } catch {}
+            }
+            const dotfileViolations = scrubProtectedDotfileViolations(
+              compiled.dotfileGuardPlan,
+              activeBackend,
+              request.commandLabel,
+            )
+            const scrubViolations = scrubBareGitEscapeMarkers(bareGitPlan, activeBackend, request.commandLabel)
+            const merged = [...proxyViolations, ...dotfileViolations, ...scrubViolations]
+            const analysis = analyzeOutputForSandboxDenial({
+              backend: activeBackend,
               exitCode: outcome.exitCode,
               exitSignal: outcome.exitSignal,
               stdout: outcome.stdout,
@@ -839,7 +1171,7 @@ export class SandboxManager {
             }
             return {
               sandboxed: true,
-              backend: 'windows-restricted',
+              backend: activeBackend,
               profile: request.profile,
               networkMode: effectiveNetworkMode,
               writableRoots: compiled.writableRoots,
@@ -869,17 +1201,16 @@ export class SandboxManager {
     throw new SandboxUnavailableError(`Unsupported sandbox backend: ${status.backend}`)
   }
 
-  async shutdown(): Promise<void> {
+  async dispose(): Promise<void> {
     const tasks: Promise<void>[] = []
-    if (this.proxy) {
-      const active = this.proxy
-      this.proxy = null
-      tasks.push(active.stop())
-    }
-    for (const udsProxy of [...this.activeUdsProxies]) {
-      this.activeUdsProxies.delete(udsProxy)
-      tasks.push(udsProxy.stop())
+    for (const activeProxy of [...this.activeProxies]) {
+      this.activeProxies.delete(activeProxy)
+      tasks.push(activeProxy.stop())
     }
     await Promise.allSettled(tasks)
+  }
+
+  async shutdown(): Promise<void> {
+    await this.dispose()
   }
 }

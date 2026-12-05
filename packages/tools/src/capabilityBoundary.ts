@@ -7,6 +7,7 @@ import { getActiveProfilePaths } from '@fluxos/platform/profilePaths'
 import {
   computeDefaultDenyReadPaths,
   detectSandboxRuntimeStatus,
+  matchesDenyReadGlob,
   normalizeMacSystemAliases,
   PROTECTED_FLUXAGENT_SUBPATHS,
   PROTECTED_METADATA_DIR_NAMES,
@@ -19,6 +20,7 @@ const PROTECTED_DIRS_LOWER = new Set(PROTECTED_METADATA_DIR_NAMES.map(name => na
 const PROTECTED_FILES_LOWER = new Set(PROTECTED_METADATA_FILE_NAMES.map(name => name.toLowerCase()))
 const DOS_DEVICE_RE = /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\..+)?$/i
 const WINDOWS_SHORT_PROTECTED_RE = /^(?:GIT|FLUXAG|CLAUDE|VSCODE|SETTIN|BASHRC|ZSHRC|ENVRC)~\d+/i
+const GLOB_SYNTAX_RE = /[*?[\]{}]/
 
 export type FilesystemAccess = 'read' | 'write'
 
@@ -147,16 +149,33 @@ function canonicalizeExistingRealAncestor(inputPath: string): string {
   }
 }
 
-function isContainedBy(root: string, target: string): boolean {
-  const relativePath = relative(root, target)
-  return relativePath === ''
-    || (!isAbsolute(relativePath) && relativePath !== '..' && !relativePath.startsWith(`..${sep}`))
+function isCaseInsensitivePlatform(platform: NodeJS.Platform = process.platform): boolean {
+  return platform === 'darwin' || platform === 'win32'
 }
 
-function hasDifferentFilesystemRoot(root: string, target: string): boolean {
+function normalizePathForComparison(inputPath: string, platform: NodeJS.Platform = process.platform): string {
+  return isCaseInsensitivePlatform(platform) ? inputPath.toLowerCase() : inputPath
+}
+
+function relativeIfContained(root: string, target: string, platform: NodeJS.Platform = process.platform): string | null {
+  const normalizedRoot = normalizePathForComparison(root, platform)
+  const normalizedTarget = normalizePathForComparison(target, platform)
+  const relativePath = relative(normalizedRoot, normalizedTarget)
+  if (relativePath === '') return ''
+  if (isAbsolute(relativePath) || relativePath === '..' || relativePath.startsWith(`..${sep}`)) {
+    return null
+  }
+  return relativePath
+}
+
+function isContainedBy(root: string, target: string, platform: NodeJS.Platform = process.platform): boolean {
+  return relativeIfContained(root, target, platform) !== null
+}
+
+function hasDifferentFilesystemRoot(root: string, target: string, platform: NodeJS.Platform = process.platform): boolean {
   const rootVolume = parse(root).root
   const targetVolume = parse(target).root
-  if (process.platform === 'win32') {
+  if (platform === 'win32') {
     return rootVolume.toLowerCase() !== targetVolume.toLowerCase()
   }
   return rootVolume !== targetVolume
@@ -212,8 +231,14 @@ export interface AssertCommandOptions {
   command?: string
 }
 
+export interface CapabilityBoundaryOptions {
+  /** Override host platform (defaults to `process.platform`) for cross-platform testing. */
+  platform?: NodeJS.Platform
+}
+
 export class CapabilityBoundary {
   readonly workspaceRoot: string
+  private readonly platform: NodeJS.Platform
   private profile: CapabilityProfile
   private sandboxConfig?: SandboxConfig
   private readonly extraReadRoots = new Set<string>()
@@ -222,7 +247,9 @@ export class CapabilityBoundary {
     workspacePath: string,
     profile: CapabilityProfile = 'workspace-write',
     sandboxConfig?: SandboxConfig,
+    options?: CapabilityBoundaryOptions,
   ) {
+    this.platform = options?.platform ?? process.platform
     const chain = collectSymlinkResolutionChain(resolve(workspacePath))
     this.workspaceRoot = chain[chain.length - 1]!
     this.profile = profile
@@ -272,23 +299,44 @@ export class CapabilityBoundary {
   }
 
   private getDeniedReadPaths(): string[] {
-    const defaults = computeDefaultDenyReadPaths()
+    const defaults = computeDefaultDenyReadPaths(this.platform)
     const userDenied = (this.sandboxConfig?.filesystem.denyRead ?? [])
-      .filter(entry => !/[*?[\]{}]/.test(entry))
+      .map(entry => entry.trim())
+      .filter(entry => entry.length > 0 && !GLOB_SYNTAX_RE.test(entry))
       .map(entry => canonicalizeExistingRealAncestor(resolveInputPath(this.workspaceRoot, entry, 'danger-full-access')))
     const combined = new Set<string>([...defaults, ...userDenied])
     for (const item of [...combined]) {
-      if (isContainedBy(item, this.workspaceRoot) && !userDenied.includes(item)) {
+      const explicitlyDenied = userDenied.some(
+        u => normalizePathForComparison(u, this.platform) === normalizePathForComparison(item, this.platform),
+      )
+      if (isContainedBy(item, this.workspaceRoot, this.platform) && !explicitlyDenied) {
         combined.delete(item)
       }
     }
     return [...combined]
   }
 
+  private getDeniedReadGlobs(): string[] {
+    return (this.sandboxConfig?.filesystem.denyRead ?? [])
+      .map(entry => entry.trim())
+      .filter(entry => entry.length > 0 && GLOB_SYNTAX_RE.test(entry))
+  }
+
   private isAllowedReadException(target: string): boolean {
-    for (const allowed of this.sandboxConfig?.filesystem.allowRead ?? []) {
-      const resolved = canonicalizeExistingRealAncestor(resolveInputPath(this.workspaceRoot, allowed, 'danger-full-access'))
-      if (isContainedBy(resolved, target)) return true
+    for (const rawAllowed of this.sandboxConfig?.filesystem.allowRead ?? []) {
+      const allowed = rawAllowed.trim()
+      if (!allowed || GLOB_SYNTAX_RE.test(allowed)) continue
+      const logicalResolved = normalizeMacSystemAliases(
+        resolveInputPath(this.workspaceRoot, allowed, 'danger-full-access'),
+        this.platform,
+      )
+      const canonicalResolved = canonicalizeExistingRealAncestor(logicalResolved)
+      if (
+        isContainedBy(canonicalResolved, target, this.platform)
+        || isContainedBy(logicalResolved, target, this.platform)
+      ) {
+        return true
+      }
     }
     return false
   }
@@ -300,8 +348,8 @@ export class CapabilityBoundary {
       return true
     }
 
-    const rel = relative(this.workspaceRoot, target)
-    if (rel && !isAbsolute(rel) && !rel.startsWith(`..${sep}`) && rel !== '..') {
+    const rel = relativeIfContained(this.workspaceRoot, target, this.platform)
+    if (rel) {
       const segments = rel.split(sep)
       const lowerSegments = segments.map(s => s.toLowerCase())
       if (lowerSegments.some((seg, idx) => {
@@ -315,9 +363,11 @@ export class CapabilityBoundary {
       }
 
       if (!kernelInternal) {
-        const normalizedRel = segments.join('/')
+        const caseInsensitive = isCaseInsensitivePlatform(this.platform)
+        const normalizedRel = (caseInsensitive ? lowerSegments : segments).join('/')
         for (const fluxProtected of PROTECTED_FLUXAGENT_SUBPATHS) {
-          const normalizedProtected = fluxProtected.replace(/\\/g, '/')
+          const rawProtected = fluxProtected.replace(/\\/g, '/')
+          const normalizedProtected = caseInsensitive ? rawProtected.toLowerCase() : rawProtected
           if (normalizedRel === normalizedProtected || normalizedRel.startsWith(`${normalizedProtected}/`)) {
             return true
           }
@@ -327,9 +377,9 @@ export class CapabilityBoundary {
 
     // Protect external gitdir when `<workspace>/.git` is a worktree/submodule file pointer
     for (const externalGitdir of resolveGitdirFromDotGitFile(join(this.workspaceRoot, '.git'))) {
-      if (isContainedBy(externalGitdir, target)) {
+      if (isContainedBy(externalGitdir, target, this.platform)) {
         if (this.sandboxConfig?.filesystem.allowGitConfig) {
-          return isContainedBy(join(externalGitdir, 'hooks'), target)
+          return isContainedBy(join(externalGitdir, 'hooks'), target, this.platform)
         }
         return true
       }
@@ -339,7 +389,7 @@ export class CapabilityBoundary {
       const resolvedExtra = canonicalizeExistingRealAncestor(
         resolveInputPath(this.workspaceRoot, extra, 'danger-full-access'),
       )
-      if (isContainedBy(resolvedExtra, target)) return true
+      if (isContainedBy(resolvedExtra, target, this.platform)) return true
     }
 
     return false
@@ -356,9 +406,9 @@ export class CapabilityBoundary {
       : []
     const controlledReadRoots = access === 'read' ? this.getAllowedReadRoots() : []
 
-    if (this.profile !== 'danger-full-access' && hasDifferentFilesystemRoot(this.workspaceRoot, resolvedPath)) {
-      const inExtraVolume = extraWriteRoots.some(r => !hasDifferentFilesystemRoot(r, resolvedPath))
-        || (access === 'read' && controlledReadRoots.some(r => !hasDifferentFilesystemRoot(r, resolvedPath)))
+    if (this.profile !== 'danger-full-access' && hasDifferentFilesystemRoot(this.workspaceRoot, resolvedPath, this.platform)) {
+      const inExtraVolume = extraWriteRoots.some(r => !hasDifferentFilesystemRoot(r, resolvedPath, this.platform))
+        || (access === 'read' && controlledReadRoots.some(r => !hasDifferentFilesystemRoot(r, resolvedPath, this.platform)))
       if (!inExtraVolume) {
         throw new CapabilityViolationError(this.profile, access, resolvedPath)
       }
@@ -371,10 +421,17 @@ export class CapabilityBoundary {
     // 1. Enforce sensitive credential / denyRead protection across ALL profiles (including danger-full-access)
     if (!options.allowProtectedTarget) {
       const deniedReadRoots = this.getDeniedReadPaths()
-      for (const hop of allTargets) {
-        if (this.isAllowedReadException(hop)) continue
-        if (deniedReadRoots.some(deniedRoot => isContainedBy(deniedRoot, hop))) {
-          throw new CapabilityViolationError(this.profile, access, hop)
+      const deniedReadGlobs = this.getDeniedReadGlobs()
+      const caseInsensitive = isCaseInsensitivePlatform(this.platform)
+      const logicalTarget = normalizeMacSystemAliases(resolvedPath, this.platform)
+      const denyCheckTargets = [...new Set([logicalTarget, ...allTargets])]
+      for (const target of denyCheckTargets) {
+        if (access === 'read' && this.isAllowedReadException(target)) continue
+        if (deniedReadRoots.some(deniedRoot => isContainedBy(deniedRoot, target, this.platform))) {
+          throw new CapabilityViolationError(this.profile, access, target)
+        }
+        if (deniedReadGlobs.some(pattern => matchesDenyReadGlob(target, pattern, caseInsensitive))) {
+          throw new CapabilityViolationError(this.profile, access, target)
         }
       }
     }
@@ -383,10 +440,10 @@ export class CapabilityBoundary {
     if (this.profile !== 'danger-full-access') {
       const allowedRoots = [this.workspaceRoot, ...extraWriteRoots]
       for (const hop of allTargets) {
-        const contained = allowedRoots.some(root => isContainedBy(root, hop))
+        const contained = allowedRoots.some(root => isContainedBy(root, hop, this.platform))
           || (access === 'read' && (
             this.isAllowedReadException(hop)
-            || controlledReadRoots.some(root => isContainedBy(root, hop))
+            || controlledReadRoots.some(root => isContainedBy(root, hop, this.platform))
           ))
         if (!contained) {
           throw new CapabilityViolationError(this.profile, access, hop)
@@ -405,13 +462,17 @@ export class CapabilityBoundary {
       } else {
         // Even in danger-full-access, protect FluxAgent's own workspace trust settings & git hooks unless explicitly overridden
         for (const hop of allTargets) {
-          const rel = relative(this.workspaceRoot, hop)
-          if (rel && !isAbsolute(rel) && !rel.startsWith(`..${sep}`)) {
+          const rel = relativeIfContained(this.workspaceRoot, hop, this.platform)
+          if (rel) {
             const normalized = rel.replace(/\\/g, '/')
             if (
               normalized === '.git/hooks'
               || normalized.startsWith('.git/hooks/')
               || normalized === '.fluxagent/settings.json'
+              || normalized === '.fluxagent/settings.local.json'
+              || normalized === '.fluxagent/hooks.json'
+              || normalized === '.fluxagent/hooks'
+              || normalized.startsWith('.fluxagent/hooks/')
             ) {
               throw new CapabilityViolationError(this.profile, access, hop)
             }
