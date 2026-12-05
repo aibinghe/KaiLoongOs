@@ -124,11 +124,14 @@ export function isLandlockEnabledInLsm(lsmText?: string): boolean {
 
 function isExecutableHelperFile(candidatePath: string): boolean {
   try {
+    if (!candidatePath.startsWith('/')) return false
     const real = safeRealpath(candidatePath, 'linux')
     const st = statSync(real)
     if (!st.isFile()) return false
-    // Reject world-writable helper binaries
+    // Reject world-writable helper binaries or world-writable parent directories
     if ((st.mode & 0o002) !== 0) return false
+    const parentSt = statSync(dirname(real))
+    if ((parentSt.mode & 0o002) !== 0) return false
     accessSync(real, constants.X_OK)
     return true
   } catch {

@@ -83,6 +83,19 @@ typedef struct {
     BOOL granted;
 } GrantEntry;
 
+static volatile HANDLE g_active_job = NULL;
+
+static BOOL WINAPI sandbox_ctrl_handler(DWORD ctrl_type) {
+    if (ctrl_type == CTRL_C_EVENT || ctrl_type == CTRL_BREAK_EVENT || ctrl_type == CTRL_CLOSE_EVENT) {
+        HANDLE h = g_active_job;
+        if (h) {
+            TerminateJobObject(h, 130);
+        }
+        return TRUE; /* Let WaitForSingleObject unblock so normal AppContainer/ACE cleanup runs */
+    }
+    return FALSE;
+}
+
 /* Minimal dependency-free Win32 command-line parser (avoids shell32.lib). */
 static wchar_t **parse_win32_cmdline(const wchar_t *cmd, int *out_argc) {
     int cap = 16, argc = 0;
@@ -321,9 +334,13 @@ static int run_restricted_mode(
         return 126;
     }
 
+    g_active_job = hJob;
+    SetConsoleCtrlHandler(sandbox_ctrl_handler, TRUE);
     ResumeThread(pi.hThread);
     CloseHandle(pi.hThread);
     WaitForSingleObject(pi.hProcess, INFINITE);
+    g_active_job = NULL;
+    SetConsoleCtrlHandler(sandbox_ctrl_handler, FALSE);
 
     DWORD exit_code = 1;
     GetExitCodeProcess(pi.hProcess, &exit_code);
@@ -418,9 +435,13 @@ static int run_appcontainer_mode(
             DWORD flags = EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT;
             if (CreateProcessW(NULL, cmdline, NULL, NULL, TRUE, flags, NULL, cwd, &siex.StartupInfo, &pi)) {
                 if (AssignProcessToJobObject(hJob, pi.hProcess)) {
+                    g_active_job = hJob;
+                    SetConsoleCtrlHandler(sandbox_ctrl_handler, TRUE);
                     ResumeThread(pi.hThread);
                     CloseHandle(pi.hThread);
                     WaitForSingleObject(pi.hProcess, INFINITE);
+                    g_active_job = NULL;
+                    SetConsoleCtrlHandler(sandbox_ctrl_handler, FALSE);
                     DWORD rc = 1;
                     GetExitCodeProcess(pi.hProcess, &rc);
                     exit_code = (int)rc;
@@ -484,33 +505,54 @@ int main(void) {
         } else if (wcscmp(argv[i], L"--cwd") == 0 && i + 1 < argc) {
             cwd = argv[++i];
         } else if (wcscmp(argv[i], L"--allow-rw") == 0 && i + 1 < argc) {
-            if (grant_count < MAX_GRANT_PATHS) {
-                grants[grant_count].path = argv[++i];
-                grants[grant_count].access_mask = GENERIC_ALL;
-                grants[grant_count].granted = FALSE;
-                grant_count++;
-            } else {
-                i++;
+            if (grant_count >= MAX_GRANT_PATHS) {
+                fwprintf(stderr, L"fluxsbx-win: too many grant paths (max %d)\n", MAX_GRANT_PATHS);
+                for (int k = 0; k < argc; k++) free(argv[k]);
+                free(argv);
+                return 2;
             }
+            grants[grant_count].path = argv[++i];
+            grants[grant_count].access_mask = GENERIC_ALL;
+            grants[grant_count].granted = FALSE;
+            grant_count++;
         } else if (wcscmp(argv[i], L"--allow-ro") == 0 && i + 1 < argc) {
-            if (grant_count < MAX_GRANT_PATHS) {
-                grants[grant_count].path = argv[++i];
-                grants[grant_count].access_mask = GENERIC_READ | GENERIC_EXECUTE;
-                grants[grant_count].granted = FALSE;
-                grant_count++;
-            } else {
-                i++;
+            if (grant_count >= MAX_GRANT_PATHS) {
+                fwprintf(stderr, L"fluxsbx-win: too many grant paths (max %d)\n", MAX_GRANT_PATHS);
+                for (int k = 0; k < argc; k++) free(argv[k]);
+                free(argv);
+                return 2;
             }
+            grants[grant_count].path = argv[++i];
+            grants[grant_count].access_mask = GENERIC_READ | GENERIC_EXECUTE;
+            grants[grant_count].granted = FALSE;
+            grant_count++;
         } else if (wcscmp(argv[i], L"--deny-net") == 0) {
             deny_net = TRUE;
         } else if (wcscmp(argv[i], L"--allow-local-net") == 0) {
             allow_local_net = TRUE;
         } else if (wcscmp(argv[i], L"--max-procs") == 0 && i + 1 < argc) {
             unsigned long v = wcstoul(argv[++i], NULL, 10);
-            if (v > 0) max_procs = (DWORD)v;
+            if (v == 0) {
+                fwprintf(stderr, L"fluxsbx-win: invalid --max-procs value\n");
+                for (int k = 0; k < argc; k++) free(argv[k]);
+                free(argv);
+                return 2;
+            }
+            max_procs = (DWORD)v;
         } else if (wcscmp(argv[i], L"--max-mem-mb") == 0 && i + 1 < argc) {
             unsigned long long v = wcstoull(argv[++i], NULL, 10);
-            if (v > 0) max_mem_mb = (SIZE_T)v;
+            if (v == 0) {
+                fwprintf(stderr, L"fluxsbx-win: invalid --max-mem-mb value\n");
+                for (int k = 0; k < argc; k++) free(argv[k]);
+                free(argv);
+                return 2;
+            }
+            max_mem_mb = (SIZE_T)v;
+        } else {
+            fwprintf(stderr, L"fluxsbx-win: unknown or incomplete option '%ls'\n", argv[i]);
+            for (int k = 0; k < argc; k++) free(argv[k]);
+            free(argv);
+            return 2;
         }
     }
 

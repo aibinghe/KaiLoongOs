@@ -109,7 +109,6 @@ function getDefaultHelperCandidatePaths(): string[] {
   } catch {
     // Ignore if import.meta.url cannot be converted
   }
-  candidates.push(resolve(process.cwd(), 'packages', 'platform', 'native', 'fluxsbx-win.exe'))
   return [...new Set(candidates)]
 }
 
