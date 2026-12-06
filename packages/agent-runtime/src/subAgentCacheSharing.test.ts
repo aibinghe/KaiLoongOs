@@ -198,7 +198,7 @@ describe('SYSTEM_STATIC_BOUNDARY, Zero-Break Subagent Prefix Forking & Cache-Awa
     expect(round2Messages).toContain('permission')
   })
 
-  it('respects provider-specific cache TTLs (5m Anthropic vs 30m OpenAI/DeepSeek) and 85% high-water micro-compaction', async () => {
+  it('respects provider-specific cache TTLs (5m Anthropic vs 30m OpenAI/DeepSeek), never prunes mid-history while hot even above 85%, and prunes in Phase 1 compaction', async () => {
     let now = 1_000_000
     const stateProvider = new DefaultAgentStateProvider()
     const coordinator = new AgentContextCoordinator(stateProvider, { now: () => now })
@@ -212,9 +212,6 @@ describe('SYSTEM_STATIC_BOUNDARY, Zero-Break Subagent Prefix Forking & Cache-Awa
     expect(coordinator.shouldColdCachePrune(now + 6 * 60_000, { provider: 'deepseek' })).toBe(false)
     expect(coordinator.shouldColdCachePrune(now + 31 * 60_000, { provider: 'deepseek' })).toBe(true)
 
-    // Verify 85% high-water micro-compaction on AgentEngine while cache is still warm:
-    // Build an engine with a small 24k contextWindow so 8 tool turns exceed 85% of autoCompactThreshold
-    // or verify warm cache < 85% keeps all 8 tool turns intact while cold cache prunes turns 1..2 and keeps last 6!
     const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'flux-micro-compact-')))
     tempDirs.push(root)
     const executor = new NodeToolExecutor(root)
@@ -257,11 +254,14 @@ describe('SYSTEM_STATIC_BOUNDARY, Zero-Break Subagent Prefix Forking & Cache-Awa
 
     const internal = engine as unknown as {
       contextCoordinator: AgentContextCoordinator
+      contextManager: { updateCurrentContextUsage: (i: number, o: number, c?: number) => void }
       prepareModelSurfaceForRequest: (cfg: any, model: any, preserved?: string) => any[]
     }
 
-    // 1. Warm cache (only 30s elapsed on Anthropic): all 8 tool results remain 100% intact!
+    // 1. Hot cache (only 30s elapsed on Anthropic), EVEN at 92% of hardThreshold (~168k tokens):
+    //    ZERO hot-cache mid-history mutation! All 8 tool results remain 100% intact!
     internal.contextCoordinator.recordModelResponseTimestamp(Date.now() - 30_000)
+    internal.contextManager.updateCurrentContextUsage(168_000, 500, 150_000)
     const warmProjected = internal.prepareModelSurfaceForRequest(provider.getActiveConfig(), provider.getActiveModel())
     const warmToolOutputs = warmProjected.filter(t => t.role === 'tool_result').map(t => t.toolResults[0].output as string)
     expect(warmToolOutputs).toHaveLength(8)
@@ -278,6 +278,67 @@ describe('SYSTEM_STATIC_BOUNDARY, Zero-Break Subagent Prefix Forking & Cache-Awa
     for (let idx = 2; idx < 8; idx += 1) {
       expect(coldToolOutputs[idx]).toContain(`MATCH_${idx + 1}_`)
     }
+  })
+
+  it('runs Phase 1 stale tool pruning inside performContextCompaction and skips LLM summary when tokens drop safely below hardThreshold', async () => {
+    const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'flux-phase1-compact-')))
+    tempDirs.push(root)
+    const executor = new NodeToolExecutor(root)
+    const provider = new DefaultAgentStateProvider(
+      {
+        provider: 'anthropic',
+        apiKey: 'fixture',
+        baseUrl: 'http://anthropic.fixture/v1',
+        model: 'claude-sonnet-4-6',
+        contextWindow: 40_000,
+        maxTokens: 4096,
+        modelCapabilities: { supportedEndpoints: ['/messages'] },
+      },
+      root,
+    )
+    const engine = new AgentEngine({ mode: 'vibe', approvalPolicy: 'full', gitEnabled: false, workspacePath: root }, executor, provider)
+    engines.push(engine)
+
+    // 8 tool turns: oldest 2 are huge (~12k tokens each -> ~24k tokens total), newest 6 are tiny
+    const turns: any[] = [{ id: 'u-init', role: 'user', content: 'Analyze files', timestamp: 1 }]
+    for (let i = 1; i <= 8; i += 1) {
+      turns.push({
+        id: `a-${i}`,
+        role: 'assistant',
+        content: '',
+        timestamp: i * 2,
+        toolCalls: [{ id: `tc-${i}`, name: 'search_content', arguments: { pattern: `p_${i}` } }],
+      })
+      turns.push({
+        id: `tr-${i}`,
+        role: 'tool_result',
+        content: '',
+        timestamp: i * 2 + 1,
+        toolResults: [{
+          toolCallId: `tc-${i}`,
+          name: 'search_content',
+          output: i <= 2 ? `HUGE_${i}_` + 'word '.repeat(12_000) : `SMALL_${i}_ok`,
+          isError: false,
+        }],
+      })
+    }
+    engine.restoreFromTurns(turns)
+
+    const generateSummary = vi.spyOn(engine as any, 'generateContinuationSummary')
+    const compactionEngine = (engine as any).compactionEngine as {
+      performContextCompaction: (source: 'compact' | 'manual') => Promise<boolean>
+    }
+    const compacted = await compactionEngine.performContextCompaction('compact')
+
+    expect(compacted).toBe(true)
+    // Phase 1 brought tokens safely below hardThreshold -> zero LLM summary call!
+    expect(generateSummary).not.toHaveBeenCalled()
+    // Projected model surface pruned the oldest 2 huge tool results while keeping all 6 recent intact
+    const projected = (engine as any).modelSurface.projectTurns() as any[]
+    const toolOutputs = projected.filter(t => t.role === 'tool_result').map(t => t.toolResults[0].output as string)
+    expect(toolOutputs[0]).toContain('result omitted from model context')
+    expect(toolOutputs[1]).toContain('result omitted from model context')
+    expect(toolOutputs[2]).toBe('SMALL_3_ok')
   })
 
   it('keeps tools[] 100% unchanged after tool_search by default (zero KV-cache break) while call_tool invokes discovered tools, and supports promoteDiscoveredToolsToTopLevel opt-in', async () => {

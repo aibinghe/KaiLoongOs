@@ -181,6 +181,7 @@ describe('warm-prefix compaction prompt and Anthropic cache_control budget', () 
     expect(tools[1].cache_control).toEqual({ type: 'ephemeral' })
     expect(system[0].cache_control).toEqual({ type: 'ephemeral' })
     expect(system[1].cache_control).toEqual({ type: 'ephemeral' })
+    expect(prepared.body.tool_choice).toEqual({ type: 'none' })
     expect(messages).toHaveLength(3)
     expect(messages[2]).toEqual({
       role: 'user',
@@ -191,11 +192,18 @@ describe('warm-prefix compaction prompt and Anthropic cache_control budget', () 
     })
   })
 
-  it('fixes warmPrefix model override, Anthropic user merging & thinking budget reserve, DeepSeek tool_choice omission, and cached param stripping', () => {
-    // 1 + 2 + 3: Model override, string user content merge, and thinking.budget_tokens XML headroom
-    const anthropicWarmStringUser = {
+  it('preserves Anthropic thinking.budget_tokens without cache-busting, places skipCacheWrite breakpoint before prompt, and sets tool_choice none', () => {
+    // 1: Anthropic warmPrefix with thinking.budget_tokens keeps budget_tokens unchanged and raises max_tokens above it
+    const anthropicWarmThinking = {
       model: 'claude-opus-4-6-stale',
+      max_tokens: 32_000,
       thinking: { type: 'enabled', budget_tokens: 16_000 },
+      tools: [
+        { name: 'read_file', description: 'Read a file', input_schema: { type: 'object', properties: {} }, cache_control: { type: 'ephemeral', ttl: '1h' } },
+      ],
+      system: [
+        { type: 'text', text: 'static identity', cache_control: { type: 'ephemeral', ttl: '1h' } },
+      ],
       messages: [
         { role: 'user', content: 'first user prompt' },
       ],
@@ -206,31 +214,89 @@ describe('warm-prefix compaction prompt and Anthropic cache_control budget', () 
       systemPrompt: 'unused',
       prompt: 'summarize now',
       maxTokens: 2_048,
-      warmPrefix: anthropicWarmStringUser,
+      warmPrefix: anthropicWarmThinking,
     })
     expect(anthropicSummary.body.model).toBe('claude-sonnet-4-6')
+    expect(anthropicSummary.body.thinking).toEqual({ type: 'enabled', budget_tokens: 16_000 })
+    expect(anthropicSummary.body.max_tokens).toBe(18_048)
+    expect(anthropicSummary.body.tool_choice).toEqual({ type: 'none' })
+    expect(anthropicSummary.body.tools).toEqual(anthropicWarmThinking.tools)
     expect(anthropicSummary.body.messages).toEqual([
       {
         role: 'user',
         content: [
-          { type: 'text', text: 'first user prompt' },
+          { type: 'text', text: 'first user prompt', cache_control: { type: 'ephemeral', ttl: '1h' } },
           { type: 'text', text: 'summarize now' },
         ],
       },
     ])
-    expect(anthropicSummary.body.max_tokens).toBe(2_048)
-    expect(anthropicSummary.body.thinking).toEqual({ type: 'enabled', budget_tokens: 1_024 })
 
-    // Small maxTokens (<= 1536) boosts max_tokens to 2048 and keeps budget_tokens = 1024 (1024 left for XML)
-    const smallBudgetSummary = prepareSummary('anthropic_messages', {
-      config: baseConfig,
+    // Small maxTokens respects model ceiling while keeping thinking.budget_tokens untouched and max_tokens > budget_tokens
+    const cappedSummary = prepareSummary('anthropic_messages', {
+      config: { ...baseConfig, maxOutputTokens: 17_000 },
       systemPrompt: 'unused',
       prompt: 'summarize now',
-      maxTokens: 1_200,
-      warmPrefix: anthropicWarmStringUser,
+      maxTokens: 2_048,
+      warmPrefix: anthropicWarmThinking,
     })
-    expect(smallBudgetSummary.body.max_tokens).toBe(2_048)
-    expect(smallBudgetSummary.body.thinking).toEqual({ type: 'enabled', budget_tokens: 1_024 })
+    expect(cappedSummary.body.thinking).toEqual({ type: 'enabled', budget_tokens: 16_000 })
+    expect(cappedSummary.body.max_tokens).toBe(17_000)
+
+    // 2: When warmPrefix ends with an assistant message, skipCacheWrite places breakpoint on latestIndex - 1 and strips/omits it on the compaction message
+    const warmEndingWithAssistant = {
+      model: 'claude-sonnet-4-6',
+      tools: [
+        { name: 'read_file', description: 'Read a file', input_schema: { type: 'object', properties: {} }, cache_control: { type: 'ephemeral', ttl: '1h' } },
+      ],
+      system: [
+        { type: 'text', text: 'static identity', cache_control: { type: 'ephemeral', ttl: '1h' } },
+      ],
+      messages: [
+        { role: 'user', content: [{ type: 'text', text: 'turn 1', cache_control: { type: 'ephemeral', ttl: '1h' } }] },
+        { role: 'assistant', content: [{ type: 'text', text: 'assistant reply 1' }] },
+      ],
+      stream: true,
+    }
+    const assistantEndSummary = prepareSummary('anthropic_messages', {
+      config: baseConfig,
+      systemPrompt: 'unused',
+      prompt: 'summarize this session',
+      maxTokens: 2_048,
+      warmPrefix: warmEndingWithAssistant,
+    })
+    const summaryMessages = assistantEndSummary.body.messages as Array<Record<string, unknown>>
+    expect(summaryMessages).toHaveLength(3)
+    // Preceding message (latestIndex - 1) receives the trailing cache_control breakpoint matching warmPrefix TTL
+    expect(summaryMessages[1]).toEqual({
+      role: 'assistant',
+      content: [{ type: 'text', text: 'assistant reply 1', cache_control: { type: 'ephemeral', ttl: '1h' } }],
+    })
+    // Newly appended compaction prompt message has NO cache_control (no cache-write penalty)
+    expect(summaryMessages[2]).toEqual({ role: 'user', content: 'summarize this session' })
+    expect(summaryMessages[2]).not.toHaveProperty('cache_control')
+    expect(assistantEndSummary.body.tool_choice).toEqual({ type: 'none' })
+
+    // 3: Message-level cache_control on a trailing user message is moved off the message onto the block preceding the compaction prompt
+    const warmMsgLevelCache = {
+      model: 'claude-sonnet-4-6',
+      messages: [
+        { role: 'user', content: 'prior turn', cache_control: { type: 'ephemeral' } },
+      ],
+    }
+    const msgLevelSummary = prepareSummary('anthropic_messages', {
+      config: baseConfig,
+      systemPrompt: 'unused',
+      prompt: 'compact now',
+      maxTokens: 2_048,
+      warmPrefix: warmMsgLevelCache,
+    })
+    const msgLevelMessages = msgLevelSummary.body.messages as Array<Record<string, unknown>>
+    expect(msgLevelMessages[0]).not.toHaveProperty('cache_control')
+    expect(msgLevelMessages[0]?.content).toEqual([
+      { type: 'text', text: 'prior turn', cache_control: { type: 'ephemeral' } },
+      { type: 'text', text: 'compact now' },
+    ])
+    expect(msgLevelSummary.body.tool_choice).toBeUndefined()
 
     // 4: DeepSeek Thinking & unsupported tool_choice omit tool_choice: 'none' instead of triggering HTTP 400
     const deepseekChatWarm = {

@@ -7,6 +7,7 @@ import { turnToModelMessages } from '@fluxos/models/modelTurnMessages'
 import type { ContextSegment } from '@fluxos/contracts/stateTypes'
 import { buildContextHandoff } from './contextCompaction'
 import { ContextManager } from './contextManager'
+import { countContextMessageTokens, INLINE_IMAGE_ESTIMATED_TOKENS } from './runtime/contextBudgetTokens'
 
 function userTurn(id: string, content: string): AgentTurn {
   return { id, role: 'user', content, timestamp: 1 }
@@ -715,5 +716,92 @@ describe('ContextManager', () => {
     }
     expect(String(toolMessages[0]!.content)).toContain('LOGA-HEAD')
     expect(String(toolMessages[0]!.content)).toContain('LOGA-TAIL')
+  })
+
+  it('bills 1.5 MiB inline base64 images at ~1,500 vision tokens and does not trigger emergency history windowing', async () => {
+    const base64Payload = 'A'.repeat(1_500_000)
+
+    const [openaiTokens, anthropicTokens, rawBase64Tokens] = await countContextMessageTokens([
+      {
+        role: 'user',
+        content: [
+          { type: 'text', text: 'Inspect this screenshot' },
+          { type: 'image_url', image_url: { url: `data:image/png;base64,${base64Payload}` } },
+        ],
+      },
+      {
+        role: 'user',
+        content: [
+          { type: 'text', text: 'Inspect this screenshot' },
+          { type: 'image', source: { type: 'base64', media_type: 'image/png', data: base64Payload } },
+        ],
+      },
+      {
+        role: 'user',
+        content: { caption: 'raw', base64: base64Payload },
+      },
+    ])
+
+    for (const tokens of [openaiTokens, anthropicTokens, rawBase64Tokens]) {
+      expect(tokens).toBeGreaterThanOrEqual(INLINE_IMAGE_ESTIMATED_TOKENS)
+      expect(tokens).toBeLessThan(2_000)
+    }
+
+    const dir = mkdtempSync(join(tmpdir(), 'fluxagent-large-image-budget-'))
+    try {
+      const imagePath = join(dir, 'screenshot.png')
+      // Write ~1.125 MiB binary -> ~1.5 MiB base64 payload on the wire
+      const rawBytes = Buffer.alloc(1_125_000, 0x42)
+      writeFileSync(imagePath, rawBytes)
+
+      const manager = new ContextManager()
+      const turns: AgentTurn[] = [
+        userTurn('u1', 'Step 1: analyze architecture'),
+        { id: 'a1', role: 'assistant', content: 'Architecture summary ready.', timestamp: 2 },
+        userTurn('u2', 'Step 2: check deployment'),
+        { id: 'a2', role: 'assistant', content: 'Deployment verified.', timestamp: 4 },
+        {
+          id: 'u3',
+          role: 'user',
+          content: '[Image #1] What is wrong in this UI screenshot?',
+          timestamp: 5,
+          metadata: {
+            attachments: [{
+              id: 'big-img',
+              type: 'image',
+              path: imagePath,
+              mime: 'image/png',
+              filename: 'screenshot.png',
+              size: rawBytes.length,
+            }],
+          },
+        },
+      ]
+
+      const messages = await manager.buildMessages(turns, 'system prompt', 100_000, 'anthropic', 4_096, undefined, undefined, 'claude-sonnet-4-6', true)
+      expect(messages.some(m => String(m.content).includes('<windowed_history_summary>'))).toBe(false)
+      expect(messages.some(m => String(m.content).includes('Step 1: analyze architecture'))).toBe(true)
+      expect(messages.some(m => String(m.content).includes('Step 2: check deployment'))).toBe(true)
+      const lastContent = messages.at(-1)?.content as Array<Record<string, unknown>>
+      expect(Array.isArray(lastContent)).toBe(true)
+      expect(lastContent.some(block => block.type === 'image')).toBe(true)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('marks emitted compaction context messages with isSyntheticContext: true', async () => {
+    const manager = new ContextManager()
+    const messages = await manager.buildMessages(
+      [userTurn('u1', 'continue')],
+      'system prompt',
+      1_000_000,
+      'openai',
+      4_096,
+      [summarizedSegment('earlier work summary')],
+    )
+
+    expect(messages[1]).toMatchObject({ role: 'user', isSyntheticContext: true })
+    expect(messages[2]).toMatchObject({ role: 'user', isSyntheticContext: true })
   })
 })

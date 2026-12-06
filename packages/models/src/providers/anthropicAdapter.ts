@@ -12,7 +12,7 @@ import type { ModelProviderAdapter, ModelRequestInput, PreparedModelRequest } fr
 import { toolsToAnthropicFormat, externalToolSchema } from '../toolSchemas'
 import { isGenuineUserMessage, normalizeAnthropicToolMessages } from '../modelMessages'
 import { getThinkingBlockSourceModel } from '../modelTurnMessages'
-import { withRecentMessageCacheControl, extractStructuredReasoningDelta } from './messageTransforms'
+import { withRecentMessageCacheControl, extractStructuredReasoningDelta, type AnthropicCacheControl } from './messageTransforms'
 import { AnthropicStreamParser } from './anthropicStream'
 import { SYSTEM_STATIC_BOUNDARY, splitSystemStaticBoundary, stripSystemStaticBoundary } from './systemPromptBoundary'
 export { SYSTEM_STATIC_BOUNDARY, splitSystemStaticBoundary, stripSystemStaticBoundary }
@@ -213,7 +213,7 @@ function prepare(input: ModelRequestInput): PreparedModelRequest {
 
   const requestedCacheTtl = (settings as { cacheTtl?: unknown } | undefined)?.cacheTtl
     ?? (config as { cacheTtl?: unknown } | undefined)?.cacheTtl
-  const prefixCacheControl: Record<string, unknown> = requestedCacheTtl === '1h'
+  const prefixCacheControl: AnthropicCacheControl = requestedCacheTtl === '1h'
     ? { type: 'ephemeral', ttl: '1h' }
     : { type: 'ephemeral' }
 
@@ -249,6 +249,7 @@ function prepare(input: ModelRequestInput): PreparedModelRequest {
   const requestMessages = withRecentMessageCacheControl(
     normalizedMessages,
     maxMessageCacheBreakpoints,
+    prefixCacheControl,
   )
   const maxTokens = resolveRequestMaxTokens(
     settings.maxTokens || config.maxTokens,

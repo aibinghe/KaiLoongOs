@@ -207,13 +207,17 @@ describe('independent model provider adapters', () => {
       { type: 'text', text: 'Static kernel rules', cache_control: { type: 'ephemeral', ttl: '1h' } },
       { type: 'text', text: 'Workspace: /repo', cache_control: { type: 'ephemeral', ttl: '1h' } },
     ])
+    const preparedTools = prepared.body.tools as Array<Record<string, unknown>>
+    expect(preparedTools.at(-1)?.cache_control).toEqual({ type: 'ephemeral', ttl: '1h' })
+    const preparedMessages = prepared.body.messages as Array<{ role: string; content: Array<Record<string, unknown>> }>
+    expect(preparedMessages.at(-1)?.content.at(-1)?.cache_control).toEqual({ type: 'ephemeral', ttl: '1h' })
     expect(prepared.prompt.system).toBe('Static kernel rules\n\nWorkspace: /repo')
     expect(JSON.stringify(prepared.body)).not.toContain('FLUXOS_SYSTEM_STATIC_BOUNDARY')
     // Total cache_control breakpoints across tools + 2 system blocks + messages must stay <= 4
     const cacheControlMatches = JSON.stringify(prepared.body).match(/"cache_control":/g) ?? []
     expect(cacheControlMatches.length).toBeLessThanOrEqual(4)
 
-    // Verify reviseRejectedRequest downgrades ttl: '1h' back to { type: 'ephemeral' } on proxy rejection
+    // Verify reviseRejectedRequest downgrades ttl: '1h' back to { type: 'ephemeral' } on system, tools, and messages
     const sentBodies: Array<Record<string, unknown>> = []
     const send = vi.fn(async (_req, serialized) => {
       sentBodies.push(JSON.parse(serialized))
@@ -227,6 +231,8 @@ describe('independent model provider adapters', () => {
       { type: 'text', text: 'Static kernel rules', cache_control: { type: 'ephemeral' } },
       { type: 'text', text: 'Workspace: /repo', cache_control: { type: 'ephemeral' } },
     ])
+    const downgradedMessages = sentBodies[1]?.messages as Array<{ role: string; content: Array<Record<string, unknown>> }>
+    expect(downgradedMessages.at(-1)?.content.at(-1)?.cache_control).toEqual({ type: 'ephemeral' })
 
     // Non-Anthropic adapters strip SYSTEM_STATIC_BOUNDARY cleanly into \n\n
     for (const nonAnthropic of ['openai_chat', 'openai_responses'] as const) {

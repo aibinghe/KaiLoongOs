@@ -597,7 +597,6 @@ export class AgentEngine {
       ensureScheduledWorkStep: () => this.ensureScheduledWorkStep(),
       maybeRefreshWorkspaceMemory: sig => this.extensionTools.maybeRefreshWorkspaceMemory(sig),
       getWorkspaceMemoryText: () => this.extensionTools.workspaceMemoryText,
-      refreshGitStatus: () => this.refreshGitStatus(),
       recordUserRuntimeContext: (turnId, ctx) => this.recordUserRuntimeContext?.(turnId, ctx),
       buildPreservedFilesContext: files => this.compactionEngine.buildPreservedFilesContext(files),
       prepareModelSurfaceForRequest: (cfg, model, preserved, skills) =>

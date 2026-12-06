@@ -161,4 +161,68 @@ describe('CacheMonitor', () => {
     expect(result.reason).toContain('message prefix changed at index 0')
     expect(result.firstMessageDifference).toMatchObject({ index: 0, previousRole: 'user', currentRole: 'user' })
   })
+
+  it('ignores Anthropic sliding cache_control across messages, system, and tools so TTL expiry is accurately detected', () => {
+    const monitor = new CacheMonitor()
+    const baseSystem = JSON.stringify([
+      { type: 'text', text: 'static rules', cache_control: { type: 'ephemeral' } },
+      { type: 'text', text: 'workspace context', cache_control: { type: 'ephemeral' } },
+    ])
+    const baseTools = [
+      { name: 'read_file', input_schema: { properties: { path: { type: 'string' } } } },
+      { name: 'edit_file', input_schema: { properties: { path: { type: 'string' } } }, cache_control: { type: 'ephemeral' } },
+    ]
+
+    // Turn 1: cache_control sits on messages[0] (promoted to block array) and messages[1]
+    monitor.recordPromptState({
+      systemPrompt: baseSystem,
+      toolCount: 2,
+      toolNames: ['read_file', 'edit_file'],
+      toolSchemas: baseTools,
+      model: 'claude-sonnet-4-6',
+      provider: 'anthropic',
+      cacheControl: 'anthropic_messages',
+      messages: [
+        { role: 'user', content: [{ type: 'text', text: 'turn 1', cache_control: { type: 'ephemeral' } }] },
+        { role: 'assistant', content: [{ type: 'text', text: 'reply 1', cache_control: { type: 'ephemeral' } }] },
+      ],
+    })
+    expect(monitor.checkCacheBreak(25_000, 0, 26_000, { requestStartedAt: 1_000, responseReceivedAt: 2_000 }).broken).toBe(false)
+
+    // Turn 2 after 6m idle (> 5m Anthropic TTL): cache_control slid off messages[0]
+    // (which is now plain string content) onto messages[1] and messages[2], and system
+    // cache_control ttl changed from ephemeral -> 1h.
+    monitor.recordPromptState({
+      systemPrompt: JSON.stringify([
+        { type: 'text', text: 'static rules', cache_control: { type: 'ephemeral', ttl: '1h' } },
+        { type: 'text', text: 'workspace context' },
+      ]),
+      toolCount: 2,
+      toolNames: ['read_file', 'edit_file'],
+      toolSchemas: [
+        { name: 'read_file', input_schema: { properties: { path: { type: 'string' } } }, cache_control: { type: 'ephemeral' } },
+        { name: 'edit_file', input_schema: { properties: { path: { type: 'string' } } } },
+      ],
+      model: 'claude-sonnet-4-6',
+      provider: 'anthropic',
+      cacheControl: 'anthropic_messages',
+      messages: [
+        { role: 'user', content: 'turn 1' },
+        { role: 'assistant', content: [{ type: 'text', text: 'reply 1', cache_control: { type: 'ephemeral' } }] },
+        { role: 'user', content: [{ type: 'text', text: 'turn 2', cache_control: { type: 'ephemeral' } }] },
+      ],
+    })
+    const result = monitor.checkCacheBreak(5_000, 20_000, 28_000, {
+      requestStartedAt: 2_000 + 6 * 60_000,
+      responseReceivedAt: 3_000 + 6 * 60_000,
+    })
+
+    expect(result.broken).toBe(true)
+    expect(result.likelyTtlExpiry).toBe(true)
+    expect(result.reason).toContain('TTL')
+    expect(result.reason).not.toContain('message prefix changed')
+    expect(result.reason).not.toContain('system prompt changed')
+    expect(result.reason).not.toContain('tools changed')
+    expect(result.firstMessageDifference).toBeUndefined()
+  })
 })

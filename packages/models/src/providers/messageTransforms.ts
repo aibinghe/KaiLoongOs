@@ -1,5 +1,10 @@
-export function withAnthropicMessageCacheControl(messages: Array<Record<string, unknown>>): Array<Record<string, unknown>> {
-  return withRecentMessageCacheControl(messages, 2)
+export type AnthropicCacheControl = { type: 'ephemeral'; ttl?: '1h' }
+
+export function withAnthropicMessageCacheControl(
+  messages: Array<Record<string, unknown>>,
+  cacheControl: AnthropicCacheControl = { type: 'ephemeral' },
+): Array<Record<string, unknown>> {
+  return withRecentMessageCacheControl(messages, 2, cacheControl)
 }
 
 export function withOpenRouterCacheControl(messages: Array<Record<string, unknown>>): Array<Record<string, unknown>> {
@@ -26,6 +31,7 @@ export function withLastMessageCacheControl(messages: Array<Record<string, unkno
 export function withRecentMessageCacheControl(
   messages: Array<Record<string, unknown>>,
   maxMessages: number,
+  cacheControl: AnthropicCacheControl = { type: 'ephemeral' },
 ): Array<Record<string, unknown>> {
   const result: Array<Record<string, unknown>> = messages.map(message => ({
     ...message,
@@ -35,7 +41,7 @@ export function withRecentMessageCacheControl(
   let marked = 0
   for (let i = result.length - 1; i >= 0; i--) {
     if (result[i].role === 'system') continue
-    result[i] = addCacheControlToMessage(result[i])
+    result[i] = addCacheControlToMessage(result[i], cacheControl)
     marked += 1
     if (marked >= maxMessages) break
   }
@@ -43,8 +49,11 @@ export function withRecentMessageCacheControl(
   return result
 }
 
-export function addCacheControlToMessage(message: Record<string, unknown>): Record<string, unknown> {
-  const cacheControl = { type: 'ephemeral' }
+export function addCacheControlToMessage(
+  message: Record<string, unknown>,
+  cacheControl: AnthropicCacheControl = { type: 'ephemeral' },
+): Record<string, unknown> {
+  const marker: AnthropicCacheControl = { ...cacheControl }
   const content = message.content
 
   if (typeof content === 'string') {
@@ -53,7 +62,7 @@ export function addCacheControlToMessage(message: Record<string, unknown>): Reco
       content: [{
         type: 'text',
         text: content,
-        cache_control: cacheControl,
+        cache_control: marker,
       }],
     }
   }
@@ -74,7 +83,7 @@ export function addCacheControlToMessage(message: Record<string, unknown>): Reco
       }
       blocks[i] = {
         ...(block as Record<string, unknown>),
-        cache_control: cacheControl,
+        cache_control: marker,
       }
       return {
         ...message,

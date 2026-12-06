@@ -164,4 +164,31 @@ describe('AgentContextCoordinator', () => {
     ])
     expect(surface.projectTurns().at(-1)?.content).toContain('state="cleared"')
   })
+
+  it('opens the rapid-refill circuit breaker after 3 consecutive compactions with < 3 rounds between them and resets after 3 rounds', () => {
+    const { coordinator } = createCoordinator()
+    expect(coordinator.isRapidRefillCircuitOpen()).toBe(false)
+
+    // Compaction #1
+    coordinator.recordCompactionCompleted()
+    expect(coordinator.isRapidRefillCircuitOpen()).toBe(false)
+
+    // 1 tool round (< 3) -> Compaction #2
+    coordinator.recordToolRound()
+    coordinator.recordCompactionCompleted()
+    expect(coordinator.isRapidRefillCircuitOpen()).toBe(false)
+
+    // 2 tool rounds (< 3) -> Compaction #3 opens the circuit!
+    coordinator.recordToolRound()
+    coordinator.recordToolRound()
+    coordinator.recordCompactionCompleted()
+    expect(coordinator.isRapidRefillCircuitOpen()).toBe(true)
+
+    // After 3 healthy rounds without compaction, circuit closes again
+    coordinator.recordToolRound()
+    coordinator.recordToolRound()
+    expect(coordinator.isRapidRefillCircuitOpen()).toBe(true)
+    coordinator.recordToolRound()
+    expect(coordinator.isRapidRefillCircuitOpen()).toBe(false)
+  })
 })

@@ -296,12 +296,30 @@ describe('isGenuineOpenAIUserMessage synthetic context detection', () => {
       role: 'user',
       content: '<subagent_completions>\n<subagent id="child-1">done</subagent>\n</subagent_completions>',
     })).toBe(false)
+    expect(isGenuineUserMessage({
+      role: 'user',
+      content: '<development_handoff_checkpoint>\nA previous context window was compacted.\n\n## Goal\nFinish bugfixes.\n</development_handoff_checkpoint>',
+    })).toBe(false)
+    expect(isGenuineUserMessage({
+      role: 'user',
+      content: '<compressed_conversation_history>\nEarlier conversation turns were compacted.\n\n<segment start="u1" end="a4" source="model">\nSummary body.\n</segment>\n</compressed_conversation_history>',
+    })).toBe(false)
+    expect(isGenuineUserMessage({
+      role: 'user',
+      content: [
+        { type: 'text', text: '<development_handoff_checkpoint>\nHandoff\n</development_handoff_checkpoint>' },
+      ],
+    })).toBe(false)
 
     // Genuine human inputs remain true even when paired with context tags
     expect(isGenuineOpenAIUserMessage({ role: 'user', content: 'Implement feature' })).toBe(true)
     expect(isGenuineOpenAIUserMessage({
       role: 'user',
       content: '<system-reminder>context</system-reminder>\n\nNow explain why the build failed.',
+    })).toBe(true)
+    expect(isGenuineUserMessage({
+      role: 'user',
+      content: '<development_handoff_checkpoint>\nHandoff\n</development_handoff_checkpoint>\n\nNow continue with task 2.',
     })).toBe(true)
 
     // Tool visual evidence attachments and mixed [tool_result, synthetic_text] envelopes are excluded across both protocols

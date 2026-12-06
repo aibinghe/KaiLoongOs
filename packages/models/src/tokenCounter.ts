@@ -1,6 +1,5 @@
 import { getEncoding, type Tiktoken, type TiktokenEncoding } from 'js-tiktoken'
 import { createHash } from 'node:crypto'
-import { createFluxAgentRequestHeaders } from './clientIdentity'
 
 export type TokenCountSource = 'provider' | 'tokenizer' | 'unavailable'
 
@@ -112,46 +111,4 @@ export function estimateFastTextTokens(text: string): number {
   }
   const weighted = (cjkChars * 0.72 + structuralChars * 0.48 + asciiChars * 0.27 + otherChars * 0.55) * stride
   return Math.max(1, Math.ceil(weighted))
-}
-
-export async function countAnthropicMessagesWithProvider(params: {
-  baseUrl: string
-  apiKey: string
-  model: string
-  messages: Array<Record<string, unknown>>
-  system?: unknown
-  tools?: unknown[]
-  customHeaders?: Record<string, string>
-  fetchImpl?: typeof fetch
-}): Promise<TokenCountResult> {
-  const fetcher = params.fetchImpl ?? fetch
-  const response = await fetcher(`${params.baseUrl.replace(/\/+$/, '')}/messages/count_tokens`, {
-    method: 'POST',
-    headers: createFluxAgentRequestHeaders({
-      'Content-Type': 'application/json',
-      'Authorization': `Bearer ${params.apiKey}`,
-      'x-api-key': params.apiKey,
-      'anthropic-version': '2023-06-01',
-      ...(params.customHeaders ?? {}),
-    }),
-    body: JSON.stringify({
-      model: params.model,
-      messages: params.messages,
-      ...(params.system ? { system: params.system } : {}),
-      ...(params.tools && params.tools.length > 0 ? { tools: params.tools } : {}),
-    }),
-  })
-
-  if (!response.ok) {
-    return {
-      tokens: 0,
-      source: 'unavailable',
-      reason: `Anthropic count_tokens failed: ${response.status}`,
-    }
-  }
-
-  const payload = await response.json() as { input_tokens?: unknown }
-  return typeof payload.input_tokens === 'number'
-    ? { tokens: payload.input_tokens, source: 'provider' }
-    : { tokens: 0, source: 'unavailable', reason: 'Anthropic count_tokens response omitted input_tokens' }
 }

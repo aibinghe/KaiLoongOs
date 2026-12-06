@@ -10,7 +10,8 @@ export const ANTHROPIC_DEFAULT_CACHE_TTL_MS = 5 * 60_000
 export const ANTHROPIC_EXTENDED_CACHE_TTL_MS = 60 * 60_000
 export const OPENAI_DEEPSEEK_CACHE_TTL_MS = 30 * 60_000
 export const PROMPT_CACHE_WARM_WINDOW_RATIO = 0.88
-export const MICRO_COMPACT_HIGH_WATER_RATIO = 0.85
+export const RAPID_COMPACTION_MIN_ROUNDS_BETWEEN = 3
+export const RAPID_COMPACTION_MAX_CONSECUTIVE = 3
 
 export interface CacheTtlCheckOptions {
   provider?: string
@@ -101,6 +102,9 @@ export class AgentContextCoordinator {
   private speculativeAbortController: AbortController | null = null
   private consecutiveModelSummaryFailures = 0
   private lastModelResponseTimestamp = 0
+  private hasCompactedInSession = false
+  private roundsSinceLastCompaction = 0
+  private consecutiveRapidCompactions = 0
 
   private readonly heartbeatMs: number
   private readonly now: () => number
@@ -195,9 +199,10 @@ export class AgentContextCoordinator {
 
   prepareModelSurface(options: PrepareModelSurfaceOptions): PreparedModelSurface {
     options.modelSurface.syncTurns(options.candidateTurns)
-    // Cache-safe micro-compaction: only mutate historical tool outputs
-    // when the provider's prompt cache has already expired (>= TTL idle) OR when context
-    // occupancy exceeds the 85% high-water mark before full summarization.
+    // Cache-safe micro-compaction: NEVER mutate historical tool outputs on normal
+    // turns while the prompt cache is hot. Only prune when the provider's prompt
+    // cache has already expired (coldCachePrune: idle >= TTL) or when explicitly
+    // invoked via options.microCompact during compaction/overflow pressure.
     const hasLiveReadDedupStub = options.candidateTurns.some(turn =>
       turn.role === 'tool_result'
       && turn.toolResults?.some(r => r.name === 'read_file' && r.output.startsWith('[File ') && r.output.includes('unchanged since earlier read_file')),
@@ -244,12 +249,39 @@ export class AgentContextCoordinator {
     }
   }
 
+  clearPendingCompactionFiles(): void {
+    this.pendingCompactionFiles = undefined
+  }
+
   get lastModelExchangeAt(): number {
     return this.lastModelResponseTimestamp
   }
 
   recordModelResponseTimestamp(timestamp = this.now()): void {
     this.lastModelResponseTimestamp = timestamp
+    this.recordToolRound()
+  }
+
+  recordToolRound(): void {
+    if (!this.hasCompactedInSession) return
+    this.roundsSinceLastCompaction += 1
+    if (this.roundsSinceLastCompaction >= RAPID_COMPACTION_MIN_ROUNDS_BETWEEN) {
+      this.consecutiveRapidCompactions = 0
+    }
+  }
+
+  recordCompactionCompleted(): void {
+    if (this.hasCompactedInSession && this.roundsSinceLastCompaction < RAPID_COMPACTION_MIN_ROUNDS_BETWEEN) {
+      this.consecutiveRapidCompactions += 1
+    } else {
+      this.consecutiveRapidCompactions = 1
+    }
+    this.hasCompactedInSession = true
+    this.roundsSinceLastCompaction = 0
+  }
+
+  isRapidRefillCircuitOpen(): boolean {
+    return this.consecutiveRapidCompactions >= RAPID_COMPACTION_MAX_CONSECUTIVE
   }
 
   isPromptCacheWarm(now = this.now(), ttlOptions?: CacheTtlCheckOptions): boolean {
@@ -439,6 +471,9 @@ export class AgentContextCoordinator {
     this.speculativeArtifact = null
     this.consecutiveModelSummaryFailures = 0
     this.lastModelResponseTimestamp = 0
+    this.hasCompactedInSession = false
+    this.roundsSinceLastCompaction = 0
+    this.consecutiveRapidCompactions = 0
     this.setCompactionState(null)
     this.forceCompactionBeforeNextCall = false
     this.contextLimitRetry = false

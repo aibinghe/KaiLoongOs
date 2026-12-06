@@ -95,7 +95,6 @@ export interface ModelTurnRunnerHost {
   ensureScheduledWorkStep(): void
   maybeRefreshWorkspaceMemory(signal?: AbortSignal): Promise<void>
   getWorkspaceMemoryText(): string | null
-  refreshGitStatus(): Promise<void>
   recordUserRuntimeContext(turnId: string, runtimeContext: string): void
   buildPreservedFilesContext(sourceFiles: PreservedContextFile[]): Promise<string>
   prepareModelSurfaceForRequest(
@@ -339,10 +338,7 @@ export class ModelTurnRunner {
 
     try {
       if (isNewTurnAnchor && !hasLegacyPersistedRuntimeContext && !isEphemeralBootHandshake) {
-        await Promise.all([
-          this.host.maybeRefreshWorkspaceMemory(),
-          this.host.refreshGitStatus(),
-        ])
+        await this.host.maybeRefreshWorkspaceMemory()
         runControl.getOperationSignal()?.throwIfAborted()
       }
     } catch (prepError) {
@@ -492,13 +488,7 @@ export class ModelTurnRunner {
       messagesByProvider.set(provider, messages)
       return messages
     }
-    if (pendingCompactionFiles) {
-      modelSurface.appendSnapshot('compaction_files', null)
-      modelSurface.markCompactionFilesPrepared(pendingCompactionFiles.compactionId)
-      session.modelSurface = modelSurface.getState()
-    }
     modelSurface.flushSnapshots()
-    if (pendingCompactionFiles) coord.pendingCompactionFiles = undefined
 
     this.modelRequestId = randomUUID()
     this.lastModelAttempt = undefined
@@ -543,6 +533,17 @@ export class ModelTurnRunner {
           modelRequestId: measuredAttempt.requestId,
           modelAttemptId: measuredAttempt.id,
           tokens: { ...measuredAttempt.usage },
+        }
+      }
+      const modelCallSucceeded = turn.metadata?.interruption?.kind !== 'pause'
+        && turn.metadata?.internalKind !== 'request_error'
+      if (pendingCompactionFiles && modelCallSucceeded) {
+        modelSurface.appendSnapshot('compaction_files', null)
+        modelSurface.markCompactionFilesPrepared(pendingCompactionFiles.compactionId)
+        session.modelSurface = modelSurface.getState()
+        modelSurface.flushSnapshots()
+        if (coord.pendingCompactionFiles?.compactionId === pendingCompactionFiles.compactionId) {
+          coord.clearPendingCompactionFiles()
         }
       }
       return turn

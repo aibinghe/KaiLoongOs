@@ -121,9 +121,9 @@ export function normalizeAnthropicToolMessages(
   return normalized.map(stripSyntheticContextMarker)
 }
 
-const SYNTHETIC_PREFIX_RE = /^<(?:model_context\s|system-reminder[\s>]|fact_ledger_gate[\s>]|subagent_[a-z0-9_-]*[\s>])/i
-const SYNTHETIC_WRAPPED_RUNTIME_RE = /^<runtime_context>\s*<(?:model_context\s|system-reminder[\s>]|fact_ledger_gate[\s>]|subagent_[a-z0-9_-]*[\s>])/i
-const SYNTHETIC_BLOCK_RE = /^\s*(?:<model_context\b[^>]*\/>|<model_context\b[^>]*>[\s\S]*?<\/model_context>|<system-reminder\b[^>]*>[\s\S]*?<\/system-reminder>|<fact_ledger_gate\b[^>]*>[\s\S]*?<\/fact_ledger_gate>|<subagent_[a-z0-9_-]*\b[^>]*>[\s\S]*?<\/subagent_[a-z0-9_-]*>)\s*/i
+const SYNTHETIC_PREFIX_RE = /^<(?:model_context\s|system-reminder[\s>]|fact_ledger_gate[\s>]|subagent_[a-z0-9_-]*[\s>]|development_handoff_checkpoint[\s>]|compressed_conversation_history[\s>])/i
+const SYNTHETIC_WRAPPED_RUNTIME_RE = /^<runtime_context>\s*<(?:model_context\s|system-reminder[\s>]|fact_ledger_gate[\s>]|subagent_[a-z0-9_-]*[\s>]|development_handoff_checkpoint[\s>]|compressed_conversation_history[\s>])/i
+const SYNTHETIC_BLOCK_RE = /^\s*(?:<model_context\b[^>]*\/>|<model_context\b[^>]*>[\s\S]*?<\/model_context>|<system-reminder\b[^>]*>[\s\S]*?<\/system-reminder>|<fact_ledger_gate\b[^>]*>[\s\S]*?<\/fact_ledger_gate>|<subagent_[a-z0-9_-]*\b[^>]*>[\s\S]*?<\/subagent_[a-z0-9_-]*>|<development_handoff_checkpoint\b[^>]*>[\s\S]*?<\/development_handoff_checkpoint>|<compressed_conversation_history\b[^>]*>[\s\S]*?<\/compressed_conversation_history>)\s*/i
 
 export function isSyntheticContextText(text: string): boolean {
   const trimmed = text.trim()

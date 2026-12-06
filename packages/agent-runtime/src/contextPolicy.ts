@@ -33,9 +33,7 @@ export const MAX_OUTPUT_TOKENS_FOR_COMPACTION = 20_000
 export const NORMAL_AUTOCOMPACT_BUFFER_TOKENS = 13_000
 export const QUALITY_AUTOCOMPACT_BUFFER_TOKENS = 28_000
 export const SPECULATIVE_PRECOMPACT_LEAD_TOKENS = 42_000
-export const WARM_CACHE_SPECULATIVE_WINDOW_MS = 270_000
 export const MAX_CONSECUTIVE_COMPACTION_FAILURES = 3
-export const WARNING_BUFFER_TOKENS = 20_000
 export const MANUAL_COMPACT_BUFFER_TOKENS = 3_000
 
 export function effectiveInputWindow(contextWindow: number, maxOutputTokens: number): number {

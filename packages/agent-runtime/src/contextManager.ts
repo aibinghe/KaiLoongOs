@@ -1,9 +1,9 @@
 import { selectVisionAttachmentIds, turnToModelMessages } from '@fluxos/models/modelTurnMessages'
-import type { AgentTurn, TokenUsage, ToolResult } from '@fluxos/contracts/agentTypes'
+import type { AgentTurn, TokenUsage } from '@fluxos/contracts/agentTypes'
 import type { ContextHandoff, ContextSegment } from '@fluxos/contracts/stateTypes'
 import type { ContextPolicyProfile } from './contextPolicy'
 import { blockingContextLimit, resolveContextPolicyProfile } from './contextPolicy'
-import { countContextMessageTokens, countContextTextTokens } from '@fluxos/models/contextBudgetTokens'
+import { countContextMessageTokens, countContextTextTokens } from './runtime/contextBudgetTokens'
 import { handoffDocumentWithoutSummary } from './contextCompaction'
 import { truncateHeadTailUtf16 } from './tokenCompressor'
 
@@ -20,36 +20,11 @@ interface RenderedContextSegments {
   handoffSummaryIndex: number
 }
 
-const MAX_CACHED_TOOL_OUTPUT_BYTES = 8 * 1024 * 1024
-const MIN_CACHED_TOOL_OUTPUT_LENGTH = 1024
-
 export class ContextManager {
   private currentContextUsage: TokenUsage | null = null
-  private quotedToolOutputs = new WeakMap<ToolResult, { output: string; quoted: string }>()
 
   private renderTurns(turns: AgentTurn[], provider: 'openai' | 'anthropic', visionAttachmentIds: ReadonlySet<string>) {
-    const next = new WeakMap<ToolResult, { output: string; quoted: string }>()
-    let bytes = 0
-    const quoteOutput = (result: ToolResult): string | undefined => {
-      const output = result.output
-      if (output.length < MIN_CACHED_TOOL_OUTPUT_LENGTH) return undefined
-      const seen = next.get(result)
-      if (seen) return seen.quoted
-      if (bytes + output.length * 2 > MAX_CACHED_TOOL_OUTPUT_BYTES) return undefined
-      const cached = this.quotedToolOutputs.get(result)
-      const entry = cached?.output === output ? cached : { output, quoted: JSON.stringify(output) }
-      // Count both strings at up to two bytes per code unit.
-      const entryBytes = (output.length + entry.quoted.length) * 2
-      if (bytes + entryBytes <= MAX_CACHED_TOOL_OUTPUT_BYTES) {
-        next.set(result, entry)
-        bytes += entryBytes
-      }
-      return entry.quoted
-    }
-    const messages = turns.map(turn => turnToModelMessages(turn, provider, visionAttachmentIds, quoteOutput))
-    // Drop references to compacted turns after rendering the current history.
-    this.quotedToolOutputs = next
-    return messages
+    return turns.map(turn => turnToModelMessages(turn, provider, visionAttachmentIds))
   }
 
   buildHandoffContext(handoff?: ContextHandoff | null): string {
@@ -466,6 +441,7 @@ export class ContextManager {
     return {
       role: 'user',
       content: text,
+      isSyntheticContext: true,
     }
   }
 

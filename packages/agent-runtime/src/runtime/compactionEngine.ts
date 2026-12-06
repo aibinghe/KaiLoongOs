@@ -56,10 +56,9 @@ import { planContextCompaction, projectTurnsForModelContext } from '../contextCo
 import type { ContextManager } from '../contextManager'
 import { autoCompactThreshold, resolveContextPolicyProfile, speculativeCompactThreshold } from '../contextPolicy'
 import type { TaskManager } from '../taskManager'
-import {
-  MICRO_COMPACT_HIGH_WATER_RATIO,
-  type AgentContextCoordinator,
-  type PreservedContextFile,
+import type {
+  AgentContextCoordinator,
+  PreservedContextFile,
 } from './agentContextCoordinator'
 import type { ObservedFileRegistry } from './observedFileRegistry'
 import { createAgentRunInterruption, type AgentRunControl } from './runControl'
@@ -177,12 +176,31 @@ export class CompactionEngine {
     return sum
   }
 
-  shouldCompactFromLocalSize(): boolean {
-    const settings = this.currentContextWindowSettings()
-    const estimatedTokens = this.host.getSession().turns.reduce((total, turn) => {
+  private estimateLiveModelSurfaceTokens(): number {
+    const session = this.host.getSession()
+    const modelSurface = this.host.getModelSurface()
+    const surfaceState = modelSurface.getState()
+    const hasPrunedSurface = surfaceState.replacementHistory.some(entry => entry.reason === 'tool_result_pruning')
+    let turnsToMeasure: readonly AgentTurn[] = session.turns
+    if (
+      hasPrunedSurface
+      && surfaceState.sourceTurnIds.length > 0
+      && surfaceState.sourceTurnIds.length <= session.turns.length
+      && surfaceState.sourceTurnIds.every((id, index) => session.turns[index]?.id === id)
+    ) {
+      const projected = modelSurface.projectTurns()
+      const unsyncedTail = session.turns.slice(surfaceState.sourceTurnIds.length)
+      turnsToMeasure = unsyncedTail.length > 0 ? [...projected, ...unsyncedTail] : projected
+    }
+    return turnsToMeasure.reduce((total, turn) => {
       if (total >= Number.MAX_SAFE_INTEGER) return total
       return total + this.estimateTurnFastTokens(turn)
     }, 0)
+  }
+
+  shouldCompactFromLocalSize(): boolean {
+    const settings = this.currentContextWindowSettings()
+    const estimatedTokens = this.estimateLiveModelSurfaceTokens()
     return estimatedTokens >= autoCompactThreshold(settings.contextWindow, settings.maxOutputTokens, this.host.getConfig().contextPolicy)
   }
 
@@ -352,8 +370,13 @@ export class CompactionEngine {
 
   async ensureContextWindow(force = false): Promise<void> {
     if (!force) return
+    const coord = this.host.getContextCoordinator()
     const activeConfig = this.host.getStateProvider().getActiveConfig()
-    if (activeConfig?.apiKey && this.host.getContextManager().getCurrentContextUsage().source === 'provider') {
+    if (
+      !coord.isRapidRefillCircuitOpen()
+      && activeConfig?.apiKey
+      && this.host.getContextManager().getCurrentContextUsage().source === 'provider'
+    ) {
       this.host.emitNotification(
         'Context usage is high; compacting older conversation before the next model call.',
         'info',
@@ -379,12 +402,62 @@ export class CompactionEngine {
     const modelSurface = this.host.getModelSurface()
     const runControl = this.host.getRunControl()
 
+    if (source === 'compact' && coord.isRapidRefillCircuitOpen()) {
+      this.host.emitNotification(
+        'Context compaction paused after repeated rapid refills to prevent an infinite compaction loop.',
+        'warning',
+      )
+      return false
+    }
+
+    // Phase 1 (auto-compaction / overflow recovery): prune stale tool results once
+    // before paying for an LLM summary. If re-measured tokens drop safely below
+    // hardThreshold, return early without full summarization.
+    if (source === 'compact') {
+      const settings = this.currentContextWindowSettings()
+      const hardThreshold = autoCompactThreshold(settings.contextWindow, settings.maxOutputTokens, config.contextPolicy)
+      const providerTokens = await this.currentContextTokensWithTokenizerTail()
+      modelSurface.syncTurns(session.turns)
+      const beforeProjected = modelSurface.projectTurns()
+      const beforeFastTokens = beforeProjected.reduce((sum, turn) => sum + this.estimateTurnFastTokens(turn), 0)
+      const hasLiveReadDedupStub = session.turns.some(turn =>
+        turn.role === 'tool_result'
+        && turn.toolResults?.some(r => r.name === 'read_file' && r.output.startsWith('[File ') && r.output.includes('unchanged since earlier read_file')),
+      )
+      const pruned = modelSurface.pruneStaleToolResults({
+        keepRecentToolTurns: 6,
+        minCharsToPrune: 600,
+        deduplicateReads: !hasLiveReadDedupStub,
+      })
+      if (pruned) {
+        const afterProjected = modelSurface.projectTurns()
+        const afterFastTokens = afterProjected.reduce((sum, turn) => sum + this.estimateTurnFastTokens(turn), 0)
+        const savedTokens = Math.max(0, beforeFastTokens - afterFastTokens)
+        const postPruneTokens = providerTokens > 0
+          ? Math.max(afterFastTokens, providerTokens - savedTokens)
+          : afterFastTokens
+        const safeTarget = Math.floor(hardThreshold * 0.90)
+        const meetsOverflowFloor = !coord.contextLimitRetryInProgress
+          || savedTokens >= Math.max(2_000, Math.floor(hardThreshold * 0.10))
+        if (savedTokens > 0 && postPruneTokens < safeTarget && meetsOverflowFloor) {
+          session.modelSurface = modelSurface.getState()
+          this.host.getContextManager().reset()
+          this.host.getCacheMonitor().resetBaseline()
+          this.warmRequestPrefixes.clear()
+          coord.cancelSpeculativeCompaction()
+          coord.recordCompactionCompleted()
+          return true
+        }
+      }
+    }
+
     const keepRecent = resolveContextPolicyProfile(config.contextPolicy).keepRecentTurns
     const plan = planContextCompaction({
       turns: session.turns,
       keepRecent,
       segments: stateProvider.getContextSegments(),
       countTurnChars: turn => this.host.countTurnChars(turn),
+      allowAdaptiveTailShrink: source === 'compact',
     })
     if (!plan) return false
     coord.cancelSpeculativeCompaction()
@@ -550,6 +623,9 @@ export class CompactionEngine {
         this.host.getContextManager().reset()
         this.host.getCacheMonitor().resetBaseline()
         this.warmRequestPrefixes.clear()
+        if (source === 'compact') {
+          coord.recordCompactionCompleted()
+        }
       })
       if (existingSegment !== nextSegment) this.host.emitSegmentCreated(recordedSegment)
       if (this.host.hasHookRulesForEvent('PostCompact')) {
@@ -862,25 +938,18 @@ export class CompactionEngine {
     preservedFilesContext: string | undefined,
     activatedSkills?: Array<{ id: string; content: string }>,
   ): AgentTurn[] {
-    const config = this.host.getConfig()
     const session = this.host.getSession()
     const coord = this.host.getContextCoordinator()
     const modelSurface = this.host.getModelSurface()
-    const maxOutputTokens = config.maxTokens || activeModel?.maxTokens || 4096
-    const contextWindow = activeModel?.contextWindow || activeConfig.contextWindow || config.contextWindow || 200_000
     const coldCacheTtlExpired = coord.shouldColdCachePrune(undefined, {
       provider: activeConfig.provider,
       cacheTtl: (activeConfig as { cacheTtl?: '5m' | '1h' }).cacheTtl,
     })
     const coldCachePrune = this.host.getPendingColdCachePrune() || coldCacheTtlExpired
     this.host.setPendingColdCachePrune(false)
-    const hardThreshold = autoCompactThreshold(contextWindow, maxOutputTokens, config.contextPolicy)
-    const highWaterMark = Math.floor(hardThreshold * MICRO_COMPACT_HIGH_WATER_RATIO)
-    const measuredTokens = this.providerContextTokens()
-    const estimatedTokens = measuredTokens > 0
-      ? measuredTokens
-      : session.turns.reduce((sum, turn) => sum + this.estimateTurnFastTokens(turn), 0)
-    const highWaterMicroCompact = estimatedTokens >= highWaterMark
+    // Never run rolling mid-history micro-compaction on normal turns while the
+    // prompt cache is hot. Stale tool result pruning runs ONLY when the cache
+    // is already cold (coldCachePrune) or inside Phase 1 of performContextCompaction().
     const prepared = coord.prepareModelSurface({
       modelSurface,
       candidateTurns: session.turns,
@@ -890,7 +959,6 @@ export class CompactionEngine {
       currentRunId: this.host.getCurrentRunId() || undefined,
       supportsVision: activeConfig.modelCapabilities?.vision ?? activeModel?.supportsVision ?? false,
       coldCachePrune,
-      microCompact: coldCachePrune || highWaterMicroCompact,
     })
     session.modelSurface = prepared.state
     return prepared.turns

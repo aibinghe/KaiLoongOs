@@ -41,6 +41,56 @@ function minimumCacheableTokens(model: string): number {
 // Hash helpers
 // ---------------------------------------------------------------------------
 
+function stripTransientCacheControl(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return value.map(stripTransientCacheControl)
+  }
+  if (value && typeof value === 'object') {
+    const out: Record<string, unknown> = {}
+    for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
+      if (key === 'cache_control') continue
+      out[key] = stripTransientCacheControl(entry)
+    }
+    return out
+  }
+  return value
+}
+
+function normalizeSystemPromptForHash(systemPrompt: string): unknown {
+  const trimmed = systemPrompt.trim()
+  if ((trimmed.startsWith('[') || trimmed.startsWith('{')) && trimmed.includes('"cache_control"')) {
+    try {
+      return stripTransientCacheControl(JSON.parse(trimmed))
+    } catch {
+      return systemPrompt
+    }
+  }
+  return systemPrompt
+}
+
+function normalizeMessageForHash(message: unknown): unknown {
+  const stripped = stripTransientCacheControl(message)
+  if (!stripped || typeof stripped !== 'object' || Array.isArray(stripped)) {
+    return stripped
+  }
+  const record = stripped as Record<string, unknown>
+  if (Array.isArray(record.content) && record.content.length === 1) {
+    const onlyBlock = record.content[0]
+    if (onlyBlock && typeof onlyBlock === 'object' && !Array.isArray(onlyBlock)) {
+      const blockRecord = onlyBlock as Record<string, unknown>
+      const keys = Object.keys(blockRecord)
+      if (
+        keys.length === 2
+        && blockRecord.type === 'text'
+        && typeof blockRecord.text === 'string'
+      ) {
+        return { ...record, content: blockRecord.text }
+      }
+    }
+  }
+  return record
+}
+
 function computeHash(data: unknown): number {
   try {
     return Number.parseInt(sha256Hex(canonicalJsonStringify(data)).slice(0, 8), 16)
@@ -55,7 +105,9 @@ function computePerToolHashes(
 ): Record<string, number> {
   const hashes: Record<string, number> = {}
   for (let i = 0; i < toolNames.length; i++) {
-    hashes[toolNames[i]] = computeHash(toolSchemas?.[i] ?? toolNames[i])
+    hashes[toolNames[i]] = computeHash(
+      toolSchemas?.[i] !== undefined ? stripTransientCacheControl(toolSchemas[i]) : toolNames[i],
+    )
   }
   return hashes
 }
@@ -174,16 +226,20 @@ export class CacheMonitor {
    * rather than a speculative pre-retry configuration. Usage is checked next.
    */
   recordPromptState(snapshot: PromptStateSnapshot): void {
-    const systemHash = computeHash(snapshot.systemPrompt)
-    const toolsHash = computeHash(snapshot.toolSchemas ?? {
+    const normalizedSystem = typeof snapshot.systemPrompt === 'string'
+      ? normalizeSystemPromptForHash(snapshot.systemPrompt)
+      : stripTransientCacheControl(snapshot.systemPrompt)
+    const normalizedToolSchemas = snapshot.toolSchemas?.map(stripTransientCacheControl)
+    const systemHash = computeHash(normalizedSystem)
+    const toolsHash = computeHash(normalizedToolSchemas ?? {
       names: snapshot.toolNames,
       count: snapshot.toolCount,
     })
     const cacheControlHash = computeHash(snapshot.cacheControl ?? null)
     const extraBodyHash = computeHash(snapshot.extraBodyParams ?? null)
-    const perToolHashes = computePerToolHashes(snapshot.toolSchemas, snapshot.toolNames)
+    const perToolHashes = computePerToolHashes(normalizedToolSchemas, snapshot.toolNames)
     const systemCharCount = snapshot.systemPrompt.length
-    const messageHashes = (snapshot.messages ?? []).map(computeHash)
+    const messageHashes = (snapshot.messages ?? []).map(msg => computeHash(normalizeMessageForHash(msg)))
     const messageRoles = (snapshot.messages ?? []).map(messageRole)
 
     if (!this.state) {

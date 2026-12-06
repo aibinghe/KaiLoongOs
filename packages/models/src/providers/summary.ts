@@ -1,9 +1,15 @@
 import { applyCachedParamRemovals } from '../endpointCapabilityCache'
 import { isDeepSeekProFamily } from '../modelFamily'
 import { buildModelProtocolUrl, toResponsesInput, type ModelProtocol } from '../modelProtocol'
-import { fitThinkingBudget } from '../modelRequestBudget'
+import {
+  combineMaxOutputTokens,
+  fitThinkingBudget,
+  getLearnedMaxOutputTokens,
+  MAX_MODEL_OUTPUT_TOKENS,
+} from '../modelRequestBudget'
 import { extractModelResponseText } from '../modelResponseText'
 import { setOpenAIChatMaxTokens } from '../requestCompatibility'
+import { addCacheControlToMessage, type AnthropicCacheControl } from './messageTransforms'
 import { requestHeaders, usesDefaultToolChoice } from './requestShared'
 import { AnthropicStreamParser } from './anthropicStream'
 import { OpenAIChatStreamParser } from './openAIChatStream'
@@ -12,6 +18,75 @@ import { stripSystemStaticBoundary } from './systemPromptBoundary'
 import type { ModelSummaryInput, ModelSummaryResponse, PreparedModelRequest } from './providerAdapter'
 
 const MAX_ANTHROPIC_CACHE_CONTROL_BLOCKS = 4
+
+function isAnthropicCacheControl(value: unknown): value is AnthropicCacheControl {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false
+  const record = value as Record<string, unknown>
+  if (record.type !== 'ephemeral') return false
+  return record.ttl === undefined || record.ttl === '1h'
+}
+
+function detectAnthropicCacheControl(
+  body: Record<string, unknown>,
+  config: ModelSummaryInput['config'],
+): AnthropicCacheControl {
+  const inspect = (value: unknown): AnthropicCacheControl | undefined => {
+    if (Array.isArray(value)) {
+      for (const item of value) {
+        const found = inspect(item)
+        if (found?.ttl === '1h') return found
+      }
+      return undefined
+    }
+    if (!value || typeof value !== 'object') return undefined
+    const record = value as Record<string, unknown>
+    if (isAnthropicCacheControl(record.cache_control) && record.cache_control.ttl === '1h') {
+      return { type: 'ephemeral', ttl: '1h' }
+    }
+    if (Array.isArray(record.content)) {
+      const found = inspect(record.content)
+      if (found?.ttl === '1h') return found
+    }
+    return undefined
+  }
+  for (const key of ['tools', 'system', 'messages']) {
+    const found = inspect(body[key])
+    if (found) return found
+  }
+  if ((config as { cacheTtl?: unknown }).cacheTtl === '1h') {
+    return { type: 'ephemeral', ttl: '1h' }
+  }
+  return { type: 'ephemeral' }
+}
+
+function messageHasCacheControl(message: Record<string, unknown>): boolean {
+  if (Object.prototype.hasOwnProperty.call(message, 'cache_control')) return true
+  if (Array.isArray(message.content)) {
+    return message.content.some(
+      block => Boolean(block && typeof block === 'object' && Object.prototype.hasOwnProperty.call(block, 'cache_control')),
+    )
+  }
+  return false
+}
+
+function ensureTrailingBreakpointBeforeIndex(
+  messages: unknown[],
+  beforeIndex: number,
+  cacheControl: AnthropicCacheControl,
+): void {
+  for (let i = beforeIndex - 1; i >= 0; i -= 1) {
+    const entry = messages[i]
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue
+    const msg = entry as Record<string, unknown>
+    if (msg.role === 'system') continue
+    if (messageHasCacheControl(msg)) return
+    const marked = addCacheControlToMessage(msg, cacheControl)
+    if (messageHasCacheControl(marked)) {
+      messages[i] = marked
+      return
+    }
+  }
+}
 
 function capAnthropicCacheControlBlocks(body: Record<string, unknown>, maxBlocks = MAX_ANTHROPIC_CACHE_CONTROL_BLOCKS): void {
   const toolHolders: Array<Record<string, unknown>> = []
@@ -84,6 +159,7 @@ function capAnthropicCacheControlBlocks(body: Record<string, unknown>, maxBlocks
 function supportsSummaryExplicitToolChoice(
   config: ModelSummaryInput['config'],
   body: Record<string, unknown>,
+  protocol: ModelProtocol,
 ): boolean {
   if (config.modelCapabilities?.tools === false) return false
   const supportedParams = config.modelCapabilities?.supportedParameters
@@ -91,20 +167,23 @@ function supportsSummaryExplicitToolChoice(
     return false
   }
   if (usesDefaultToolChoice(config) || isDeepSeekProFamily(config.defaultModel)) return false
-  const thinking = body.thinking
-  if (
-    thinking
-    && typeof thinking === 'object'
-    && !Array.isArray(thinking)
-    && (thinking as Record<string, unknown>).type === 'enabled'
-  ) {
-    return false
+  if (protocol !== 'anthropic_messages') {
+    const thinking = body.thinking
+    if (
+      thinking
+      && typeof thinking === 'object'
+      && !Array.isArray(thinking)
+      && (thinking as Record<string, unknown>).type === 'enabled'
+    ) {
+      return false
+    }
   }
   return true
 }
 
 export function prepareSummary(protocol: ModelProtocol, input: ModelSummaryInput): Pick<PreparedModelRequest, 'url' | 'headers' | 'body'> {
   const { config, prompt, maxTokens, systemPrompt, warmPrefix } = input
+  const url = buildModelProtocolUrl(config.baseUrl, protocol, config.provider)
   let body: Record<string, unknown>
   if (warmPrefix) {
     body = JSON.parse(JSON.stringify(warmPrefix))
@@ -113,12 +192,13 @@ export function prepareSummary(protocol: ModelProtocol, input: ModelSummaryInput
       body.input = [...((body.input as unknown[]) || []), ...toResponsesInput([{ role: 'user', content: prompt }])]
       body.max_output_tokens = maxTokens
       body.store = false
-      if (Array.isArray(body.tools) && body.tools.length > 0 && supportsSummaryExplicitToolChoice(config, body)) {
+      if (Array.isArray(body.tools) && body.tools.length > 0 && supportsSummaryExplicitToolChoice(config, body, protocol)) {
         body.tool_choice = 'none'
       } else {
         delete body.tool_choice
       }
     } else if (protocol === 'anthropic_messages') {
+      const prefixCacheControl = detectAnthropicCacheControl(body, config)
       const priorMessages = Array.isArray(body.messages) ? [...(body.messages as unknown[])] : []
       const lastMessage = priorMessages.at(-1)
       if (
@@ -128,44 +208,106 @@ export function prepareSummary(protocol: ModelProtocol, input: ModelSummaryInput
         && (lastMessage as Record<string, unknown>).role === 'user'
       ) {
         const lastRecord = lastMessage as Record<string, unknown>
+        const messageLevelCacheControl = isAnthropicCacheControl(lastRecord.cache_control)
+          ? { ...lastRecord.cache_control }
+          : undefined
+        // Strip message-level cache_control so the appended compaction prompt never triggers a cache write.
+        delete lastRecord.cache_control
+
+        let priorBlocks: unknown[] = []
         if (typeof lastRecord.content === 'string') {
-          lastRecord.content = [
-            { type: 'text', text: lastRecord.content },
-            { type: 'text', text: prompt },
-          ]
+          if (lastRecord.content.length > 0) {
+            priorBlocks = [{ type: 'text', text: lastRecord.content }]
+          }
         } else if (Array.isArray(lastRecord.content)) {
-          lastRecord.content = [...lastRecord.content, { type: 'text', text: prompt }]
+          priorBlocks = lastRecord.content.map(block => (
+            block && typeof block === 'object'
+              ? { ...(block as Record<string, unknown>) }
+              : block
+          ))
+        }
+
+        if (priorBlocks.length > 0) {
+          const alreadyHasBreakpoint = priorBlocks.some(
+            block => Boolean(block && typeof block === 'object' && Object.prototype.hasOwnProperty.call(block, 'cache_control')),
+          )
+          if (!alreadyHasBreakpoint) {
+            const marker = messageLevelCacheControl ?? prefixCacheControl
+            for (let i = priorBlocks.length - 1; i >= 0; i -= 1) {
+              const block = priorBlocks[i]
+              if (!block || typeof block !== 'object') continue
+              const type = (block as Record<string, unknown>).type
+              if (type === 'thinking' || type === 'redacted_thinking') continue
+              priorBlocks[i] = {
+                ...(block as Record<string, unknown>),
+                cache_control: { ...marker },
+              }
+              break
+            }
+          }
+          lastRecord.content = [...priorBlocks, { type: 'text', text: prompt }]
         } else {
           lastRecord.content = [{ type: 'text', text: prompt }]
+          ensureTrailingBreakpointBeforeIndex(priorMessages, priorMessages.length - 1, prefixCacheControl)
         }
         body.messages = priorMessages
       } else {
-        body.messages = [...priorMessages, { role: 'user', content: prompt }]
+        const nextMessages: unknown[] = [...priorMessages, { role: 'user', content: prompt }]
+        ensureTrailingBreakpointBeforeIndex(nextMessages, nextMessages.length - 1, prefixCacheControl)
+        body.messages = nextMessages
       }
-      body.max_tokens = maxTokens
+
+      const priorMaxTokens = typeof body.max_tokens === 'number' && Number.isFinite(body.max_tokens) && body.max_tokens > 0
+        ? Math.floor(body.max_tokens)
+        : undefined
+      const requestedMaxTokens = Math.max(1, Math.floor(maxTokens))
+      body.max_tokens = requestedMaxTokens
       if (body.thinking && typeof body.thinking === 'object' && !Array.isArray(body.thinking)) {
         const thinking = body.thinking as Record<string, unknown>
         if (
           thinking.type === 'enabled'
           && typeof thinking.budget_tokens === 'number'
           && Number.isFinite(thinking.budget_tokens)
+          && thinking.budget_tokens > 0
         ) {
-          const effectiveMaxTokens = Math.max(Math.floor(maxTokens), 2_048)
-          body.max_tokens = effectiveMaxTokens
-          const minTextReserve = Math.max(1_024, Math.floor(effectiveMaxTokens * 0.4))
-          const maxBudgetTokens = Math.max(1_024, effectiveMaxTokens - minTextReserve)
-          thinking.budget_tokens = Math.min(
-            fitThinkingBudget(thinking.budget_tokens, effectiveMaxTokens),
-            maxBudgetTokens,
-          )
+          const budgetTokens = Math.floor(thinking.budget_tokens)
+          if (requestedMaxTokens <= budgetTokens) {
+            // Preserve thinking.budget_tokens untouched to avoid busting Anthropic's prefix cache;
+            // raise max_tokens above budget_tokens within the model ceiling instead.
+            const modelCeiling = combineMaxOutputTokens(
+              config.maxOutputTokens,
+              getLearnedMaxOutputTokens(url, config.defaultModel),
+            )
+            const effectiveCeiling = priorMaxTokens && priorMaxTokens > budgetTokens
+              ? (modelCeiling !== undefined ? Math.min(modelCeiling, priorMaxTokens) : priorMaxTokens)
+              : (modelCeiling ?? MAX_MODEL_OUTPUT_TOKENS)
+            if (effectiveCeiling > budgetTokens) {
+              const desiredMaxTokens = budgetTokens + Math.max(requestedMaxTokens, 1_024)
+              body.max_tokens = Math.min(desiredMaxTokens, effectiveCeiling)
+            } else {
+              body.max_tokens = effectiveCeiling
+              thinking.budget_tokens = fitThinkingBudget(budgetTokens, effectiveCeiling)
+            }
+          }
         }
       }
+
+      if (Array.isArray(body.tools) && body.tools.length > 0) {
+        if (supportsSummaryExplicitToolChoice(config, body, protocol)) {
+          body.tool_choice = { type: 'none' }
+        } else {
+          delete body.tool_choice
+        }
+      } else {
+        delete body.tool_choice
+      }
+
       capAnthropicCacheControlBlocks(body, MAX_ANTHROPIC_CACHE_CONTROL_BLOCKS)
     } else {
       body.messages = [...((body.messages as unknown[]) || []), { role: 'user', content: prompt }]
       setOpenAIChatMaxTokens(body, maxTokens, config.provider, config.defaultModel)
       delete body.stream_options
-      if (Array.isArray(body.tools) && body.tools.length > 0 && supportsSummaryExplicitToolChoice(config, body)) {
+      if (Array.isArray(body.tools) && body.tools.length > 0 && supportsSummaryExplicitToolChoice(config, body, protocol)) {
         body.tool_choice = 'none'
       } else {
         delete body.tool_choice
@@ -181,7 +323,6 @@ export function prepareSummary(protocol: ModelProtocol, input: ModelSummaryInput
   }
   if (protocol === 'openai_chat') setOpenAIChatMaxTokens(body, maxTokens, config.provider, config.defaultModel)
   const headers = requestHeaders(config, protocol, {}, false)
-  const url = buildModelProtocolUrl(config.baseUrl, protocol, config.provider)
   applyCachedParamRemovals(config, { protocol, body, headers, url })
   return { body, headers, url }
 }

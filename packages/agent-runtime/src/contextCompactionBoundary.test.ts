@@ -105,4 +105,59 @@ describe('context compaction boundary', () => {
       existingSegment: segment,
     })
   })
+
+  it('adaptively shrinks tail for 5 oversized turns (<= keepRecent=10) while keeping assistant toolCalls paired with tool_result', () => {
+    const hugeOutput = 'X'.repeat(80_000)
+    const turns: AgentTurn[] = [
+      { id: 'u-1', role: 'user', content: 'analyze repo', timestamp: 1 },
+      { id: 'a-1', role: 'assistant', content: '', timestamp: 2, toolCalls: [{ id: 'tc-1', name: 'read_file', arguments: { path: 'big1.ts' } }] },
+      { id: 'tr-1', role: 'tool_result', content: '', timestamp: 3, toolResults: [{ toolCallId: 'tc-1', name: 'read_file', output: hugeOutput, isError: false }] },
+      { id: 'a-2', role: 'assistant', content: '', timestamp: 4, toolCalls: [{ id: 'tc-2', name: 'read_file', arguments: { path: 'big2.ts' } }] },
+      { id: 'tr-2', role: 'tool_result', content: '', timestamp: 5, toolResults: [{ toolCallId: 'tc-2', name: 'read_file', output: hugeOutput, isError: false }] },
+    ]
+
+    // Without allowAdaptiveTailShrink: standard guard returns null because 5 <= 10
+    expect(planContextCompaction({
+      turns,
+      keepRecent: 10,
+      segments: [],
+      countTurnChars: turn => turn.content.length + (turn.toolResults?.[0]?.output.length ?? 0),
+    })).toBeNull()
+
+    // With allowAdaptiveTailShrink: shrinks to smallest safe tool-pairing-balanced tail [a-2, tr-2]
+    const plan = planContextCompaction({
+      turns,
+      keepRecent: 10,
+      segments: [],
+      countTurnChars: turn => turn.content.length + (turn.toolResults?.[0]?.output.length ?? 0),
+      allowAdaptiveTailShrink: true,
+    })
+    expect(plan).not.toBeNull()
+    expect(plan!.oldTurns.map(t => t.id)).toEqual(['u-1', 'a-1', 'tr-1'])
+    expect(plan!.recentTurns.map(t => t.id)).toEqual(['a-2', 'tr-2'])
+    expect(plan!.recentTurns[0]?.role).not.toBe('tool_result')
+    expect(plan!.startMessageId).toBe('u-1')
+    expect(plan!.endMessageId).toBe('a-1')
+  })
+
+  it('never starts adaptive recentTurns on world_state_delta', () => {
+    const turns: AgentTurn[] = [
+      { id: 'u-1', role: 'user', content: 'first', timestamp: 1 },
+      { id: 'a-1', role: 'assistant', content: 'done', timestamp: 2 },
+      { id: 'u-2', role: 'user', content: 'second', timestamp: 3 },
+      { id: 'wsd-2', role: 'user', content: '<system-reminder>mode: vibe</system-reminder>', timestamp: 4, metadata: { internal: true, internalKind: 'world_state_delta' } },
+    ]
+
+    const plan = planContextCompaction({
+      turns,
+      keepRecent: 10,
+      segments: [],
+      countTurnChars: turn => turn.content.length,
+      allowAdaptiveTailShrink: true,
+    })
+    expect(plan).not.toBeNull()
+    expect(plan!.oldTurns.map(t => t.id)).toEqual(['u-1', 'a-1'])
+    expect(plan!.recentTurns.map(t => t.id)).toEqual(['u-2', 'wsd-2'])
+    expect(plan!.recentTurns[0]?.metadata?.internalKind).not.toBe('world_state_delta')
+  })
 })

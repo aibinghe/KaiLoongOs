@@ -4647,3 +4647,127 @@ describe('AgentEngine restoreConversationState and rewindToTurn', () => {
     }
   })
 })
+
+describe('Context engineering regression guards (hot-path git, compaction_files clearing, rapid-refill breaker)', () => {
+  it('does not call refreshGitStatus on normal user turns and preserves compaction_files until model call succeeds', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'flux-compaction-files-retry-'))
+    const filePath = join(dir, 'important.ts')
+    writeFileSync(filePath, 'export const important = 42\n')
+    const stateProvider = new DefaultAgentStateProvider({
+      provider: 'openai',
+      apiKey: 'test-key',
+      baseUrl: 'http://example.test/v1',
+      model: 'gpt-4o',
+      contextWindow: 100_000,
+      maxTokens: 4096,
+      modelCapabilities: { supportedEndpoints: ['/chat/completions'] },
+    }, dir)
+    const executor = new NodeToolExecutor(dir)
+    const engine = new AgentEngine({
+      mode: 'vibe',
+      approvalPolicy: 'full',
+      workspacePath: dir,
+      gitEnabled: true,
+    }, executor, stateProvider)
+    const refreshGitSpy = vi.spyOn(engine, 'refreshGitStatus').mockResolvedValue()
+    let callCount = 0
+    const capturedBodies: string[] = []
+    vi.spyOn(executor, 'streamMessage').mockImplementation(async (_url, _headers, body, onLine) => {
+      callCount += 1
+      capturedBodies.push(body)
+      if (callCount === 1) {
+        return { success: false, status: 400, error: 'Bad request: transient client error', data: '' }
+      }
+      onLine(`data: ${JSON.stringify({ choices: [{ delta: { content: 'recovered ok' }, finish_reason: 'stop' }] })}`)
+      onLine('data: [DONE]')
+      return { success: true, data: '' }
+    })
+
+    try {
+      engine.restoreFromTurns([{ id: 'u1', role: 'user', content: 'continue after compaction', timestamp: 1 }])
+      const coord = (engine as any).contextCoordinator
+      coord.pendingCompactionFiles = {
+        compactionId: 'cmp-retry-1',
+        files: [{ path: 'important.ts', content: 'export const important = 42\n' }],
+      }
+
+      // First call fails -> pendingCompactionFiles MUST NOT be cleared and refreshGitStatus MUST NOT be called
+      const firstResult = await (engine as any).callModel()
+      expect(firstResult.metadata?.internalKind).toBe('request_error')
+      expect(refreshGitSpy).not.toHaveBeenCalled()
+      expect(coord.pendingCompactionFiles).toEqual({
+        compactionId: 'cmp-retry-1',
+        files: [{ path: 'important.ts', content: 'export const important = 42\n' }],
+      })
+      expect((engine as any).modelSurface.hasPreparedCompactionFiles('cmp-retry-1')).toBe(false)
+
+      // Second call succeeds -> receives preserved files AND clears pendingCompactionFiles afterward
+      const secondResult = await (engine as any).callModel()
+      expect(secondResult.content).toBe('recovered ok')
+      expect(refreshGitSpy).not.toHaveBeenCalled()
+      expect(capturedBodies[1]).toContain('<recent_files>')
+      expect(capturedBodies[1]).toContain('important.ts')
+      expect(coord.pendingCompactionFiles).toBeUndefined()
+      expect((engine as any).modelSurface.hasPreparedCompactionFiles('cmp-retry-1')).toBe(true)
+    } finally {
+      engine.destroy()
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('halts infinite auto-compaction loops via rapid-refill circuit breaker after 3 consecutive rapid compactions', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'flux-rapid-refill-breaker-'))
+    const stateProvider = new DefaultAgentStateProvider({
+      provider: 'openai',
+      apiKey: '',
+      baseUrl: 'http://example.test/v1',
+      model: 'gpt-4o',
+      contextWindow: 100_000,
+      maxTokens: 4096,
+    }, dir)
+    const engine = new AgentEngine({
+      mode: 'vibe',
+      approvalPolicy: 'full',
+      workspacePath: dir,
+      gitEnabled: false,
+    }, new NodeToolExecutor(dir), stateProvider)
+    const warnings: string[] = []
+    engine.subscribe(event => {
+      if (event.type === 'notification' && event.level === 'warning') warnings.push(event.message)
+    })
+
+    try {
+      const coord = (engine as any).contextCoordinator
+      const compactionEngine = (engine as any).compactionEngine as {
+        performContextCompaction: (source: 'compact' | 'manual') => Promise<boolean>
+      }
+
+      // Trigger 3 consecutive rapid auto-compactions (each with < 3 rounds between them)
+      for (let round = 1; round <= 3; round += 1) {
+        engine.restoreFromTurns([
+          { id: `u-${round}-1`, role: 'user', content: `oversized turn ${round}`, timestamp: round * 10 + 1 },
+          { id: `a-${round}-1`, role: 'assistant', content: '', timestamp: round * 10 + 2, toolCalls: [{ id: `tc-${round}-1`, name: 'read_file', arguments: { path: 'a.ts' } }] },
+          { id: `tr-${round}-1`, role: 'tool_result', content: '', timestamp: round * 10 + 3, toolResults: [{ toolCallId: `tc-${round}-1`, name: 'read_file', output: 'X'.repeat(400), isError: false }] },
+          { id: `a-${round}-2`, role: 'assistant', content: '', timestamp: round * 10 + 4, toolCalls: [{ id: `tc-${round}-2`, name: 'read_file', arguments: { path: 'b.ts' } }] },
+          { id: `tr-${round}-2`, role: 'tool_result', content: '', timestamp: round * 10 + 5, toolResults: [{ toolCallId: `tc-${round}-2`, name: 'read_file', output: 'Y'.repeat(400), isError: false }] },
+        ])
+        // Only 5 turns (<= keepRecent 10) -> adaptive tail shrink succeeds!
+        await expect(compactionEngine.performContextCompaction('compact')).resolves.toBe(true)
+        coord.recordToolRound()
+      }
+
+      expect(coord.isRapidRefillCircuitOpen()).toBe(true)
+
+      // 4th rapid compaction is halted by the circuit breaker
+      engine.restoreFromTurns([
+        { id: 'u-4-1', role: 'user', content: 'fourth rapid refill', timestamp: 50 },
+        { id: 'a-4-1', role: 'assistant', content: 'reply', timestamp: 51 },
+      ])
+      await expect(compactionEngine.performContextCompaction('compact')).resolves.toBe(false)
+      expect(warnings.some(msg => msg.toLowerCase().includes('rapid refill'))).toBe(true)
+    } finally {
+      engine.destroy()
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+})

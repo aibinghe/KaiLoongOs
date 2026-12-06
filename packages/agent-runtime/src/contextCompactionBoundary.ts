@@ -15,6 +15,7 @@ export interface ContextCompactionPlanOptions {
   keepRecent: number
   segments: readonly ContextSegment[]
   countTurnChars(turn: AgentTurn): number
+  allowAdaptiveTailShrink?: boolean
 }
 
 function cloneTurnForModelContext(turn: AgentTurn): AgentTurn {
@@ -62,19 +63,72 @@ export function splitTurnsForCompaction(
   }
 }
 
+const isAnchorableTurn = (turn: AgentTurn) =>
+  (turn.role === 'user' || turn.role === 'assistant')
+  && turn.metadata?.internalKind !== 'world_state_delta'
+  && turn.metadata?.internalKind !== 'subagent_completion'
+
+function isSafeCompactionSplitIndex(turns: readonly AgentTurn[], splitIndex: number): boolean {
+  if (splitIndex <= 0 || splitIndex >= turns.length) return false
+  const firstRecent = turns[splitIndex]!
+  if (firstRecent.role === 'tool_result' || firstRecent.metadata?.internalKind === 'world_state_delta') {
+    return false
+  }
+  const pendingToolCallIds = new Set<string>()
+  for (let i = 0; i < splitIndex; i += 1) {
+    const turn = turns[i]!
+    if (turn.role === 'assistant' && turn.toolCalls?.length) {
+      for (const tc of turn.toolCalls) pendingToolCallIds.add(tc.id)
+    }
+    if (turn.role === 'tool_result' && turn.toolResults?.length) {
+      for (const tr of turn.toolResults) pendingToolCallIds.delete(tr.toolCallId)
+    }
+  }
+  if (pendingToolCallIds.size > 0) {
+    for (let i = splitIndex; i < turns.length; i += 1) {
+      const turn = turns[i]!
+      if (turn.role === 'tool_result' && turn.toolResults?.length) {
+        if (turn.toolResults.some(tr => pendingToolCallIds.has(tr.toolCallId))) {
+          return false
+        }
+      }
+    }
+  }
+  return true
+}
+
+function findAdaptiveTailSplit(turns: readonly AgentTurn[]): { oldTurns: AgentTurn[]; recentTurns: AgentTurn[] } | null {
+  if (turns.length < 2) return null
+  for (let splitIndex = turns.length - 1; splitIndex >= 1; splitIndex -= 1) {
+    if (!isSafeCompactionSplitIndex(turns, splitIndex)) continue
+    const oldTurns = turns.slice(0, splitIndex)
+    if (!oldTurns.some(isAnchorableTurn)) continue
+    return {
+      oldTurns,
+      recentTurns: turns.slice(splitIndex),
+    }
+  }
+  return null
+}
+
 export function planContextCompaction(
   options: ContextCompactionPlanOptions,
 ): ContextCompactionPlan | null {
   const nonSystemTurns = options.turns.filter(turn => turn.role !== 'system')
-  if (nonSystemTurns.length <= options.keepRecent) return null
 
-  const { oldTurns, recentTurns } = splitTurnsForCompaction(nonSystemTurns, options.keepRecent)
-  if (oldTurns.length === 0) return null
+  let split: { oldTurns: AgentTurn[]; recentTurns: AgentTurn[] } | null = null
+  if (nonSystemTurns.length > options.keepRecent) {
+    const standard = splitTurnsForCompaction(nonSystemTurns, options.keepRecent)
+    if (standard.oldTurns.length > 0 && standard.oldTurns.some(isAnchorableTurn)) {
+      split = standard
+    }
+  }
+  if (!split && options.allowAdaptiveTailShrink) {
+    split = findAdaptiveTailSplit(nonSystemTurns)
+  }
+  if (!split) return null
 
-  const isAnchorableTurn = (turn: AgentTurn) =>
-    (turn.role === 'user' || turn.role === 'assistant')
-    && turn.metadata?.internalKind !== 'world_state_delta'
-    && turn.metadata?.internalKind !== 'subagent_completion'
+  const { oldTurns, recentTurns } = split
   const firstVisible = oldTurns.find(isAnchorableTurn)
   const lastVisible = [...oldTurns].reverse().find(isAnchorableTurn)
   if (!firstVisible || !lastVisible) return null
