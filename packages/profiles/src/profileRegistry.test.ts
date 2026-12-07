@@ -129,6 +129,49 @@ describe('InstallationProfileRegistry', () => {
     registry.setState(imported.profile.id, 'ready')
     expect(registry.activate(imported.profile.id).profile.id).toBe(imported.profile.id)
   })
+
+  it('accepts base64 avatars up to 512 KiB, rejects oversized avatars on write, and sanitizes legacy oversized avatars on read without wiping profiles', () => {
+    const root = temporaryRoot()
+    let seq = 0
+    const registry = new InstallationProfileRegistry(root, {
+      createId: () => `profile-${++seq}`,
+      installationId: () => 'inst-avatar',
+      now: () => 500 + seq,
+    })
+    registry.initialize()
+
+    const mediumDataUrl = `data:image/png;base64,${'A'.repeat(64 * 1024)}`
+    const created = registry.create({
+      displayName: 'Designer',
+      avatar: { kind: 'image', value: mediumDataUrl },
+    })
+    expect(created.profile.avatar?.value).toBe(mediumDataUrl)
+
+    const updated = registry.update(created.profile.id, {
+      avatar: { kind: 'color', value: '#3b82f6' },
+    })
+    expect(updated.avatar).toEqual({ kind: 'color', value: '#3b82f6' })
+
+    const hugeAvatar = `data:image/png;base64,${'Z'.repeat(600 * 1024)}`
+    expect(() =>
+      registry.create({ displayName: 'TooBig', avatar: { kind: 'image', value: hugeAvatar } }),
+    ).toThrow(/avatar/iu)
+    expect(() =>
+      registry.update(created.profile.id, { avatar: { kind: 'image', value: hugeAvatar } }),
+    ).toThrow(/avatar/iu)
+
+    // Simulate a legacy profiles.json containing a 1 MB avatar: must sanitize avatar instead of wiping profiles!
+    const rawOnDisk = JSON.parse(readFileSync(join(root, 'profiles.json'), 'utf8')) as {
+      profiles: Array<{ id: string; avatar?: unknown }>
+    }
+    rawOnDisk.profiles[1]!.avatar = { kind: 'image', value: hugeAvatar }
+    writeFileSync(join(root, 'profiles.json'), JSON.stringify(rawOnDisk))
+
+    const reopened = new InstallationProfileRegistry(root).initialize()
+    expect(reopened.profiles.map(p => p.id)).toEqual(['profile-1', 'profile-2'])
+    expect(reopened.profiles.find(p => p.id === 'profile-2')?.avatar).toBeUndefined()
+    expect(reopened.warnings.some(w => w.includes('avatar'))).toBe(true)
+  })
 })
 
 describe('ProfileStorageLayout', () => {

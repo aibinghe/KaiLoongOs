@@ -88,7 +88,8 @@ const DEFAULT_MAX_FRAME_BYTES = 32 * 1024 * 1024
  * requests/notifications, timeouts, and clean shutdown.
  */
 export class JsonRpcStdioConnection {
-  private buffer: Buffer = Buffer.alloc(0)
+  private chunks: Buffer[] = []
+  private bufferedBytes = 0
   private expectedBodyLength: number | null = null
   private nextId = 1
   private closed = false
@@ -106,7 +107,8 @@ export class JsonRpcStdioConnection {
     if (this.closed) return
     const incoming = typeof chunk === 'string' ? Buffer.from(chunk, 'utf8') : chunk
     if (incoming.length === 0) return
-    this.buffer = this.buffer.length === 0 ? incoming : Buffer.concat([this.buffer, incoming])
+    this.chunks.push(incoming)
+    this.bufferedBytes += incoming.length
     this.drainFrames()
   }
 
@@ -297,12 +299,31 @@ export class JsonRpcStdioConnection {
     this.output.write(frame)
   }
 
+  private consolidateChunks(): Buffer {
+    if (this.chunks.length === 0) return Buffer.alloc(0)
+    if (this.chunks.length === 1) return this.chunks[0]!
+    const merged = Buffer.concat(this.chunks, this.bufferedBytes)
+    this.chunks = [merged]
+    return merged
+  }
+
+  private consumeBytes(count: number): Buffer {
+    const merged = this.consolidateChunks()
+    const slice = merged.subarray(0, count)
+    const rest = merged.subarray(count)
+    this.chunks = rest.length > 0 ? [rest] : []
+    this.bufferedBytes = rest.length
+    return slice
+  }
+
   private drainFrames(): void {
     while (!this.closed) {
       if (this.expectedBodyLength === null) {
-        const headerEnd = this.buffer.indexOf(HEADER_DELIMITER)
+        if (this.bufferedBytes === 0) return
+        const headerBuffer = this.consolidateChunks()
+        const headerEnd = headerBuffer.indexOf(HEADER_DELIMITER)
         if (headerEnd === -1) {
-          if (this.buffer.length > 16 * 1024) {
+          if (this.bufferedBytes > 16 * 1024) {
             const err = new Error('JSON-RPC header exceeded 16 KiB without delimiter')
             this.onProtocolError?.(err)
             this.disposeWithError(err)
@@ -310,7 +331,7 @@ export class JsonRpcStdioConnection {
           return
         }
 
-        const headerText = this.buffer.subarray(0, headerEnd).toString('ascii')
+        const headerText = headerBuffer.subarray(0, headerEnd).toString('ascii')
         const contentLength = this.parseContentLength(headerText)
         if (contentLength === null) {
           const err = new Error(`Malformed JSON-RPC header (missing Content-Length): ${JSON.stringify(headerText.slice(0, 200))}`)
@@ -326,16 +347,15 @@ export class JsonRpcStdioConnection {
         }
 
         this.expectedBodyLength = contentLength
-        this.buffer = this.buffer.subarray(headerEnd + HEADER_DELIMITER.length)
+        this.consumeBytes(headerEnd + HEADER_DELIMITER.length)
       }
 
       const bodyLength = this.expectedBodyLength
-      if (this.buffer.length < bodyLength) {
+      if (this.bufferedBytes < bodyLength) {
         return
       }
 
-      const bodySlice = this.buffer.subarray(0, bodyLength)
-      this.buffer = this.buffer.subarray(bodyLength)
+      const bodySlice = this.consumeBytes(bodyLength)
       this.expectedBodyLength = null
 
       let parsed: JsonRpcIncomingMessage
@@ -483,7 +503,8 @@ export class JsonRpcStdioConnection {
     if (this.closed) return
     this.closed = true
     this.closeReason = error
-    this.buffer = Buffer.alloc(0)
+    this.chunks = []
+    this.bufferedBytes = 0
     this.expectedBodyLength = null
 
     this.input.off('data', this.handleData)

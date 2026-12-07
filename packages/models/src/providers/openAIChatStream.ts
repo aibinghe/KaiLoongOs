@@ -5,6 +5,7 @@ import {
   MAX_STREAM_TEXT_CHARS,
   MAX_STREAM_TOOL_ARGUMENT_CHARS,
   appendBoundedString,
+  isContextWindowFinishReason,
   isOutputLimitFinishReason,
   isRefusalFinishReason,
   normalizeCompletedToolArgumentsJson,
@@ -15,6 +16,33 @@ export interface OpenAIChatStreamToolCall {
   id: string
   name: string
   argumentsJson: string
+  extraContent?: Record<string, unknown>
+  closed?: boolean
+}
+
+function mergeExtraContent(
+  existing: Record<string, unknown> | undefined,
+  incoming: unknown,
+): Record<string, unknown> | undefined {
+  if (!incoming || typeof incoming !== 'object' || Array.isArray(incoming)) return existing
+  const source = incoming as Record<string, unknown>
+  if (Object.keys(source).length === 0) return existing
+  const base: Record<string, unknown> = existing ? { ...existing } : {}
+  for (const [key, value] of Object.entries(source)) {
+    if (
+      value
+      && typeof value === 'object'
+      && !Array.isArray(value)
+      && base[key]
+      && typeof base[key] === 'object'
+      && !Array.isArray(base[key])
+    ) {
+      base[key] = mergeExtraContent(base[key] as Record<string, unknown>, value)
+    } else {
+      base[key] = value
+    }
+  }
+  return base
 }
 
 export interface OpenAIChatStreamSnapshot {
@@ -100,7 +128,10 @@ export class OpenAIChatStreamParser {
       const hasFinishReason = choice.finish_reason !== undefined && choice.finish_reason !== null
       if (hasFinishReason) {
         this.sawTerminalEvent = true
-        if (isRefusalFinishReason(choice.finish_reason)) {
+        if (isContextWindowFinishReason(choice.finish_reason)) {
+          this.streamFailure = this.streamFailure || `Model context window exceeded (context_length_exceeded: ${String(choice.finish_reason).trim()})`
+          this.interrupted = true
+        } else if (isRefusalFinishReason(choice.finish_reason)) {
           this.refusalFinishReason = String(choice.finish_reason)
           this.interrupted = true
         } else {
@@ -145,7 +176,10 @@ export class OpenAIChatStreamParser {
       reasoning: this.reasoningBuffer.toString(),
       toolCalls: [...this.toolCallMap.entries()]
         .sort(([left], [right]) => left - right)
-        .map(([, toolCall]) => ({ ...toolCall })),
+        .map(([, toolCall]) => ({
+          ...toolCall,
+          ...(toolCall.extraContent ? { extraContent: structuredClone(toolCall.extraContent) } : {}),
+        })),
       inputTokens: this.inputTokens,
       outputTokens: this.outputTokens,
       reasoningTokens: this.reasoningTokens,
@@ -200,13 +234,18 @@ export class OpenAIChatStreamParser {
     const entry = this.toolCallMap.get(index)!
     if (toolCall.id) entry.id = toolCall.id
     if (toolCall.function?.name) entry.name = toolCall.function.name
+    const mergedExtra = mergeExtraContent(entry.extraContent, toolCall.extra_content)
+    if (mergedExtra) entry.extraContent = mergedExtra
     if (!toolCall.function?.arguments) return
     entry.argumentsJson = appendBoundedString(
       entry.argumentsJson,
       toolCall.function.arguments,
       MAX_STREAM_TOOL_ARGUMENT_CHARS,
     )
-    this.callbacks.onToolCallDelta?.({ ...entry })
+    this.callbacks.onToolCallDelta?.({
+      ...entry,
+      ...(entry.extraContent ? { extraContent: structuredClone(entry.extraContent) } : {}),
+    })
   }
 
   private emitPriorReadyToolCalls(currentIndex: number): void {
@@ -223,12 +262,14 @@ export class OpenAIChatStreamParser {
       if (normalizedArgs === null) {
         break
       }
+      prior.closed = true
       this.emittedToolIndices.add(priorIndex)
       this.callbacks.onToolCallReady?.({
         index: priorIndex,
         id: prior.id,
         name: prior.name,
         argumentsJson: normalizedArgs,
+        ...(prior.extraContent ? { extraContent: structuredClone(prior.extraContent) } : {}),
       })
     }
   }
@@ -242,12 +283,14 @@ export class OpenAIChatStreamParser {
       if (!entry || !entry.id.trim() || !entry.name.trim()) continue
       const normalizedArgs = normalizeCompletedToolArgumentsJson(entry.argumentsJson)
       if (normalizedArgs === null) continue
+      entry.closed = true
       this.emittedToolIndices.add(index)
       this.callbacks.onToolCallReady?.({
         index,
         id: entry.id,
         name: entry.name,
         argumentsJson: normalizedArgs,
+        ...(entry.extraContent ? { extraContent: structuredClone(entry.extraContent) } : {}),
       })
     }
   }

@@ -90,3 +90,23 @@ it('recovers an interrupted multi-file connection switch before loading configur
   expect(loaded.apiConfigs).toHaveLength(2)
   expect(existsSync(join(root, '.connection-transaction.json'))).toBe(false)
 })
+it('never persists FLUXAGENT_API_KEY in plaintext to connections when switching profiles', async () => {
+  const root = setup()
+  const { saveConfig, loadConfig, saveApiConfigProfile, switchActiveApiConfig } = await import('./config')
+  let saved = saveConfig(config)
+  const firstProfile = saved.apiConfigs![0]!
+  saved = saveConfig(saveApiConfigProfile(saved, { ...firstProfile, id: 'second', name: 'Second', apiKey: 'test-second-key' }, false))
+
+  process.env.FLUXAGENT_API_KEY = 'env-injected-secret-key'
+  const loadedWithEnv = await loadConfig()
+  expect(loadedWithEnv.apiKey).toBe('env-injected-secret-key')
+
+  // Switch active profile from firstProfile -> 'second' while FLUXAGENT_API_KEY is active
+  saveConfig(switchActiveApiConfig(loadedWithEnv, 'second'))
+
+  const mainDisk = readFileSync(join(root, 'config.json'), 'utf8')
+  const firstConnDisk = readFileSync(join(root, 'connections', `${firstProfile.id}.json`), 'utf8')
+  expect(mainDisk).not.toContain('env-injected-secret-key')
+  expect(firstConnDisk).not.toContain('env-injected-secret-key')
+  expect(JSON.parse(firstConnDisk).apiKey).toBe('test-persisted-key')
+})

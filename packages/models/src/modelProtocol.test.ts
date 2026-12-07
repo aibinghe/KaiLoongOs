@@ -67,8 +67,20 @@ describe('model protocol planning', () => {
     ])
     expect(planModelProtocols('deepseek', 'deepseek-v4-flash')).toEqual([
       'openai_chat',
-      'openai_responses',
       'anthropic_messages',
+    ])
+    expect(planModelProtocols('deepseek', 'deepseek-v4')).toEqual([
+      'openai_chat',
+      'anthropic_messages',
+    ])
+    expect(planModelProtocols('deepseek', 'deepseek-v3.2')).toEqual([
+      'openai_chat',
+      'anthropic_messages',
+    ])
+    expect(planModelProtocols('custom', 'deepseek-v4-flash')).toEqual([
+      'openai_chat',
+      'anthropic_messages',
+      'openai_responses',
     ])
   })
 
@@ -107,15 +119,22 @@ describe('model protocol fallback safety', () => {
     expect(shouldFallbackProtocol(error(404, 'route not found', true))).toBe(false)
   })
 
-  it('allows fallback after a streamed response-shape failure with no usable output', () => {
-    const shapeError = new ModelProtocolRequestError('Responses stream ended before a terminal event', {
+  it('blocks protocol fallback once stream data has been received, even for response_shape errors, while allowing pre-stream response_shape fallback', () => {
+    const streamedShapeError = new ModelProtocolRequestError('Responses stream ended before a terminal event', {
       protocol: 'openai_responses',
       url: 'https://example.test/v1/responses',
       kind: 'response_shape',
       receivedStreamData: true,
     })
+    expect(shouldFallbackProtocol(streamedShapeError)).toBe(false)
 
-    expect(shouldFallbackProtocol(shapeError)).toBe(true)
+    const unstreamedShapeError = new ModelProtocolRequestError('Responses stream ended before a terminal event', {
+      protocol: 'openai_responses',
+      url: 'https://example.test/v1/responses',
+      kind: 'response_shape',
+      receivedStreamData: false,
+    })
+    expect(shouldFallbackProtocol(unstreamedShapeError)).toBe(true)
   })
 
   it('recognizes rejected Responses instructions as a protocol mismatch', () => {
@@ -200,6 +219,26 @@ describe('Responses API conversion', () => {
           { type: 'input_image', image_url: 'data:image/png;base64,AAAA' },
         ],
       },
+    ])
+  })
+
+  it('emits output_text (never input_text) on assistant content arrays and drops stateless reasoning items lacking encrypted_content', () => {
+    const input = toResponsesInput([
+      {
+        role: 'assistant',
+        content: [{ type: 'text', text: 'Previous assistant reply.' }],
+        responses_reasoning_items: [
+          { type: 'reasoning', id: 'rs_unencrypted', summary: [{ type: 'summary_text', text: 'summary only' }] },
+          { type: 'reasoning', id: 'rs_encrypted', summary: [{ type: 'summary_text', text: 'kept' }], encrypted_content: 'enc_blob' },
+        ],
+      },
+      { role: 'user', content: [{ type: 'text', text: 'Follow up' }] },
+    ])
+
+    expect(input).toEqual([
+      { type: 'reasoning', id: 'rs_encrypted', summary: [{ type: 'summary_text', text: 'kept' }], encrypted_content: 'enc_blob' },
+      { role: 'assistant', content: [{ type: 'output_text', text: 'Previous assistant reply.' }] },
+      { role: 'user', content: [{ type: 'input_text', text: 'Follow up' }] },
     ])
   })
 })

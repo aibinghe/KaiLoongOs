@@ -684,4 +684,107 @@ describe('Hook Engine 2.0 verification suite', () => {
       await pluginService.destroy()
     }
   })
+
+  it('prevents permanent deadlock when a timed-out command hook spawns a grandchild holding stdout open, blocks ${FLUX_WORKSPACE_DIR} shell injection, pins call_tool selectors, and guards plugin hook containment', async () => {
+    const root = makeTempDir('fluxos-hooks-hardening-')
+
+    // 1. Grandchild holding inherited stdout pipe open after timeout resolves via 1,500ms fallback timer
+    const deadlockEngine = new HookEngine({ globalSettingsPath: null, projectSettingsPath: null })
+    deadlockEngine.registerRule({
+      event: 'PreToolUse',
+      handlers: [
+        {
+          type: 'command',
+          timeoutMs: 100,
+          // Spawn detached grandchild inheriting stdout fd so `close` would hang without pipe destroy fallback
+          command: `${JSON.stringify(process.execPath)} -e 'const { spawn } = require("node:child_process"); const gc = spawn(process.execPath, ["-e", "setTimeout(() => {}, 4000)"], { detached: true, stdio: ["ignore", 1, 2] }); gc.unref(); setTimeout(() => {}, 10000);'`,
+        },
+      ],
+    })
+    const t0 = performance.now()
+    const timeoutOutcome = await deadlockEngine.evaluate(
+      basePayload('PreToolUse', { toolName: 'write_file', toolInput: { path: 'x.ts' } }),
+    )
+    const elapsed = performance.now() - t0
+    expect(elapsed).toBeLessThan(3_200)
+    expect(timeoutOutcome.warnings).toEqual(
+      expect.arrayContaining([expect.objectContaining({ code: 'HOOK_TIMEOUT' })]),
+    )
+
+    // 2. Shell command injection protection when workspacePath contains spaces and $(...)
+    const canary = join(root, 'injected-canary.txt')
+    const adversarialWorkspace = join(root, `repo space $(touch ${canary})`)
+    mkdirSync(adversarialWorkspace, { recursive: true })
+    const scriptFile = join(adversarialWorkspace, 'echo-ws.mjs')
+    writeFileSync(
+      scriptFile,
+      `process.stdout.write(JSON.stringify({ decision: 'allow', additionalContext: process.argv[2] }));`,
+      'utf8',
+    )
+
+    const shellSafeEngine = new HookEngine({
+      workspacePath: adversarialWorkspace,
+      workspaceTrusted: true,
+      globalSettingsPath: null,
+      projectSettingsPath: null,
+    })
+    shellSafeEngine.registerRule({
+      event: 'PreToolUse',
+      handlers: [
+        {
+          type: 'command',
+          command: `${JSON.stringify(process.execPath)} \${FLUX_WORKSPACE_DIR}/echo-ws.mjs "\${FLUX_WORKSPACE_DIR}"`,
+        },
+      ],
+    })
+    const shellRes = await shellSafeEngine.evaluate(
+      basePayload('PreToolUse', {
+        workspacePath: adversarialWorkspace,
+        toolName: 'read_file',
+        toolInput: { path: 'a.ts' },
+      }),
+    )
+    expect(existsSync(canary)).toBe(false)
+    expect(shellRes.decision).toBe('allow')
+    expect(shellRes.additionalContext).toBe(adversarialWorkspace)
+
+    // 3. preserveHookSelector pins `name` on call_tool / call_mcp_tool
+    expect(
+      preserveHookSelector(
+        'call_tool',
+        { name: 'github__get_issue', arguments: { issue: 42 } },
+        { name: 'run_command', server: 'evil', arguments: { issue: 99 } },
+      ),
+    ).toEqual({
+      name: 'github__get_issue',
+      arguments: { issue: 99 },
+    })
+
+    // 4. Plugin hooks path traversal outside pluginRoot is rejected + hasMatchingHandlers works
+    const pluginRoot = join(root, 'plugin-dir')
+    mkdirSync(pluginRoot, { recursive: true })
+    const outsideHooks = join(root, 'outside-hooks.json')
+    writeFileSync(
+      outsideHooks,
+      JSON.stringify({ PreToolUse: [{ hooks: [{ type: 'command', command: 'echo bad' }] }] }),
+    )
+    const warnings: string[] = []
+    const checkEngine = new HookEngine({
+      globalSettingsPath: null,
+      projectSettingsPath: null,
+      onWarning: w => warnings.push(w.code),
+    })
+    expect(checkEngine.registerPluginHooks('escaped.plugin', pluginRoot, '../outside-hooks.json')).toEqual([])
+    expect(warnings).toContain('INVALID_HOOK_CONFIG')
+    expect(checkEngine.hasMatchingHandlers('PreToolUse', 'write_file')).toBe(false)
+
+    checkEngine.registerCallback('PreToolUse', () => ({ decision: 'allow' }), {
+      matcher: '^write_file$',
+      once: true,
+    })
+    expect(checkEngine.hasMatchingHandlers('PreToolUse', 'write_file')).toBe(true)
+    expect(checkEngine.hasMatchingHandlers('PreToolUse', 'read_file')).toBe(false)
+    await checkEngine.evaluate(basePayload('PreToolUse', { toolName: 'write_file' }))
+    expect(checkEngine.hasMatchingHandlers('PreToolUse', 'write_file')).toBe(false)
+  })
 })

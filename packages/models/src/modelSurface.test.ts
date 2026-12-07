@@ -239,4 +239,35 @@ describe('ModelSurface', () => {
     expect(JSON.stringify(afterColdPrune)).not.toContain('<ledger>v2</ledger>')
     expect(afterColdPrune.filter(t => t.id.startsWith('model-surface-snapshot:fact_ledger:'))).toHaveLength(1)
   })
+
+  it('deduplicates historical snapshots and preserves in-place snapshot positions on replaceConversationTurns without shifting to tail', () => {
+    const baseTurns = [
+      turn('user-1', 'user', 'step 1', 1),
+      turn('assistant-1', 'assistant', 'done 1', 2),
+      turn('user-2', 'user', 'step 2', 3),
+      turn('assistant-2', 'assistant', 'draft 2', 4),
+    ]
+    const surface = new ModelSurface(undefined, baseTurns.slice(0, 2))
+    surface.appendSnapshot('work_execution', '<work>old-rev-1</work>', 10)
+    surface.appendSnapshot('work_execution', '<work>latest-rev-2</work>', 11)
+    surface.syncTurns(baseTurns)
+
+    // Diverge only assistant-2 at the end -> snapshot anchored after assistant-1 must stay in-place and rev-1 must be deduplicated
+    surface.syncTurns([
+      baseTurns[0]!,
+      baseTurns[1]!,
+      baseTurns[2]!,
+      turn('assistant-2', 'assistant', 'final 2', 5),
+    ])
+
+    const projected = surface.projectTurns()
+    expect(JSON.stringify(projected)).not.toContain('old-rev-1')
+    expect(projected.map(t => t.id)).toEqual([
+      'user-1',
+      'assistant-1',
+      expect.stringMatching(/^model-surface-snapshot:work_execution:2:/),
+      'user-2',
+      'assistant-2',
+    ])
+  })
 })

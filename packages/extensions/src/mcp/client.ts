@@ -1,5 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto'
+import { lookup as dnsLookup } from 'node:dns/promises'
 import { existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { BlockList, isIP } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { Client } from '@modelcontextprotocol/sdk/client/index.js'
@@ -32,10 +34,193 @@ import type {
 } from './types'
 import { McpOAuthProvider } from './oauth'
 import { searchMcpTools } from './toolSearch'
+import { extractMappedIpv4 } from '../hooks/httpHookTransport'
 
 const MAX_SAFE_SDK_TIMEOUT_MS = 24 * 60 * 60_000
 const MAX_INLINE_RESOURCE_CHARS = 65_536
 const MAX_MCP_ATTACHMENT_BYTES = 16 * 1024 * 1024
+const DEFAULT_REFRESH_TOOLS_TIMEOUT_MS = 30_000
+const MAX_MCP_HTTP_REDIRECTS = 5
+
+export interface McpResolvedIpAddress {
+  address: string
+  family: 4 | 6
+}
+
+export type McpDnsLookupFn = (
+  hostname: string,
+  signal?: AbortSignal,
+) => Promise<McpResolvedIpAddress[]>
+
+const MCP_IPV4_UNCONDITIONAL_BLOCKLIST = new BlockList()
+for (const [subnet, prefix] of [
+  ['0.0.0.0', 8],
+  ['169.254.0.0', 16],
+  ['224.0.0.0', 4],
+  ['240.0.0.0', 4],
+] as const) {
+  MCP_IPV4_UNCONDITIONAL_BLOCKLIST.addSubnet(subnet, prefix, 'ipv4')
+}
+MCP_IPV4_UNCONDITIONAL_BLOCKLIST.addAddress('100.100.100.200', 'ipv4')
+
+const MCP_IPV6_UNCONDITIONAL_BLOCKLIST = new BlockList()
+for (const [subnet, prefix] of [
+  ['::', 128],
+  ['fd00:ec2::', 32],
+  ['fe80::', 10],
+  ['ff00::', 8],
+] as const) {
+  MCP_IPV6_UNCONDITIONAL_BLOCKLIST.addSubnet(subnet, prefix, 'ipv6')
+}
+
+const MCP_IPV4_LOOPBACK_BLOCKLIST = new BlockList()
+MCP_IPV4_LOOPBACK_BLOCKLIST.addSubnet('127.0.0.0', 8, 'ipv4')
+
+const MCP_IPV4_PRIVATE_BLOCKLIST = new BlockList()
+for (const [subnet, prefix] of [
+  ['10.0.0.0', 8],
+  ['100.64.0.0', 10],
+  ['172.16.0.0', 12],
+  ['192.168.0.0', 16],
+] as const) {
+  MCP_IPV4_PRIVATE_BLOCKLIST.addSubnet(subnet, prefix, 'ipv4')
+}
+
+const MCP_IPV6_ULA_BLOCKLIST = new BlockList()
+MCP_IPV6_ULA_BLOCKLIST.addSubnet('fc00::', 7, 'ipv6')
+
+const UNCONDITIONALLY_BLOCKED_HOSTNAMES = new Set([
+  'metadata.google.internal',
+  'metadata.goog',
+  'metadata.azure.com',
+  'instance-data',
+])
+
+const defaultMcpDnsLookup: McpDnsLookupFn = async (hostname, signal) => {
+  signal?.throwIfAborted()
+  const records = await dnsLookup(hostname, { all: true, verbatim: true })
+  signal?.throwIfAborted()
+  return records
+    .filter((entry): entry is { address: string; family: 4 | 6 } => entry.family === 4 || entry.family === 6)
+    .map(entry => ({ address: entry.address, family: entry.family }))
+}
+
+export function isMcpIpAddressAllowed(
+  rawAddress: string,
+  options: { blockPrivateNetwork: boolean },
+): { allowed: boolean; reason?: string } {
+  const normalized = rawAddress.trim().replace(/^\[|\]$/g, '').replace(/%.+$/, '')
+  if (!normalized) return { allowed: false, reason: 'empty IP address' }
+
+  const mappedV4 = extractMappedIpv4(normalized)
+  const checkAddr = mappedV4 ?? normalized
+  const family = mappedV4 ? 4 : isIP(checkAddr)
+
+  if (family === 4) {
+    if (MCP_IPV4_UNCONDITIONAL_BLOCKLIST.check(checkAddr, 'ipv4')) {
+      return {
+        allowed: false,
+        reason: `cloud metadata / link-local / reserved IPv4 address "${rawAddress}" is forbidden`,
+      }
+    }
+    if (MCP_IPV4_LOOPBACK_BLOCKLIST.check(checkAddr, 'ipv4')) {
+      return { allowed: true }
+    }
+    if (options.blockPrivateNetwork && MCP_IPV4_PRIVATE_BLOCKLIST.check(checkAddr, 'ipv4')) {
+      return {
+        allowed: false,
+        reason: `RFC1918/private IPv4 address "${rawAddress}" is blocked for untrusted project MCP servers`,
+      }
+    }
+    return { allowed: true }
+  }
+
+  if (family === 6) {
+    const lower = checkAddr.toLowerCase()
+    if (lower === '::1' || lower === '0:0:0:0:0:0:0:1') {
+      return { allowed: true }
+    }
+    if (MCP_IPV6_UNCONDITIONAL_BLOCKLIST.check(lower, 'ipv6')) {
+      return {
+        allowed: false,
+        reason: `cloud metadata / link-local / multicast IPv6 address "${rawAddress}" is forbidden`,
+      }
+    }
+    if (options.blockPrivateNetwork && MCP_IPV6_ULA_BLOCKLIST.check(lower, 'ipv6')) {
+      return {
+        allowed: false,
+        reason: `private ULA IPv6 address "${rawAddress}" is blocked for untrusted project MCP servers`,
+      }
+    }
+    return { allowed: true }
+  }
+
+  return { allowed: false, reason: `invalid IP address "${rawAddress}"` }
+}
+
+export function validateMcpHttpTargetSync(
+  target: URL,
+  config: McpServerConfig,
+): { hostname: string; blockPrivateNetwork: boolean; isIpLiteral: boolean } {
+  if (target.protocol !== 'http:' && target.protocol !== 'https:') {
+    throw new Error(`Unsupported MCP server URL protocol "${target.protocol}" (expected http: or https:)`)
+  }
+  if (target.username || target.password) {
+    throw new Error('MCP HTTP URL must not embed credentials')
+  }
+
+  const hostname = target.hostname.replace(/^\[|\]$/g, '').toLowerCase()
+  if (!hostname || UNCONDITIONALLY_BLOCKED_HOSTNAMES.has(hostname)) {
+    throw new Error(`Blocked cloud metadata hostname in MCP HTTP URL: ${target.hostname}`)
+  }
+
+  const blockPrivateNetwork =
+    config.allowPrivateNetwork === false
+    || (
+      (config.workspaceTrusted === false || (config.source === 'project' && config.workspaceTrusted !== true))
+      && config.allowPrivateNetwork !== true
+    )
+
+  if (blockPrivateNetwork && hostname.endsWith('.local')) {
+    throw new Error(`Blocked mDNS .local hostname in untrusted project MCP HTTP URL: ${target.hostname}`)
+  }
+
+  const literalFamily = isIP(hostname)
+  if (literalFamily === 4 || literalFamily === 6) {
+    const verdict = isMcpIpAddressAllowed(hostname, { blockPrivateNetwork })
+    if (!verdict.allowed) {
+      throw new Error(`Blocked SSRF target in MCP HTTP URL (${verdict.reason})`)
+    }
+    return { hostname, blockPrivateNetwork, isIpLiteral: true }
+  }
+
+  return { hostname, blockPrivateNetwork, isIpLiteral: false }
+}
+
+export async function validateMcpHttpTargetUrl(
+  target: URL,
+  config: McpServerConfig,
+  lookupFn: McpDnsLookupFn = defaultMcpDnsLookup,
+  signal?: AbortSignal,
+): Promise<void> {
+  const { hostname, blockPrivateNetwork, isIpLiteral } = validateMcpHttpTargetSync(target, config)
+  if (isIpLiteral) return
+
+  if ((hostname === 'localhost' || hostname.endsWith('.localhost')) && lookupFn === defaultMcpDnsLookup) {
+    return
+  }
+
+  const resolved = await lookupFn(hostname, signal)
+  if (!resolved.length) {
+    throw new Error(`DNS resolution returned no addresses for MCP HTTP host: ${hostname}`)
+  }
+  for (const entry of resolved) {
+    const verdict = isMcpIpAddressAllowed(entry.address, { blockPrivateNetwork })
+    if (!verdict.allowed) {
+      throw new Error(`Blocked MCP HTTP host "${hostname}" resolving to disallowed address (${verdict.reason})`)
+    }
+  }
+}
 
 const INHERITED_ENV_ALLOWLIST = new Set([
   'PATH',
@@ -487,6 +672,8 @@ interface ConnectionTimeoutState {
 
 export interface McpClientOptions {
   env?: NodeJS.ProcessEnv
+  lookupFn?: McpDnsLookupFn
+  fetchFn?: typeof fetch
 }
 
 export class McpClient {
@@ -497,9 +684,13 @@ export class McpClient {
   private toolsChangedListeners: Set<(serverName: string, tools: McpToolInfo[]) => void> = new Set()
   private defaultElicitationHandler?: McpElicitationHandler
   private readonly baseEnv?: NodeJS.ProcessEnv
+  private readonly lookupFn: McpDnsLookupFn
+  private readonly fetchFn: typeof fetch
 
   constructor(options: McpClientOptions = {}) {
     this.baseEnv = options.env
+    this.lookupFn = options.lookupFn ?? defaultMcpDnsLookup
+    this.fetchFn = options.fetchFn ?? fetch
   }
 
   private buildEnvironment(config: McpServerConfig): Record<string, string> {
@@ -697,9 +888,7 @@ export class McpClient {
       let parsedUrl: URL | undefined
       if (config.url) {
         parsedUrl = new URL(config.url)
-        if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') {
-          throw new Error(`Unsupported MCP server URL protocol "${parsedUrl.protocol}" (expected http: or https:)`)
-        }
+        validateMcpHttpTargetSync(parsedUrl, config)
       }
       const oauthProvider = config.oauth
         ? new McpOAuthProvider({
@@ -721,16 +910,83 @@ export class McpClient {
         })
         : undefined
       const safeHttpFetch: typeof fetch | undefined = parsedUrl
-        ? (input, init) => {
-          const target = new URL(input instanceof Request ? input.url : String(input))
-          const sameOrigin = target.origin === parsedUrl.origin
-          const mergedHeaders = new Headers(init?.headers)
-          if (sameOrigin && config.httpHeaders) {
-            for (const [key, value] of Object.entries(config.httpHeaders)) {
-              if (!mergedHeaders.has(key)) mergedHeaders.set(key, value)
-            }
+        ? async (input, init) => {
+          const initialUrl = new URL(input instanceof Request ? input.url : String(input))
+          let currentUrl = initialUrl
+          let currentMethod = (init?.method ?? (input instanceof Request ? input.method : 'GET')).toUpperCase()
+          const baseHeaders = new Headers(input instanceof Request ? input.headers : undefined)
+          if (init?.headers) {
+            const overrideHeaders = new Headers(init.headers)
+            overrideHeaders.forEach((val, key) => baseHeaders.set(key, val))
           }
-          return fetch(input, { ...init, headers: mergedHeaders, redirect: 'error' })
+          let currentBody: RequestInit['body'] = init?.body
+          if (
+            currentBody === undefined
+            && input instanceof Request
+            && currentMethod !== 'GET'
+            && currentMethod !== 'HEAD'
+          ) {
+            const buffered = await input.arrayBuffer()
+            if (buffered.byteLength > 0) currentBody = buffered
+          }
+          const reqSignal = init?.signal ?? (input instanceof Request ? input.signal : undefined)
+
+          for (let hop = 0; hop <= MAX_MCP_HTTP_REDIRECTS; hop += 1) {
+            await validateMcpHttpTargetUrl(currentUrl, config, this.lookupFn, reqSignal ?? undefined)
+            const sameOrigin = currentUrl.origin === parsedUrl.origin
+            const hopHeaders = new Headers(baseHeaders)
+            if (sameOrigin && config.httpHeaders) {
+              for (const [key, value] of Object.entries(config.httpHeaders)) {
+                if (!hopHeaders.has(key)) hopHeaders.set(key, value)
+              }
+            }
+
+            const response = await this.fetchFn(currentUrl.toString(), {
+              ...init,
+              method: currentMethod,
+              headers: hopHeaders,
+              body: currentBody,
+              signal: reqSignal,
+              redirect: 'manual',
+            })
+
+            if (response.status >= 300 && response.status < 400) {
+              void response.body?.cancel().catch(() => {})
+              if (
+                response.status !== 301
+                && response.status !== 302
+                && response.status !== 307
+                && response.status !== 308
+              ) {
+                throw new Error(`Blocked unsupported MCP HTTP redirect (HTTP ${response.status})`)
+              }
+              if (hop >= MAX_MCP_HTTP_REDIRECTS) {
+                throw new Error(`Exceeded maximum MCP HTTP redirects (${MAX_MCP_HTTP_REDIRECTS})`)
+              }
+              const location = response.headers.get('location')
+              if (!location) {
+                throw new Error(`MCP HTTP redirect (HTTP ${response.status}) missing Location header`)
+              }
+              const nextUrl = new URL(location, currentUrl)
+              if (nextUrl.origin !== parsedUrl.origin) {
+                throw new Error(
+                  `Blocked cross-origin MCP HTTP redirect (HTTP ${response.status}) from ${currentUrl.origin} to ${nextUrl.origin}`,
+                )
+              }
+              if ((response.status === 301 || response.status === 302) && currentMethod === 'POST') {
+                currentMethod = 'GET'
+                currentBody = undefined
+                baseHeaders.delete('content-length')
+                baseHeaders.delete('content-type')
+              }
+              currentUrl = nextUrl
+              continue
+            }
+
+            return response
+          }
+
+          throw new Error(`Exceeded maximum MCP HTTP redirects (${MAX_MCP_HTTP_REDIRECTS})`)
         }
         : undefined
 
@@ -806,21 +1062,34 @@ export class McpClient {
     return conn
   }
 
-  async refreshServerTools(serverName: string): Promise<McpToolInfo[]> {
+  async refreshServerTools(serverName: string, timeoutMs = DEFAULT_REFRESH_TOOLS_TIMEOUT_MS): Promise<McpToolInfo[]> {
     const prior = this.refreshLocks.get(serverName)
     if (prior) await prior.catch(() => {})
 
+    const effectiveTimeoutMs = normalizeTimeout(timeoutMs, DEFAULT_REFRESH_TOOLS_TIMEOUT_MS)
     const run = (async (): Promise<McpToolInfo[]> => {
       const conn = this.connections.get(serverName)
       if (!conn || conn.status !== 'connected' || !conn.client || conn.localHandler) {
         return conn?.tools ?? []
       }
-      const nextTools = await this.discoverTools(
-        serverName,
-        conn.client,
-        conn.config ?? { enabled: true },
-        conn.instructions,
-      )
+      const refreshAbort = new AbortController()
+      let nextTools: McpToolInfo[]
+      try {
+        nextTools = await withTimeout(
+          this.discoverTools(
+            serverName,
+            conn.client,
+            conn.config ?? { enabled: true },
+            conn.instructions,
+            refreshAbort.signal,
+          ),
+          effectiveTimeoutMs,
+          `MCP server "${serverName}" tool refresh timed out after ${effectiveTimeoutMs}ms`,
+        )
+      } catch (err) {
+        refreshAbort.abort(err)
+        throw err
+      }
       if (this.connections.get(serverName) === conn && conn.status === 'connected') {
         conn.tools = nextTools
         for (const listener of this.toolsChangedListeners) {
@@ -1147,6 +1416,16 @@ export class McpClient {
       timeoutState.activeTimeouts.clear()
       this.timeoutStates.delete(name)
     }
+    const terminableTransport = conn.transport as unknown as { terminateSession?: () => Promise<void> } | undefined
+    if (terminableTransport && typeof terminableTransport.terminateSession === 'function') {
+      try {
+        await withTimeout(
+          terminableTransport.terminateSession(),
+          5_000,
+          `MCP session termination timed out for "${name}"`,
+        )
+      } catch {}
+    }
     try {
       await conn.transport?.close()
     } catch {}
@@ -1169,6 +1448,20 @@ export class McpClient {
     return [...this.connections.values()]
   }
 
+  hasPendingConnections(): boolean {
+    return this.connectingLocks.size > 0
+  }
+
+  async waitForInitialConnections(timeoutMs = 10_000): Promise<void> {
+    if (this.connectingLocks.size === 0) return
+    const pending = [...this.connectingLocks.values()].map(lock => lock.catch(() => {}))
+    await withTimeout(
+      Promise.all(pending).then(() => {}),
+      normalizeTimeout(timeoutMs, 10_000),
+      `Timed out waiting for initial MCP connections after ${timeoutMs}ms`,
+    ).catch(() => {})
+  }
+
   getAllTools(): McpToolInfo[] {
     const tools: McpToolInfo[] = []
     for (const conn of this.connections.values()) {
@@ -1179,9 +1472,23 @@ export class McpClient {
     return tools
   }
 
+  async getAllToolsWhenReady(timeoutMs = 10_000): Promise<McpToolInfo[]> {
+    await this.waitForInitialConnections(timeoutMs)
+    return this.getAllTools()
+  }
+
   searchTools(query: string, limit = 8, options: { allowedNames?: ReadonlySet<string> } = {}): McpToolInfo[] {
     const tools = this.getAllTools().filter(tool => !options.allowedNames || options.allowedNames.has(tool.name))
     return searchMcpTools(tools, query, limit)
+  }
+
+  async searchToolsWhenReady(
+    query: string,
+    limit = 8,
+    options: { allowedNames?: ReadonlySet<string>; timeoutMs?: number } = {},
+  ): Promise<McpToolInfo[]> {
+    await this.waitForInitialConnections(options.timeoutMs ?? 10_000)
+    return this.searchTools(query, limit, options)
   }
 }
 

@@ -1,3 +1,5 @@
+import { estimateFastTextTokens } from './tokenCounter'
+
 export const DEFAULT_REQUEST_MAX_TOKENS = 65_536
 export const MAX_MODEL_OUTPUT_TOKENS = 256_000
 export const MIN_CLAMPED_OUTPUT_TOKENS = 1_024
@@ -122,16 +124,18 @@ export function resolveRequestMaxTokens(
 
 export function fitThinkingBudget(budgetTokens: number, maxTokens: number): number {
   const validMax = positiveInteger(maxTokens) ?? DEFAULT_REQUEST_MAX_TOKENS
-  const validBudget = positiveInteger(budgetTokens) ?? MIN_CLAMPED_OUTPUT_TOKENS
-  const floor = Math.min(MIN_CLAMPED_OUTPUT_TOKENS, Math.max(1, validMax - 1))
+  if (validMax <= MIN_CLAMPED_OUTPUT_TOKENS) {
+    return 0
+  }
+  const validBudget = Math.max(MIN_CLAMPED_OUTPUT_TOKENS, positiveInteger(budgetTokens) ?? MIN_CLAMPED_OUTPUT_TOKENS)
   if (validBudget <= validMax - MIN_CLAMPED_OUTPUT_TOKENS) {
-    return Math.max(floor, validBudget)
+    return validBudget
   }
   const reserveCeiling = Math.max(
-    floor,
+    MIN_CLAMPED_OUTPUT_TOKENS,
     Math.min(validMax - MIN_CLAMPED_OUTPUT_TOKENS, Math.floor(validMax * 0.8)),
   )
-  return Math.min(validBudget, reserveCeiling)
+  return Math.min(validBudget, validMax - 1, reserveCeiling)
 }
 
 export function estimateRequestInputTokens(input: {
@@ -139,9 +143,30 @@ export function estimateRequestInputTokens(input: {
   tools?: readonly unknown[]
   messages?: readonly unknown[]
 }): number {
-  let chars = 0
+  let largeTextTokens = 0
+  let structuralChars = 0
   let mediaTokens = 0
+  const smallTextChunks: string[] = []
+  let smallTextLen = 0
   const visited = new WeakSet<object>()
+
+  const flushSmallChunks = (): void => {
+    if (smallTextChunks.length === 0) return
+    largeTextTokens += estimateFastTextTokens(smallTextChunks.join(' '))
+    smallTextChunks.length = 0
+    smallTextLen = 0
+  }
+
+  const pushText = (text: string): void => {
+    if (!text) return
+    if (text.length > 8_192) {
+      largeTextTokens += estimateFastTextTokens(text)
+      return
+    }
+    smallTextChunks.push(text)
+    smallTextLen += text.length
+    if (smallTextLen >= 32_768) flushSmallChunks()
+  }
 
   const visit = (value: unknown, depth: number): void => {
     if (value === null || value === undefined || depth > 24) return
@@ -150,11 +175,11 @@ export function estimateRequestInputTokens(input: {
         mediaTokens += INLINE_IMAGE_ESTIMATED_TOKENS
         return
       }
-      chars += value.length
+      pushText(value)
       return
     }
     if (typeof value === 'number' || typeof value === 'boolean') {
-      chars += String(value).length
+      structuralChars += String(value).length
       return
     }
     if (typeof value !== 'object') return
@@ -162,9 +187,9 @@ export function estimateRequestInputTokens(input: {
     visited.add(value)
 
     if (Array.isArray(value)) {
-      chars += 2
+      structuralChars += 2
       for (const entry of value) {
-        chars += 1
+        structuralChars += 1
         visit(entry, depth + 1)
       }
       visited.delete(value)
@@ -184,10 +209,10 @@ export function estimateRequestInputTokens(input: {
       return
     }
 
-    chars += 2
+    structuralChars += 2
     for (const [key, child] of Object.entries(record)) {
       if (key === 'cache_control' || child === undefined) continue
-      chars += key.length + 3
+      structuralChars += key.length + 3
       visit(child, depth + 1)
     }
     visited.delete(value)
@@ -196,8 +221,10 @@ export function estimateRequestInputTokens(input: {
   if (input.systemPrompt) visit(input.systemPrompt, 0)
   if (input.tools?.length) visit(input.tools, 0)
   if (input.messages?.length) visit(input.messages, 0)
+  flushSmallChunks()
 
-  return mediaTokens + Math.ceil(chars / 4)
+  const structuralTokens = structuralChars > 0 ? Math.ceil(structuralChars * 0.28) : 0
+  return mediaTokens + largeTextTokens + structuralTokens
 }
 
 function positiveInteger(value: number | undefined): number | undefined {

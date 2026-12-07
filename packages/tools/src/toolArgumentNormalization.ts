@@ -65,6 +65,16 @@ function mapSynonym(
   }
 }
 
+function normalizeTaskPriority(value: unknown): unknown {
+  if (typeof value !== 'string') return value
+  const lower = value.trim().toLowerCase()
+  if (lower === 'high') return 'major'
+  if (lower === 'low') return 'minor'
+  if (lower === 'medium') return 'medium'
+  if (lower === 'major' || lower === 'minor') return lower
+  return value
+}
+
 export function canonicalizeToolArguments(
   toolName: string,
   args: Readonly<Record<string, unknown>>,
@@ -198,6 +208,20 @@ export function canonicalizeToolArguments(
 
     case 'wait_agents': {
       mapSynonym(normalized, 'timeout_ms', ['timeout'])
+      break
+    }
+
+    case 'create_tasks': {
+      if (Array.isArray(normalized.tasks)) {
+        normalized.tasks = normalized.tasks.map(entry => {
+          if (!isPlainRecord(entry)) return entry
+          const nextEntry = copyOwnProperties(entry)
+          if (hasOwn(nextEntry, 'priority')) {
+            nextEntry.priority = normalizeTaskPriority(nextEntry.priority)
+          }
+          return nextEntry
+        })
+      }
       break
     }
 

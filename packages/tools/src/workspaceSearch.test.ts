@@ -180,4 +180,54 @@ describe('workspace search contract', () => {
     const { executor } = workspace()
     expect((await executor.listTree('missing')).success).toBe(false)
   })
+
+  it('excludes sensitive credential filenames, honors sandbox denyRead globs, and supports comma-separated + negated globs', async () => {
+    const { root, write, executor } = workspace()
+    write('connections.secrets.json', 'needle secret')
+    write('keys/id_rsa', 'needle rsa')
+    write('keys/id_ed25519', 'needle ed25519')
+    write('keys/id_ecdsa', 'needle ecdsa')
+    write('.netrc', 'needle netrc')
+    write('.npmrc', 'needle npmrc')
+    write('.pypirc', 'needle pypirc')
+    write('certs/prod.pem', 'needle pem')
+    write('src/app.ts', 'needle app')
+    write('src/app.tsx', 'needle tsx')
+    write('src/app.test.ts', 'needle test')
+
+    executor.setSandboxConfig({
+      ...executor.getSandboxConfig(),
+      filesystem: {
+        ...executor.getSandboxConfig().filesystem,
+        denyRead: ['*.pem'],
+      },
+    })
+
+    const allFiles = await executor.searchFiles('**/*', root, { includeIgnored: true })
+    expect(allFiles.data?.matches).toEqual([
+      join(root, 'src/app.test.ts'),
+      join(root, 'src/app.ts'),
+      join(root, 'src/app.tsx'),
+    ])
+
+    const allContent = await executor.searchContentPage('needle', root, undefined, false, { includeIgnored: true })
+    expect(allContent.data?.hits.map(h => h.file)).toEqual([
+      join(root, 'src/app.test.ts'),
+      join(root, 'src/app.ts'),
+      join(root, 'src/app.tsx'),
+    ])
+
+    // Comma-separated globs with brace expansion and `!` negation
+    const filteredContent = await executor.searchContentPage(
+      'needle',
+      root,
+      'src/*.{ts,tsx}, !**/*.test.ts',
+      false,
+    )
+    expect(filteredContent.success).toBe(true)
+    expect(filteredContent.data?.hits.map(h => h.file)).toEqual([
+      join(root, 'src/app.ts'),
+      join(root, 'src/app.tsx'),
+    ])
+  })
 })

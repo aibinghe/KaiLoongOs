@@ -5,7 +5,9 @@ import {
   MAX_STREAM_TEXT_CHARS,
   MAX_STREAM_TOOL_ARGUMENT_CHARS,
   appendBoundedString,
+  isContextWindowFinishReason,
   isOutputLimitFinishReason,
+  isPauseTurnFinishReason,
   isRefusalFinishReason,
   normalizeCompletedToolArgumentsJson,
   type CompletedStreamToolCall,
@@ -15,6 +17,12 @@ export interface AnthropicStreamToolCall {
   id: string
   name: string
   argumentsJson: string
+  closed?: boolean
+}
+
+function clampTokenCount(value: unknown): number | undefined {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return undefined
+  return Math.min(Number.MAX_SAFE_INTEGER, Math.max(0, Math.floor(value)))
 }
 
 export interface AnthropicStreamSnapshot {
@@ -55,6 +63,7 @@ export class AnthropicStreamParser {
   private readonly toolCallMap = new Map<string, AnthropicStreamToolCall>()
   private usage: TokenUsage = { source: 'unknown' }
   private reportedInput = false
+  private hasInputUsage = false
   private inputTokens = 0
   private outputTokens = 0
   private cacheReadTokens = 0
@@ -80,7 +89,10 @@ export class AnthropicStreamParser {
     }
     if (!line.startsWith('data:')) return
     const json = line.slice(5).trim()
-    if (!json || json === '[DONE]') return
+    if (!json || json === '[DONE]') {
+      this.pendingSseEventType = ''
+      return
+    }
 
     let event: Record<string, any>
     try { event = JSON.parse(json) as Record<string, any> } catch {
@@ -99,7 +111,7 @@ export class AnthropicStreamParser {
   snapshot(): AnthropicStreamSnapshot {
     const text = this.textBuffer.toString()
     const streamFailure = this.streamFailure
-      || (!text.trim() && !this.toolCallMap.size && this.refusalStopReason
+      || (this.refusalStopReason
         ? `Model refused or filtered the request (stop_reason: ${this.refusalStopReason})`
         : '')
     return {
@@ -185,7 +197,7 @@ export class AnthropicStreamParser {
       const blockIndex = typeof event.index === 'number' ? event.index : -1
       const rawIndex = blockIndex >= 0 ? this.contentBlockReasoningIndex.get(blockIndex) : undefined
       const block = rawIndex === undefined ? undefined : this.rawReasoningBlocks[rawIndex]
-      if (block?.type === 'thinking') block.signature = delta.signature
+      if (block?.type === 'thinking') block.signature = (block.signature ?? '') + delta.signature
       return
     }
 
@@ -253,6 +265,13 @@ export class AnthropicStreamParser {
   private handleContentBlockStop(event: Record<string, any>): void {
     const blockIndex = typeof event.index === 'number' ? event.index : -1
     if (blockIndex < 0 || this.contentBlockTypes.get(blockIndex) !== 'tool_use') return
+    const toolCall = this.toolCallMap.get(`idx-${blockIndex}`)
+    if (toolCall) {
+      if (!toolCall.argumentsJson.trim()) {
+        toolCall.argumentsJson = '{}'
+      }
+      toolCall.closed = true
+    }
     const ordinal = this.contentBlockToolOrdinal.get(blockIndex)
     if (ordinal === undefined) return
     this.readyToolOrdinals.add(ordinal)
@@ -287,15 +306,21 @@ export class AnthropicStreamParser {
 
   private handleMessageDelta(event: Record<string, any>): void {
     if (event.delta?.stop_reason) {
+      const stopReason = String(event.delta.stop_reason).trim()
       this.sawTerminalEvent = true
-      if (isRefusalFinishReason(event.delta.stop_reason)) {
-        this.refusalStopReason = String(event.delta.stop_reason)
+      if (isContextWindowFinishReason(stopReason)) {
+        this.streamFailure = this.streamFailure || `Model context window exceeded (context_length_exceeded: ${stopReason})`
+        this.interrupted = true
+      } else if (isRefusalFinishReason(stopReason)) {
+        this.refusalStopReason = stopReason
+        this.interrupted = true
+      } else if (isPauseTurnFinishReason(stopReason)) {
         this.interrupted = true
       } else {
-        this.interrupted = this.interrupted || isOutputLimitFinishReason(event.delta.stop_reason)
+        this.interrupted = this.interrupted || isOutputLimitFinishReason(stopReason)
       }
     }
-    if (event.delta?.signature) {
+    if (typeof event.delta?.signature === 'string' && event.delta.signature) {
       for (let index = this.rawReasoningBlocks.length - 1; index >= 0; index -= 1) {
         const block = this.rawReasoningBlocks[index]
         if (block.type === 'thinking') {
@@ -305,16 +330,21 @@ export class AnthropicStreamParser {
       }
     }
     if (!event.usage) return
-    if (!this.reportedInput && Number.isSafeInteger(event.usage.input_tokens) && event.usage.input_tokens >= 0) {
-      this.inputTokens = event.usage.input_tokens
-      this.reportedInput = true
+    const deltaInput = clampTokenCount(event.usage.input_tokens)
+    if (deltaInput !== undefined && (!this.reportedInput && (!this.hasInputUsage || deltaInput > 0))) {
+      this.inputTokens = deltaInput
+      this.hasInputUsage = true
+      if (deltaInput > 0) this.reportedInput = true
     }
-    if (Number.isSafeInteger(event.usage.output_tokens) && event.usage.output_tokens >= 0) this.usage.output = this.outputTokens = event.usage.output_tokens
-    if (typeof event.usage.cache_read_input_tokens === 'number') {
-      this.usage.cached = this.cacheReadTokens = event.usage.cache_read_input_tokens
+    const deltaOutput = clampTokenCount(event.usage.output_tokens)
+    if (deltaOutput !== undefined) this.usage.output = this.outputTokens = deltaOutput
+    const deltaCacheRead = clampTokenCount(event.usage.cache_read_input_tokens)
+    if (deltaCacheRead !== undefined) {
+      this.usage.cached = this.cacheReadTokens = deltaCacheRead
     }
-    if (typeof event.usage.cache_creation_input_tokens === 'number') {
-      this.usage.cacheWrite = this.cacheCreationTokens = event.usage.cache_creation_input_tokens
+    const deltaCacheWrite = clampTokenCount(event.usage.cache_creation_input_tokens)
+    if (deltaCacheWrite !== undefined) {
+      this.usage.cacheWrite = this.cacheCreationTokens = deltaCacheWrite
     }
     this.emitUsage()
   }
@@ -323,18 +353,25 @@ export class AnthropicStreamParser {
     if (typeof event.message?.id === 'string') this.callbacks.onResponseId?.(event.message.id)
     if (!event.message?.usage) return
     const usage = event.message.usage
-    if (Number.isSafeInteger(usage.input_tokens) && usage.input_tokens >= 0) {
-      this.inputTokens = usage.input_tokens
-      this.reportedInput = true
+    const startInput = clampTokenCount(usage.input_tokens)
+    if (startInput !== undefined) {
+      this.inputTokens = startInput
+      this.hasInputUsage = true
+      if (startInput > 0) this.reportedInput = true
     }
-    if (Number.isSafeInteger(usage.cache_read_input_tokens) && usage.cache_read_input_tokens >= 0) this.usage.cached = this.cacheReadTokens = usage.cache_read_input_tokens
-    if (Number.isSafeInteger(usage.cache_creation_input_tokens) && usage.cache_creation_input_tokens >= 0) this.usage.cacheWrite = this.cacheCreationTokens = usage.cache_creation_input_tokens
-    if (Number.isSafeInteger(usage.output_tokens) && usage.output_tokens >= 0) this.usage.output = this.outputTokens = usage.output_tokens
+    const startCacheRead = clampTokenCount(usage.cache_read_input_tokens)
+    if (startCacheRead !== undefined) this.usage.cached = this.cacheReadTokens = startCacheRead
+    const startCacheWrite = clampTokenCount(usage.cache_creation_input_tokens)
+    if (startCacheWrite !== undefined) this.usage.cacheWrite = this.cacheCreationTokens = startCacheWrite
+    const startOutput = clampTokenCount(usage.output_tokens)
+    if (startOutput !== undefined) this.usage.output = this.outputTokens = startOutput
     this.emitUsage()
   }
 
   private emitUsage(): void {
-    if (this.reportedInput) this.usage.input = this.inputTokens + this.cacheReadTokens + this.cacheCreationTokens
+    if (this.hasInputUsage || this.reportedInput || this.cacheReadTokens > 0 || this.cacheCreationTokens > 0) {
+      this.usage.input = this.inputTokens + this.cacheReadTokens + this.cacheCreationTokens
+    }
     if (this.usage.input === undefined && this.usage.output === undefined) return
     this.usage.source = 'provider'
     if (this.usage.input !== undefined && this.usage.output !== undefined) this.usage.total = this.usage.input + this.usage.output

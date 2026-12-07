@@ -25,11 +25,12 @@ describe('shell concurrency boundary', () => {
 })
 
 describe('tool mode boundaries', () => {
-  it('exposes only read-only tools in plan mode', () => {
+  it('exposes only read-only and planning/research tools in plan mode', () => {
     const tools = getToolsForMode('plan')
+    const planAllowedStateful = new Set(['create_tasks', 'update_task', 'add_task_dependency', 'remove_task_dependency', 'spawn_agent'])
 
     expect(tools.length).toBeGreaterThan(0)
-    expect(tools.every(tool => tool.isReadOnly)).toBe(true)
+    expect(tools.every(tool => tool.isReadOnly || planAllowedStateful.has(tool.name))).toBe(true)
     expect(tools.some(tool => tool.name === 'run_command')).toBe(false)
     expect(tools.some(tool => tool.name === 'write_file')).toBe(false)
     expect(tools.some(tool => tool.name === 'apply_patch')).toBe(false)
@@ -54,7 +55,7 @@ describe('tool mode boundaries', () => {
 
     const vibeResident = getResidentToolsForMode('vibe').map(tool => tool.name)
     const planResident = getResidentToolsForMode('plan').map(tool => tool.name)
-    expect(vibeResident).toHaveLength(15)
+    expect(vibeResident).toHaveLength(22)
     expect(planResident).toEqual(vibeResident)
     expect(vibeResident).toEqual(expect.arrayContaining(['read_terminal', 'wait_agents']))
     expect(vibeResident).not.toContain('read_tool_result')
@@ -141,7 +142,7 @@ describe('tool mode boundaries', () => {
 
     expect(vibeTools.some(tool => tool.name === 'use_skill')).toBe(true)
     expect(askUser).toMatchObject({ isConcurrencySafe: false })
-    expect(spawnAgent).toMatchObject({ isReadOnly: false, isConcurrencySafe: false })
+    expect(spawnAgent).toMatchObject({ isReadOnly: false, isConcurrencySafe: true })
   })
 
   it('exposes a plugin-neutral workflow surface contract', () => {

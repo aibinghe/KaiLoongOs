@@ -105,11 +105,15 @@ export function createRuntimeTaskLogPath(host: TerminalSessionHost, taskId: stri
     : host.capabilityBoundary.resolvePath(join(directory, `${taskId}.jsonl`), 'write', { kernelInternal: true })
 }
 
-export function buildChildEnvironment(host: TerminalSessionHost, overrides?: Record<string, string>): NodeJS.ProcessEnv {
+export function buildChildEnvironment(
+  host: TerminalSessionHost,
+  overrides?: Record<string, string>,
+  options?: { allowDangerousOverrides?: boolean },
+): NodeJS.ProcessEnv {
   return buildSanitizedChildEnv({
     overrides,
     scrubVcsTokens: host.getCapabilityProfile() === 'read-only',
-    allowDangerousOverrides: host.getCapabilityProfile() === 'danger-full-access',
+    allowDangerousOverrides: options?.allowDangerousOverrides ?? (host.getCapabilityProfile() === 'danger-full-access'),
   })
 }
 
@@ -504,25 +508,38 @@ export async function runHostProcess(
       ? undefined
       : host.createRuntimeTaskLog(runtimeTask.id)
     const effectiveProfile: CapabilityProfile = access === 'read' ? 'read-only' : host.getCapabilityProfile()
+    const isStructuredGitCall = command === 'git'
+    const effectiveSandboxConfig = isStructuredGitCall && access === 'write'
+      ? {
+          ...sandboxConfig,
+          filesystem: {
+            ...sandboxConfig.filesystem,
+            allowGitConfig: true,
+          },
+        }
+      : sandboxConfig
     const sandboxAvailable = host.sandboxManager.getStatus(host.workspaceRoot).available
-    if (sandboxAvailable && sandboxConfig.enabled && effectiveProfile !== 'danger-full-access') {
+    if (sandboxAvailable && effectiveSandboxConfig.enabled && effectiveProfile !== 'danger-full-access') {
       const wrapReq = {
         executable: command,
         args,
         cwd: safeCwd,
         workspaceRoot: host.workspaceRoot,
         profile: effectiveProfile,
-        config: sandboxConfig,
+        config: effectiveSandboxConfig,
         env,
+        allowApprovedEnvOverrides: isStructuredGitCall,
         commandLabel: [command, ...args].join(' '),
       }
-      prepared = sandboxConfig.network.mode === 'allowlist' && effectiveProfile !== 'read-only'
+      prepared = effectiveSandboxConfig.network.mode === 'allowlist' && effectiveProfile !== 'read-only'
         ? await host.sandboxManager.prepareInvocation(wrapReq)
         : host.sandboxManager.prepareInvocationSync(wrapReq)
     }
     const proc = spawn(prepared ? prepared.executable : command, prepared ? prepared.args : args, {
       cwd: prepared ? prepared.cwd : safeCwd,
-      env: prepared ? prepared.env : buildChildEnvironment(host, env),
+      env: prepared ? prepared.env : buildChildEnvironment(host, env, {
+        allowDangerousOverrides: isStructuredGitCall || host.getCapabilityProfile() === 'danger-full-access',
+      }),
       ...getChildProcessSpawnOptions(),
     })
     try { proc.stdin?.end() } catch {}
@@ -919,6 +936,13 @@ export async function writeHostPty(
   const sandboxConfig = host.getSandboxConfig()
   const isSignalOnly = data === '\x03' || data === '\x04'
   if (!isSignalOnly) {
+    if (host.getCapabilityProfile() === 'read-only') {
+      return {
+        success: false,
+        error: 'Capability profile "read-only" does not allow writing to terminal stdin',
+        errorKind: 'permission',
+      }
+    }
     try {
       host.capabilityBoundary.assertCommandAllowed({
         sandboxEnabled: sandboxConfig.enabled,
@@ -1121,10 +1145,41 @@ export function runtimeTaskToSession(task: RuntimeTask, defaultCwd: string): Ter
   }
 }
 
+function applyTailLines(rawData: string, tailLines: number | undefined): { text: string; truncatedBytes: number } {
+  if (!rawData || typeof tailLines !== 'number' || !Number.isFinite(tailLines)) {
+    return { text: rawData, truncatedBytes: 0 }
+  }
+  const maxLines = Math.max(1, Math.floor(tailLines))
+  const trailingLen = rawData.endsWith('\r\n') ? 2 : rawData.endsWith('\n') ? 1 : 0
+  const bodyEnd = rawData.length - trailingLen
+  if (bodyEnd <= 0) {
+    return { text: rawData, truncatedBytes: 0 }
+  }
+  let newlinesSeen = 0
+  let cutIndex = 0
+  for (let i = bodyEnd - 1; i >= 0; i -= 1) {
+    if (rawData.charCodeAt(i) === 10) {
+      newlinesSeen += 1
+      if (newlinesSeen === maxLines) {
+        cutIndex = i + 1
+        break
+      }
+    }
+  }
+  if (newlinesSeen < maxLines || cutIndex <= 0) {
+    return { text: rawData, truncatedBytes: 0 }
+  }
+  return {
+    text: rawData.slice(cutIndex),
+    truncatedBytes: Buffer.byteLength(rawData.slice(0, cutIndex), 'utf8'),
+  }
+}
+
 export function readRecoveredTerminal(
   host: TerminalSessionHost,
   sessionId: string,
   sinceSeq: number,
+  tailLines?: number,
 ): Result<string> & TerminalBufferResult {
   const task = host.runtimeTaskManager.listTasks().find(item => item.metadata?.sessionId === sessionId)
   if (!task) return { success: false, error: `Terminal not found: ${sessionId}` }
@@ -1163,16 +1218,18 @@ export function readRecoveredTerminal(
       Math.max(0, (task.outputBytes || 0) - currentOutputBytes),
     )
     const rawData = chunks.map(chunk => chunk.data).join('')
+    const tailed = applyTailLines(rawData, tailLines)
+    const baseOmittedBytes = sinceSeq < firstSeq - 1 ? knownOmittedBytes : 0
     return {
       success: true,
-      data: rawData,
+      data: tailed.text,
       chunks,
       session: listed,
       firstSeq,
       lastSeq: records.at(-1)?.seq ?? 0,
-      omittedBytes: sinceSeq < firstSeq - 1 ? knownOmittedBytes : 0,
+      omittedBytes: baseOmittedBytes + tailed.truncatedBytes,
       formattedOutput: formatCommandOutput({
-        stdout: rawData,
+        stdout: tailed.text,
         exitCode: listed.exitCode ?? null,
         exitSignal: listed.exitSignal ?? undefined,
         running: listed.status === 'running',
@@ -1193,11 +1250,14 @@ export async function readHostTerminal(
   if (!terminalId) {
     return { success: false, error: 'terminal_id is required', errorKind: 'validation' }
   }
+  const sinceSeq = typeof args.since_seq === 'number' ? args.since_seq : 0
   return getHostPtyBuffer(host, terminalId, {
-    sinceSeq: typeof args.since_seq === 'number' ? args.since_seq : 0,
+    sinceSeq,
     waitMs: typeof args.wait_ms === 'number' ? args.wait_ms : 0,
     chars: typeof args.chars === 'string' ? args.chars : undefined,
-    tailLines: typeof args.tail_lines === 'number' ? args.tail_lines : undefined,
+    tailLines: typeof args.tail_lines === 'number'
+      ? args.tail_lines
+      : (sinceSeq > 0 ? undefined : 200),
     signal,
   })
 }
@@ -1219,6 +1279,13 @@ export async function getHostPtyBuffer(
     ? Math.max(0, Math.min(MAX_READ_TERMINAL_WAIT_MS, Math.floor(opts.waitMs)))
     : 0
   const chars = typeof opts.chars === 'string' && opts.chars.length > 0 ? opts.chars : undefined
+  if (chars !== undefined && host.getCapabilityProfile() === 'read-only') {
+    return {
+      success: false,
+      error: 'Capability profile "read-only" does not allow writing stdin via read_terminal (chars)',
+      errorKind: 'permission',
+    }
+  }
 
   const session = host.backgroundTerminals.get(sessionId)
   if (!session) {
@@ -1228,7 +1295,7 @@ export async function getHostPtyBuffer(
         return { success: false, error: writeRes.error, errorKind: writeRes.errorKind }
       }
     }
-    return readRecoveredTerminal(host, sessionId, sinceSeq)
+    return readRecoveredTerminal(host, sessionId, sinceSeq, opts.tailLines)
   }
 
   const currentLastSeq = session.nextSeq - 1
@@ -1254,21 +1321,23 @@ export async function getHostPtyBuffer(
   const firstSeq = session.chunks[0]?.seq ?? session.nextSeq
   const lastSeq = session.nextSeq - 1
   const rawData = chunks.map(chunk => chunk.data).join('')
+  const tailed = applyTailLines(rawData, opts.tailLines)
   const isRunning = session.info.status === 'running'
   const formattedOutput = formatCommandOutput({
-    stdout: rawData,
+    stdout: tailed.text,
     exitCode: session.info.exitCode ?? null,
     exitSignal: session.info.exitSignal ?? undefined,
     running: isRunning,
   })
+  const baseOmittedBytes = sinceSeq < firstSeq - 1 ? session.omittedBytes : 0
   return {
     success: true,
-    data: rawData,
+    data: tailed.text,
     chunks: [...chunks],
     session: { ...session.info },
     firstSeq,
     lastSeq,
-    omittedBytes: sinceSeq < firstSeq - 1 ? session.omittedBytes : 0,
+    omittedBytes: baseOmittedBytes + tailed.truncatedBytes,
     formattedOutput,
   }
 }

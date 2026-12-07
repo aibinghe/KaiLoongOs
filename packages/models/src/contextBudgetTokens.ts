@@ -1,6 +1,11 @@
 import { createRequire } from 'node:module'
 import { Worker } from 'node:worker_threads'
-import { MODEL_MESSAGE_TOKEN_OVERHEAD } from './tokenCounter'
+import {
+  MODEL_MESSAGE_TOKEN_OVERHEAD,
+  getMemoizedMessageTokens,
+  prepareValueForTokenCounting,
+  setMemoizedMessageTokens,
+} from './tokenCounter'
 
 export type ContextBudgetRequest = { id: number; texts: string[] }
 export type ContextBudgetReply = { id: number } & ({ tokens: number[] } | { error: string })
@@ -57,9 +62,42 @@ const budgetWorker = new ContextBudgetWorker()
 /** Return exact token costs for the rendered messages, in message order. */
 export async function countContextMessageTokens(messages: readonly Record<string, unknown>[], signal?: AbortSignal): Promise<number[]> {
   signal?.throwIfAborted()
-  const serialized = messages.map(message => JSON.stringify(message) ?? '')
-  const counts = await countContextTextTokens(serialized, signal)
-  return counts.map(tokens => tokens + MODEL_MESSAGE_TOKEN_OVERHEAD)
+  if (messages.length === 0) return []
+
+  const results = new Array<number>(messages.length)
+  const uncachedIndices: number[] = []
+  const uncachedTexts: string[] = []
+  const uncachedMediaTokens: number[] = []
+
+  for (let i = 0; i < messages.length; i += 1) {
+    const message = messages[i]!
+    const memoized = getMemoizedMessageTokens(message)
+    if (memoized !== undefined) {
+      results[i] = memoized + MODEL_MESSAGE_TOKEN_OVERHEAD
+      continue
+    }
+    const { sanitizedText, mediaTokens } = prepareValueForTokenCounting(message)
+    uncachedIndices.push(i)
+    uncachedTexts.push(sanitizedText)
+    uncachedMediaTokens.push(mediaTokens)
+  }
+
+  if (uncachedTexts.length === 0) {
+    if (signal) {
+      await Promise.resolve()
+      signal.throwIfAborted()
+    }
+    return results
+  }
+
+  const counted = await countContextTextTokens(uncachedTexts, signal)
+  for (let j = 0; j < uncachedIndices.length; j += 1) {
+    const messageIndex = uncachedIndices[j]!
+    const valueTokens = counted[j]! + uncachedMediaTokens[j]!
+    setMemoizedMessageTokens(messages[messageIndex]!, valueTokens)
+    results[messageIndex] = valueTokens + MODEL_MESSAGE_TOKEN_OVERHEAD
+  }
+  return results
 }
 
 export async function countContextTextTokens(texts: string[], signal?: AbortSignal): Promise<number[]> {

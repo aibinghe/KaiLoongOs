@@ -3,6 +3,7 @@ import { randomBytes } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, join } from 'node:path'
+import { StringDecoder } from 'node:string_decoder'
 import { buildSanitizedChildEnv } from '@fluxos/platform/envScrubber'
 import { getDefaultShellSpec } from '@fluxos/platform/process'
 
@@ -36,6 +37,7 @@ const TRANSIENT_SNAPSHOT_EXCLUDED_KEYS = new Set([
   'FLUX_PROBE_SENTINEL',
   'FLUX_CWD_FILE',
   'FLUX_ENV_FILE',
+  'ELECTRON_RUN_AS_NODE',
   'DISABLE_AUTO_UPDATE',
   'ZSH_TMUX_AUTOSTART',
   'POWERLEVEL9K_INSTANT_PROMPT',
@@ -311,6 +313,9 @@ export class ShellSnapshotManager {
         allowDangerousOverrides: false,
         platform: this.platform,
       })
+      // buildSanitizedChildEnv intentionally strips ELECTRON_RUN_AS_NODE for arbitrary child commands;
+      // re-inject it explicitly here so Electron desktop/packaged `process.execPath` runs our `-e` probe as Node.
+      probeEnv.ELECTRON_RUN_AS_NODE = '1'
 
       const shellName = basename(shellPath).toLowerCase()
       const needsBashrcBootstrap =
@@ -349,11 +354,18 @@ export class ShellSnapshotManager {
         return
       }
 
+      const stdoutDecoder = new StringDecoder('utf8')
       proc.stdout?.on('data', (chunk: Buffer | string) => {
-        const buf = typeof chunk === 'string' ? Buffer.from(chunk, 'utf8') : chunk
-        stdoutBytes += buf.byteLength
+        if (typeof chunk === 'string') {
+          stdoutBytes += Buffer.byteLength(chunk, 'utf8')
+          if (stdoutBytes <= MAX_SNAPSHOT_STDOUT_BYTES) {
+            stdout += chunk
+          }
+          return
+        }
+        stdoutBytes += chunk.byteLength
         if (stdoutBytes <= MAX_SNAPSHOT_STDOUT_BYTES) {
-          stdout += buf.toString('utf8')
+          stdout += stdoutDecoder.write(chunk)
         }
       })
 
@@ -363,6 +375,9 @@ export class ShellSnapshotManager {
       })
 
       proc.on('close', () => {
+        if (stdoutBytes <= MAX_SNAPSHOT_STDOUT_BYTES) {
+          stdout += stdoutDecoder.end()
+        }
         finish(extractSentinelJsonPayload(stdout, sentinel))
       })
 

@@ -220,7 +220,86 @@ describe('DeepSeek multi-step reasoning_content preservation and historical stri
 
     expect(prepared.body.store).toBe(false)
     expect(prepared.body.include).toEqual(['reasoning.encrypted_content'])
-    expect(prepared.body.prompt_cache_retention).toBe('24h')
+    expect(prepared.body.prompt_cache_key).toBe('o4-key')
+    expect(prepared.body.prompt_cache_retention).toBeUndefined()
+    expect(prepared.body.temperature).toBeUndefined()
+    expect(prepared.body.text).toBeUndefined()
+
+    const preparedGpt52 = openAIResponsesAdapter.prepare({
+      config: {
+        provider: 'openai',
+        apiKey: 'sk-openai',
+        baseUrl: 'https://api.openai.com/v1',
+        defaultModel: 'gpt-5.2',
+      },
+      model: null,
+      settings: {},
+      systemPrompt: 'System prompt',
+      messages: [
+        { role: 'system', content: 'System prompt' },
+        { role: 'user', content: 'Solve carefully' },
+      ],
+      tools: [],
+      externalTools: [],
+      traceHeaders: {},
+      promptCacheKey: () => 'gpt52-key',
+    })
+    expect(preparedGpt52.body.prompt_cache_key).toBe('gpt52-key')
+    expect(preparedGpt52.body.prompt_cache_retention).toBe('24h')
+    expect(preparedGpt52.body.text).toEqual({ verbosity: 'low' })
+    expect(preparedGpt52.body.temperature).toBeUndefined()
+  })
+
+  it('keeps deepseek-chat free of synthetic reasoning_content when thinking is not enabled and omits temperature on Turn 1 deepseek-reasoner when modelCapabilities is absent', () => {
+    const deepseekChatPrepared = openAIChatAdapter.prepare({
+      config: {
+        provider: 'deepseek',
+        apiKey: 'sk-ds',
+        baseUrl: 'https://api.deepseek.com',
+        defaultModel: 'deepseek-chat',
+      },
+      model: null,
+      settings: { maxTokens: 4096, temperature: 0.4 },
+      systemPrompt: 'System',
+      messages: [
+        { role: 'system', content: 'System' },
+        { role: 'user', content: 'Inspect file' },
+        {
+          role: 'assistant',
+          content: '',
+          tool_calls: [{ id: 'tc_1', type: 'function', function: { name: 'read_file', arguments: '{"path":"a.ts"}' } }],
+        },
+        { role: 'tool', tool_call_id: 'tc_1', content: 'export const a = 1' },
+      ],
+      tools: [],
+      externalTools: [],
+      traceHeaders: {},
+      promptCacheKey: () => 'ds-chat',
+    })
+    const chatAssistant = (deepseekChatPrepared.body.messages as Array<Record<string, unknown>>).find(m => m.role === 'assistant')!
+    expect(chatAssistant).not.toHaveProperty('reasoning_content')
+    expect(deepseekChatPrepared.body.temperature).toBe(0.4)
+
+    const turn1ReasonerPrepared = openAIChatAdapter.prepare({
+      config: {
+        provider: 'deepseek',
+        apiKey: 'sk-ds',
+        baseUrl: 'https://api.deepseek.com',
+        defaultModel: 'deepseek-reasoner',
+      },
+      model: null,
+      settings: { maxTokens: 8192, temperature: 0.7 },
+      systemPrompt: 'System',
+      messages: [
+        { role: 'system', content: 'System' },
+        { role: 'user', content: 'First turn question' },
+      ],
+      tools: [],
+      externalTools: [],
+      traceHeaders: {},
+      promptCacheKey: () => 'ds-r1',
+    })
+    expect(turn1ReasonerPrepared.body.temperature).toBeUndefined()
   })
 
   it('retains active-run reasoning_content across mid-run <model_context>, <system-reminder>, <fact_ledger_gate>, and <subagent_completions> synthetic turns while stripping isSyntheticContext from the wire', () => {

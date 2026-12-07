@@ -3,12 +3,14 @@ import { join } from 'path'
 import { normalizeNativeReasoningConfig } from './modelRegistry'
 import { inferProviderFromBaseUrl } from './normalizeBaseUrl'
 import {
+  REASONING_EFFORTS,
   normalizeApprovalPolicy,
   normalizeCapabilityProfile,
   resolveCapabilityProfileForApproval,
   type ApprovalPolicy,
   type CapabilityProfile,
   type NativeReasoningConfig,
+  type ReasoningEffort,
 } from '@fluxos/contracts/agentTypes'
 import {
   DEFAULT_SANDBOX_CONFIG,
@@ -75,6 +77,34 @@ function positiveInteger(value: unknown, fallback: number): number {
   return Number.isInteger(parsed) && parsed > 0 ? parsed : fallback
 }
 
+function sanitizeStoredReasoningConfig(raw?: NativeReasoningConfig): NativeReasoningConfig | undefined {
+  if (!raw || typeof raw !== 'object') return undefined
+  const out: NativeReasoningConfig = {}
+  if (typeof raw.enabled === 'boolean') out.enabled = raw.enabled
+  if (typeof raw.effort === 'string' && REASONING_EFFORTS.includes(raw.effort as ReasoningEffort)) {
+    out.effort = raw.effort as ReasoningEffort
+  }
+  if (typeof raw.budgetTokens === 'number' && Number.isFinite(raw.budgetTokens) && raw.budgetTokens >= 1_024) {
+    out.budgetTokens = Math.min(128_000, Math.round(raw.budgetTokens))
+  }
+  return Object.keys(out).length > 0 ? out : undefined
+}
+
+function resolveOrPreserveReasoningConfig(
+  model: string,
+  reasoning?: NativeReasoningConfig,
+  provider?: string,
+  capabilities?: ModelCapabilities,
+): NativeReasoningConfig | undefined {
+  if (capabilities?.reasoning === false) return undefined
+  const normalized = normalizeNativeReasoningConfig(model, reasoning, provider, capabilities)
+  if (normalized) return normalized
+  if (!capabilities || capabilities.reasoning === undefined) {
+    return sanitizeStoredReasoningConfig(reasoning)
+  }
+  return undefined
+}
+
 function normalizeProvider(value: unknown, fallback: FluxAgentProvider): FluxAgentProvider {
   return typeof value === 'string' && FLUXAGENT_PROVIDERS.includes(value as FluxAgentProvider)
     ? value as FluxAgentProvider
@@ -127,7 +157,7 @@ function normalizeConfig(raw: Partial<FluxAgentConfig>): FluxAgentConfig {
       maxOutputTokens: raw.maxOutputTokens,
       modelCapabilities: raw.modelCapabilities,
       modelMetadataSources: raw.modelMetadataSources,
-      reasoning: normalizeNativeReasoningConfig(model, raw.reasoning, provider, raw.modelCapabilities),
+      reasoning: resolveOrPreserveReasoningConfig(model, raw.reasoning, provider, raw.modelCapabilities),
       subAgentModels,
       createdAt: now,
       updatedAt: now,
@@ -153,7 +183,7 @@ function normalizeConfig(raw: Partial<FluxAgentConfig>): FluxAgentConfig {
     capabilityProfile,
     sandbox,
     gitEnabled: raw.gitEnabled !== false,
-    reasoning: selected?.reasoning ?? normalizeNativeReasoningConfig(model, raw.reasoning, provider, raw.modelCapabilities),
+    reasoning: selected?.reasoning ?? resolveOrPreserveReasoningConfig(model, raw.reasoning, provider, raw.modelCapabilities),
     subAgentModels: selected?.subAgentModels ?? subAgentModels,
     apiConfigs: nextProfiles,
     activeApiConfigId,
@@ -170,7 +200,7 @@ function buildApiConfigProfile(raw: Partial<FluxAgentApiConfigProfile> & Partial
   const maxTokens = positiveInteger(raw.maxTokens, DEFAULT_CONFIG.maxTokens)
   const maxOutputTokens = raw.maxOutputTokens === undefined ? undefined : positiveInteger(raw.maxOutputTokens, maxTokens)
   const effectiveProvider = provider === 'custom' ? inferProviderFromBaseUrl(baseUrl, 'custom') : provider
-  const reasoning = normalizeNativeReasoningConfig(model, raw.reasoning, effectiveProvider, raw.modelCapabilities)
+  const reasoning = resolveOrPreserveReasoningConfig(model, raw.reasoning, effectiveProvider, raw.modelCapabilities)
   const subAgentModels = normalizeSubAgentModels(raw.subAgentModels)
   const id = typeof raw.id === 'string' && raw.id.trim()
     ? raw.id.trim()
@@ -284,7 +314,7 @@ function syncActiveProfile(config: FluxAgentConfig, touchUpdatedAt = true): Flux
     || JSON.stringify(existing.modelCapabilities) !== JSON.stringify(config.modelCapabilities)
     || JSON.stringify(existing.modelMetadataSources) !== JSON.stringify(config.modelMetadataSources)
     || JSON.stringify(existing.subAgentModels) !== JSON.stringify(normalizeSubAgentModels(config.subAgentModels))
-    || JSON.stringify(existing.reasoning) !== JSON.stringify(normalizeNativeReasoningConfig(config.model, config.reasoning, config.provider, config.modelCapabilities))
+    || JSON.stringify(existing.reasoning) !== JSON.stringify(resolveOrPreserveReasoningConfig(config.model, config.reasoning, config.provider, config.modelCapabilities))
   const activeProfile = buildApiConfigProfile({
     ...(existing ?? {}),
     id: activeId,
@@ -338,7 +368,7 @@ export function setConfigValue(config: FluxAgentConfig, key: string, value: stri
         maxOutputTokens: undefined,
         modelCapabilities: undefined,
         modelMetadataSources: undefined,
-        reasoning: normalizeNativeReasoningConfig(value.trim(), config.reasoning, config.provider),
+        reasoning: resolveOrPreserveReasoningConfig(value.trim(), config.reasoning, config.provider),
       })
     case 'approvalPolicy':
       if (!['ask', 'agent', 'full', 'request', 'auto'].includes(value.toLowerCase())) {
@@ -489,11 +519,26 @@ function persistConfig(config: FluxAgentConfig): FluxAgentConfig {
   let document = normalized
   if (apiKey) {
     const stored = existsSync(configFile()) ? readModelConfiguration(configDirectory()) as Partial<FluxAgentConfig> : {}
+    const storedActiveId = stored.activeApiConfigId ?? stored.apiConfigs?.[0]?.id
+    const sanitizedProfiles = normalized.apiConfigs?.map((profile, index) => {
+      if (profile.apiKey !== apiKey) return profile
+      const storedProfile = stored.apiConfigs?.find(item => item.id === profile.id)
+      const fallbackStoredKey = storedProfile?.apiKey
+        ?? ((storedActiveId ? profile.id === storedActiveId : index === 0) ? stored.apiKey : '')
+        ?? ''
+      return {
+        ...profile,
+        apiKey: fallbackStoredKey === apiKey ? '' : fallbackStoredKey,
+      }
+    })
+    const sanitizedActiveKey = sanitizedProfiles?.find(profile => profile.id === normalized.activeApiConfigId)?.apiKey
+    const fallbackTopKey = normalized.apiKey === apiKey
+      ? (sanitizedActiveKey ?? (stored.apiKey && stored.apiKey !== apiKey ? stored.apiKey : ''))
+      : normalized.apiKey
     document = {
       ...normalized,
-      apiKey: normalized.apiKey === apiKey ? stored.apiKey || '' : normalized.apiKey,
-      apiConfigs: normalized.apiConfigs?.map(profile => ({ ...profile, apiKey: profile.id === normalized.activeApiConfigId && profile.apiKey === apiKey
-        ? stored.apiConfigs?.find(item => item.id === profile.id)?.apiKey ?? stored.apiKey ?? '' : profile.apiKey })),
+      apiKey: fallbackTopKey,
+      apiConfigs: sanitizedProfiles,
     }
   }
   writeConfigDocument(document)

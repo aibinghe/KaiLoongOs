@@ -332,4 +332,33 @@ describe('Git safety boundaries', () => {
     }
   })
 
+  it('creates temporary git index inside .git/, cleans it up, and succeeds under OS-sandboxed NodeToolExecutor', async () => {
+    const workspace = await mkdtemp(join(tmpdir(), 'fluxagent-git-sbx-commit-'))
+    const git = async (...args: string[]) => execFileAsync('git', args, { cwd: workspace, env: process.env })
+    try {
+      await git('init')
+      await git('config', 'user.name', 'FluxOs Sandbox Test')
+      await git('config', 'user.email', 'sandbox@fluxagent.local')
+      await writeFile(join(workspace, 'tracked.txt'), 'v1\n')
+      await git('add', '--', 'tracked.txt')
+      await git('commit', '-m', 'init')
+
+      await writeFile(join(workspace, 'tracked.txt'), 'v2\n')
+      await writeFile(join(workspace, 'staged-other.txt'), 'user-work\n')
+      await git('add', '--', 'staged-other.txt')
+
+      const executor = new NodeToolExecutor(workspace, { capabilityProfile: 'workspace-write' })
+      const spy = vi.spyOn(executor, 'runProcess')
+      const commitRes = await gitCommitPaths(workspace, 'sandboxed isolated commit', ['tracked.txt'], executor)
+      expect(commitRes.ok, commitRes.error).toBe(true)
+
+      const addCall = spy.mock.calls.find(c => c[1][0] === 'add')
+      expect(addCall?.[3]?.GIT_INDEX_FILE).toContain(join('.git', 'fluxagent-git-index-'))
+      await expect(readFile(addCall![3]!.GIT_INDEX_FILE, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' })
+      expect((await git('diff', '--cached', '--name-only')).stdout.trim()).toBe('staged-other.txt')
+    } finally {
+      await rm(workspace, { recursive: true, force: true })
+    }
+  }, 20_000)
+
 })

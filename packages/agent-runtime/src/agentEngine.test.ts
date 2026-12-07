@@ -683,9 +683,9 @@ describe('AgentEngine user-controlled run length', () => {
     }, {} as ToolExecutor, stateProvider)
     let markPreparationStarted!: () => void
     const preparationStarted = new Promise<void>(resolve => { markPreparationStarted = resolve })
-    vi.spyOn(engine as any, 'initializeGit').mockImplementation(() => {
+    vi.spyOn(engine as any, 'prepareContextWindow').mockImplementation(() => {
       markPreparationStarted()
-      return new Promise<boolean>(() => undefined)
+      return new Promise<void>(() => undefined)
     })
     const callModel = vi.spyOn(engine as any, 'callModel')
     const events: AgentEventType[] = []
@@ -2936,7 +2936,7 @@ describe('AgentEngine interrupted streams', () => {
 
 describe('AgentEngine model protocol compatibility', () => {
   function createProtocolHarness(
-    provider: 'custom' | 'anthropic',
+    provider: 'custom' | 'openai' | 'anthropic',
     model: string,
     streamMessage: ToolExecutor['streamMessage'],
     capabilities?: Record<string, unknown>,
@@ -2946,7 +2946,7 @@ describe('AgentEngine model protocol compatibility', () => {
     const stateProvider = new DefaultAgentStateProvider({
       provider,
       apiKey: 'test-key',
-      baseUrl: 'https://ai.zyyun.xyz/v1',
+      baseUrl: provider === 'openai' ? 'https://api.openai.com/v1' : 'https://ai.zyyun.xyz/v1',
       model,
       contextWindow: 100_000,
       maxTokens: 4096,
@@ -3044,7 +3044,7 @@ describe('AgentEngine model protocol compatibility', () => {
 
   it('tracks rejected and successful physical attempts separately with one logical request', async () => {
     let calls = 0
-    const harness = createProtocolHarness('custom', 'gpt-5.6-sol', async (_url, _headers, _body, onLine) => {
+    const harness = createProtocolHarness('openai', 'gpt-5.6-sol', async (_url, _headers, _body, onLine) => {
       calls += 1
       if (calls === 1) return { success: false, status: 400, error: 'Unsupported parameter: prompt_cache_retention' }
       onLine('data: ' + JSON.stringify({ type: 'response.completed', response: {
@@ -3561,8 +3561,8 @@ describe('AgentEngine model protocol compatibility', () => {
       const turn = await harness.callModel()
 
       expect(harness.executor.streamMessage).toHaveBeenCalledOnce()
-      expect(requestBody?.prompt_cache_key).toMatch(/^tf:gpt-5\.6-sol:/)
-      expect(requestBody?.prompt_cache_retention).toBe('24h')
+      expect(requestBody?.prompt_cache_key).toBeUndefined()
+      expect(requestBody?.prompt_cache_retention).toBeUndefined()
       expect(requestBody?.text).toEqual({ verbosity: 'low' })
       expect(requestBody?.reasoning).toMatchObject({ summary: 'detailed' })
       expect(turn.content).toBe('Visible answer.')
@@ -3702,7 +3702,7 @@ describe('AgentEngine model protocol compatibility', () => {
   it('diagnoses cache changes from the final accepted Responses request after a 400 retry', async () => {
     const bodies: Array<Record<string, any>> = []
     const fingerprints: string[] = []
-    const harness = createProtocolHarness('custom', 'gpt-5.6-sol', async (_url, _headers, body, onLine) => {
+    const harness = createProtocolHarness('openai', 'gpt-5.6-sol', async (_url, _headers, body, onLine) => {
       bodies.push(JSON.parse(body))
       fingerprints.push(createHash('sha256').update(body).digest('hex'))
       if (bodies.length === 2) {
@@ -3741,7 +3741,7 @@ describe('AgentEngine model protocol compatibility', () => {
   it('shares prompt cache routing across conversations with the same workspace prefix', async () => {
     const keys: string[] = []
     const makeHarness = (conversationId: string) => {
-      const harness = createProtocolHarness('custom', 'gpt-5.6-sol', async (_url, _headers, body, onLine) => {
+      const harness = createProtocolHarness('openai', 'gpt-5.6-sol', async (_url, _headers, body, onLine) => {
         keys.push(JSON.parse(body).prompt_cache_key)
         onLine(`data: ${JSON.stringify({
           type: 'response.completed',
@@ -4544,13 +4544,25 @@ describe('WorldStateDelta and tool output spill integration invariants', () => {
       const read2 = await executeSingleTool({ id: 'r2', name: 'read_file', arguments: { path: 'src/app.ts' } })
       expect(read2.output).toBe('[File src/app.ts unchanged since earlier read_file in context — refer to lines above.]')
 
-      // 2. run_command mutates tracked file on disk -> ObservedFileRegistry syncs SHA-256 so edit_file succeeds!
+      // 2. run_command mutates tracked file on disk -> ObservedFileRegistry invalidates stale entry so write/edit requires re-reading first!
       vi.spyOn(executor, 'runCommand').mockImplementationOnce(async () => {
         writeFileSync(appPath, 'export const version = 2;\n')
         return { success: true, data: { stdout: 'formatted src/app.ts', stderr: '', exitCode: 0 } }
       })
       const cmdRes = await executeSingleTool({ id: 'fmt-1', name: 'run_command', arguments: { command: 'prettier --write src/app.ts' } })
       expect(cmdRes.output).toContain('[Note: command updated tracked file(s): src/app.ts]')
+
+      const staleWrite = await executeSingleTool({
+        id: 'w-stale',
+        name: 'write_file',
+        arguments: { path: 'src/app.ts', content: 'export const clobbered = true;\n' },
+      })
+      expect(staleWrite.isError).toBe(true)
+      expect(staleWrite.output).toContain('refusing to overwrite existing unread file')
+
+      const refreshRead = await executeSingleTool({ id: 'r3', name: 'read_file', arguments: { path: 'src/app.ts' } })
+      expect(refreshRead.isError).toBe(false)
+      expect(refreshRead.output).toContain('export const version = 2;')
 
       const editRes = await executeSingleTool({
         id: 'e1',

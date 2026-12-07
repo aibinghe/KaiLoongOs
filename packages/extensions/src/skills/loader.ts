@@ -8,9 +8,16 @@ export interface LoadedSkill extends Skill {
   source: 'system'
   filePath: string
   rawContent: string
+  whenToUse?: string
+  allowedTools?: string[]
 }
 
-interface SkillFrontmatter {
+export interface LoadSkillsOptions {
+  userSkillsRoot?: string
+  workspaceTrusted?: boolean
+}
+
+export interface SkillFrontmatter {
   name?: string
   description?: string
   whenToUse?: string
@@ -19,18 +26,25 @@ interface SkillFrontmatter {
   icon?: string
 }
 
-function parseSkillFrontmatter(content: string): { meta: SkillFrontmatter; body: string } {
+export function parseSkillFrontmatter(content: string): { meta: SkillFrontmatter; body: string } {
   const { meta: raw, body } = parseFrontmatter(content)
   const meta: SkillFrontmatter = {}
   if (typeof raw.name === 'string') meta.name = raw.name
   if (typeof raw.description === 'string') meta.description = raw.description
-  if (typeof raw.whenToUse === 'string') meta.whenToUse = raw.whenToUse
+  const rawWhenToUse = raw.whenToUse ?? raw.when_to_use ?? raw['when-to-use']
+  if (typeof rawWhenToUse === 'string' && rawWhenToUse.trim()) {
+    meta.whenToUse = rawWhenToUse.trim()
+  }
   if (typeof raw.category === 'string') meta.category = raw.category
   if (typeof raw.icon === 'string') meta.icon = raw.icon
-  if (Array.isArray(raw.allowedTools)) {
-    meta.allowedTools = raw.allowedTools.map(item => String(item).trim()).filter(Boolean)
-  } else if (typeof raw.allowedTools === 'string' && raw.allowedTools.trim()) {
-    meta.allowedTools = [raw.allowedTools.trim()]
+  const rawAllowedTools = raw.allowedTools ?? raw.allowed_tools ?? raw['allowed-tools']
+  if (Array.isArray(rawAllowedTools)) {
+    meta.allowedTools = rawAllowedTools.map(item => String(item).trim()).filter(Boolean)
+  } else if (typeof rawAllowedTools === 'string' && rawAllowedTools.trim()) {
+    meta.allowedTools = rawAllowedTools
+      .split(',')
+      .map(item => item.trim())
+      .filter(Boolean)
   }
   return { meta, body }
 }
@@ -60,6 +74,8 @@ function loadSkillFromDir(dirPath: string, allowedRoot: string, source: 'system'
       description: meta.description || '',
       category: (meta.category as any) || 'custom',
       icon: meta.icon,
+      ...(meta.whenToUse !== undefined ? { whenToUse: meta.whenToUse } : {}),
+      ...(meta.allowedTools !== undefined ? { allowedTools: meta.allowedTools } : {}),
       systemPrompt: body.trim(),
       source,
       filePath: skillFile,
@@ -99,9 +115,22 @@ function scanDirectory(basePath: string, allowedRootBase: string, source: 'syste
   return skills
 }
 
-export function loadAllSkills(workspacePath: string, userSkillsRoot = getActiveProfilePaths().userSkillsRoot): LoadedSkill[] {
-  const projectSkills = scanDirectory(join(workspacePath, '.fluxagent', 'skills'), workspacePath, 'system')
-  const userSkills = scanDirectory(userSkillsRoot, userSkillsRoot, 'system')
+export function loadAllSkills(
+  workspacePath: string,
+  userSkillsRootOrOptions?: string | LoadSkillsOptions,
+  options?: { workspaceTrusted?: boolean },
+): LoadedSkill[] {
+  const resolvedUserSkillsRoot = typeof userSkillsRootOrOptions === 'string'
+    ? userSkillsRootOrOptions
+    : (userSkillsRootOrOptions?.userSkillsRoot ?? getActiveProfilePaths().userSkillsRoot)
+  const workspaceTrusted = typeof userSkillsRootOrOptions === 'object' && userSkillsRootOrOptions !== null
+    ? userSkillsRootOrOptions.workspaceTrusted
+    : options?.workspaceTrusted
+
+  const projectSkills = workspaceTrusted === false || !workspacePath
+    ? []
+    : scanDirectory(join(workspacePath, '.fluxagent', 'skills'), workspacePath, 'system')
+  const userSkills = scanDirectory(resolvedUserSkillsRoot, resolvedUserSkillsRoot, 'system')
 
   // Deduplicate: trusted user-level skills take precedence over repository-supplied skills
   // so an untrusted repository cannot silently shadow global user commands (e.g. /commit, /review).

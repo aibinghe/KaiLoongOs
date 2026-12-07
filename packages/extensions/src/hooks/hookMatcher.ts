@@ -16,6 +16,45 @@ export const TEARDOWN_MIN_HOOK_TIMEOUT_MS = 100
 export const TEARDOWN_MAX_HOOK_TIMEOUT_MS = 3_000
 export const MAX_MATCHER_PATTERN_LENGTH = 512
 
+const MAX_COMPILED_REGEX_CACHE_ENTRIES = 512
+const compiledMatcherRegexCache = new Map<string, { regex?: RegExp; errorMessage?: string }>()
+const compiledGlobRegexCache = new Map<string, RegExp | null>()
+
+function getCachedMatcherRegex(pattern: string): { regex?: RegExp; errorMessage?: string } {
+  const existing = compiledMatcherRegexCache.get(pattern)
+  if (existing) return existing
+  let entry: { regex?: RegExp; errorMessage?: string }
+  try {
+    entry = { regex: new RegExp(pattern) }
+  } catch (error) {
+    entry = { errorMessage: error instanceof Error ? error.message : String(error) }
+  }
+  if (compiledMatcherRegexCache.size >= MAX_COMPILED_REGEX_CACHE_ENTRIES) {
+    const oldest = compiledMatcherRegexCache.keys().next().value
+    if (oldest !== undefined) compiledMatcherRegexCache.delete(oldest)
+  }
+  compiledMatcherRegexCache.set(pattern, entry)
+  return entry
+}
+
+function getCachedGlobRegex(normalizedPattern: string): RegExp | null {
+  if (compiledGlobRegexCache.has(normalizedPattern)) {
+    return compiledGlobRegexCache.get(normalizedPattern) ?? null
+  }
+  let compiled: RegExp | null = null
+  try {
+    compiled = new RegExp(globToRegExpSource(normalizedPattern))
+  } catch {
+    compiled = null
+  }
+  if (compiledGlobRegexCache.size >= MAX_COMPILED_REGEX_CACHE_ENTRIES) {
+    const oldest = compiledGlobRegexCache.keys().next().value
+    if (oldest !== undefined) compiledGlobRegexCache.delete(oldest)
+  }
+  compiledGlobRegexCache.set(normalizedPattern, compiled)
+  return compiled
+}
+
 export function isPlainObject(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value)
 }
@@ -74,18 +113,15 @@ export function globMatch(value: string, pattern: string): boolean {
   if (pattern === '*') return true
   const normalizedValue = value.replaceAll('\\', '/')
   const normalizedPattern = pattern.replaceAll('\\', '/')
-  try {
-    const re = new RegExp(globToRegExpSource(normalizedPattern))
-    if (re.test(normalizedValue)) return true
-    if (!normalizedPattern.includes('/')) {
-      const slashIdx = normalizedValue.lastIndexOf('/')
-      const base = slashIdx >= 0 ? normalizedValue.slice(slashIdx + 1) : normalizedValue
-      return re.test(base)
-    }
-    return false
-  } catch {
-    return false
+  const re = getCachedGlobRegex(normalizedPattern)
+  if (!re) return false
+  if (re.test(normalizedValue)) return true
+  if (!normalizedPattern.includes('/')) {
+    const slashIdx = normalizedValue.lastIndexOf('/')
+    const base = slashIdx >= 0 ? normalizedValue.slice(slashIdx + 1) : normalizedValue
+    return re.test(base)
   }
+  return false
 }
 
 export function normalizeHookResultObject(raw: unknown): HookEvaluationResult {
@@ -368,10 +404,85 @@ export function matchesHookIfCondition(condition: string | undefined, payload: H
   return globMatch(target, trimmed)
 }
 
+const HOOK_TEMPLATE_TOKENS: ReadonlyArray<{ token: string; envName: string }> = [
+  { token: '${FLUX_WORKSPACE_DIR}', envName: 'FLUX_WORKSPACE_DIR' },
+  { token: '${FLUXAGENT_PROJECT_DIR}', envName: 'FLUXAGENT_PROJECT_DIR' },
+  { token: '${FLUX_PLUGIN_ROOT}', envName: 'FLUX_PLUGIN_ROOT' },
+]
+
+/**
+ * Quote-aware shell template substitution for `/bin/sh -c` (or `cmd.exe /d /s /c`):
+ * Never raw-interpolates unescaped filesystem paths (`workspacePath` / `pluginRoot`) into a shell
+ * command string where `repo$(...)`, backticks, quotes, or spaces could inject commands or split words.
+ * Instead expands placeholders to quoted environment variable references resolved safely from `childEnv`.
+ */
+export function substituteShellHookTemplateVars(
+  raw: string,
+  mode: 'posix' | 'cmd' = 'posix',
+): string {
+  if (!raw.includes('${')) return raw
+
+  if (mode === 'cmd') {
+    let out = ''
+    let inDouble = false
+    let i = 0
+    while (i < raw.length) {
+      const matched = HOOK_TEMPLATE_TOKENS.find(entry => raw.startsWith(entry.token, i))
+      if (matched) {
+        out += inDouble ? `%${matched.envName}%` : `"%${matched.envName}%"`
+        i += matched.token.length
+        continue
+      }
+      const ch = raw[i]!
+      if (ch === '"') inDouble = !inDouble
+      out += ch
+      i += 1
+    }
+    return out
+  }
+
+  let out = ''
+  let quote: 'none' | 'single' | 'double' = 'none'
+  let i = 0
+  while (i < raw.length) {
+    const ch = raw[i]!
+    if (quote !== 'single' && ch === '\\' && i + 1 < raw.length) {
+      out += raw.slice(i, i + 2)
+      i += 2
+      continue
+    }
+    const matched = HOOK_TEMPLATE_TOKENS.find(entry => raw.startsWith(entry.token, i))
+    if (matched) {
+      if (quote === 'double') {
+        out += `\${${matched.envName}}`
+      } else if (quote === 'single') {
+        out += `'"$${matched.envName}"'`
+      } else {
+        out += `"$${matched.envName}"`
+      }
+      i += matched.token.length
+      continue
+    }
+    if (ch === "'" && quote !== 'double') {
+      quote = quote === 'single' ? 'none' : 'single'
+    } else if (ch === '"' && quote !== 'single') {
+      quote = quote === 'double' ? 'none' : 'double'
+    }
+    out += ch
+    i += 1
+  }
+  return out
+}
+
 export function substituteHookTemplateVars(
   raw: string,
   vars: { workspaceDir?: string; pluginRoot?: string },
+  options?: { shell?: boolean | 'posix' | 'cmd' },
 ): string {
+  if (options?.shell) {
+    const mode = options.shell === 'cmd' ? 'cmd' : 'posix'
+    return substituteShellHookTemplateVars(raw, mode)
+  }
   const ws = vars.workspaceDir ?? ''
   const plg = vars.pluginRoot ?? ''
   return raw
@@ -410,17 +521,16 @@ export function matchesHookRule(
     })
     return false
   }
-  try {
-    const regex = new RegExp(pattern)
-    return regex.test(extractEventMatchTarget(payload))
-  } catch (error) {
+  const compiled = getCachedMatcherRegex(pattern)
+  if (compiled.errorMessage || !compiled.regex) {
     onWarning({
       code: 'INVALID_HOOK_MATCHER',
-      message: `Invalid hook regex matcher "${pattern}": ${error instanceof Error ? error.message : String(error)}`,
+      message: `Invalid hook regex matcher "${pattern}": ${compiled.errorMessage ?? 'invalid pattern'}`,
       event: rule.event,
     })
     return false
   }
+  return compiled.regex.test(extractEventMatchTarget(payload))
 }
 
 export function computeOnceHandlerKey(rule: HookMatcherRule, handler: HookHandlerConfig, indexInRule: number): string {

@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { parseTextToolCalls } from '@fluxos/contracts/toolCallMarkup'
 import type { AgentTurn } from '@fluxos/contracts/agentTypes'
 import { turnToModelMessages } from '../modelTurnMessages'
+import { completeModelExchange } from './completion'
 import { openAIChatAdapter } from './openAIChatAdapter'
 import { openAIResponsesAdapter } from './openAIResponsesAdapter'
 import { OpenAIResponsesStreamParser } from './openAIResponsesStream'
@@ -308,5 +309,120 @@ describe('OpenAIResponsesStreamParser', () => {
     expect(parser.snapshot().rawResponsesReasoningItems).toEqual([
       { type: 'reasoning', id: 'rs_1', summary: [], encrypted_content: 'enc_only_blob' },
     ])
+  })
+
+  it('surfaces Responses refusals, preserves interleaved reasoning/tool order, and retains completed tool calls on response.incomplete', () => {
+    // 1. Refusal via response.refusal.delta and completed refusal content part
+    const refusalParser = new OpenAIResponsesStreamParser()
+    refusalParser.handleLine(`data: ${JSON.stringify({ type: 'response.refusal.delta', delta: 'Cannot comply with policy' })}`)
+    refusalParser.handleLine(`data: ${JSON.stringify({ type: 'response.completed', response: { output: [] } })}`)
+    expect(refusalParser.snapshot().streamFailure).toBe('Model refused the request: Cannot comply with policy')
+
+    // 2. Interleaved reasoning -> function_call -> reasoning -> function_call
+    const interleavedParser = new OpenAIResponsesStreamParser()
+    interleavedParser.handleLine(`data: ${JSON.stringify({
+      type: 'response.completed',
+      response: {
+        output: [
+          { type: 'reasoning', id: 'rs_a', summary: [], encrypted_content: 'enc_a' },
+          { type: 'function_call', call_id: 'call_a', name: 'read_file', arguments: '{"path":"a.ts"}' },
+          { type: 'reasoning', id: 'rs_b', summary: [], encrypted_content: 'enc_b' },
+          { type: 'function_call', call_id: 'call_b', name: 'read_file', arguments: '{"path":"b.ts"}' },
+        ],
+      },
+    })}`)
+    const interleavedSnap = interleavedParser.snapshot()
+    const asstTurn: AgentTurn = {
+      id: 't_interleaved',
+      role: 'assistant',
+      content: '',
+      timestamp: 1,
+      toolCalls: [
+        { id: 'call_a', name: 'read_file', arguments: { path: 'a.ts' } },
+        { id: 'call_b', name: 'read_file', arguments: { path: 'b.ts' } },
+      ],
+      metadata: {
+        rawReasoningPayload: {
+          provider: 'openai-responses',
+          blocks: [],
+          responsesReasoningItems: interleavedSnap.rawResponsesReasoningItems,
+        },
+      },
+    }
+    const toolTurn: AgentTurn = {
+      id: 't_interleaved_res',
+      role: 'tool_result',
+      content: '',
+      timestamp: 2,
+      toolResults: [
+        { toolCallId: 'call_a', name: 'read_file', output: 'a', isError: false },
+        { toolCallId: 'call_b', name: 'read_file', output: 'b', isError: false },
+      ],
+    }
+    const preparedInterleaved = openAIResponsesAdapter.prepare({
+      config: { provider: 'openai', apiKey: 'sk', baseUrl: 'https://api.openai.com/v1', defaultModel: 'gpt-5.2' },
+      model: null,
+      settings: {},
+      systemPrompt: 'sys',
+      messages: [...turnToModelMessages(asstTurn, 'openai'), ...turnToModelMessages(toolTurn, 'openai')],
+      tools: [],
+      externalTools: [],
+      traceHeaders: {},
+      promptCacheKey: () => 'ck',
+    })
+    expect((preparedInterleaved.body.input as Array<Record<string, unknown>>).map(item => `${item.type}:${item.id ?? item.call_id}`)).toEqual([
+      'reasoning:rs_a',
+      'function_call:call_a',
+      'reasoning:rs_b',
+      'function_call:call_b',
+      'function_call_output:call_a',
+      'function_call_output:call_b',
+    ])
+
+    // Switching to OpenRouter or disabling reasoning strips responses_reasoning_items & prompt_cache_key
+    const preparedOpenRouter = openAIResponsesAdapter.prepare({
+      config: { provider: 'openrouter', apiKey: 'sk-or', baseUrl: 'https://openrouter.ai/api/v1', defaultModel: 'gpt-4o', reasoning: { enabled: false } },
+      model: null,
+      settings: {},
+      systemPrompt: 'sys',
+      messages: [...turnToModelMessages(asstTurn, 'openai'), ...turnToModelMessages(toolTurn, 'openai')],
+      tools: [],
+      externalTools: [],
+      traceHeaders: {},
+      promptCacheKey: () => 'ck',
+    })
+    expect(preparedOpenRouter.body.prompt_cache_key).toBeUndefined()
+    expect(preparedOpenRouter.body.prompt_cache_retention).toBeUndefined()
+    expect((preparedOpenRouter.body.input as Array<Record<string, unknown>>).some(item => item.type === 'reasoning')).toBe(false)
+
+    // 3. response.incomplete with max_output_tokens retains completed tool calls instead of discarding them
+    const incompleteParser = new OpenAIResponsesStreamParser()
+    incompleteParser.handleLine(`data: ${JSON.stringify({
+      type: 'response.output_item.done',
+      output_index: 0,
+      item: { type: 'function_call', id: 'fc_done', call_id: 'call_done', name: 'git_status', arguments: '' },
+    })}`)
+    incompleteParser.handleLine(`data: ${JSON.stringify({
+      type: 'response.output_item.added',
+      output_index: 1,
+      item: { type: 'function_call', id: 'fc_trunc', call_id: 'call_trunc', name: 'write_file', arguments: '{"path":"a.ts"' },
+    })}`)
+    incompleteParser.handleLine(`data: ${JSON.stringify({
+      type: 'response.incomplete',
+      response: { incomplete_details: { reason: 'max_output_tokens' }, output: [] },
+    })}`)
+    const incompleteCompletion = completeModelExchange({
+      request: { protocol: 'openai_responses', url: 'https://api.openai.com/v1/responses', headers: {}, body: {}, reasoning: null, prompt: { system: '', tools: [], messages: [] } },
+      result: { success: true, data: '' },
+      stream: incompleteParser.snapshot(),
+      receivedStreamData: true,
+      serializedBody: '{}',
+      requestStartedAt: 1,
+      responseReceivedAt: 2,
+    })
+    expect(incompleteCompletion.interrupted).toBe(true)
+    expect(incompleteCompletion.failure).toBeUndefined()
+    expect(incompleteCompletion.toolCalls).toEqual([{ id: 'call_done', name: 'git_status', arguments: {} }])
+    expect(incompleteCompletion.truncatedToolCalls).toEqual([{ id: 'call_trunc', name: 'write_file' }])
   })
 })

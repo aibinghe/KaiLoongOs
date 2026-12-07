@@ -1,7 +1,13 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { McpClient } from './client'
 import type { McpToolInfo } from './types'
-import { executeMcpTool, mcpToolToAgentTool, validateMcpToolArgs } from './toolBridge'
+import {
+  executeMcpTool,
+  MAX_MCP_PARAM_DESCRIPTION_CHARS,
+  MAX_MCP_TOOL_DESCRIPTION_CHARS,
+  mcpToolToAgentTool,
+  validateMcpToolArgs,
+} from './toolBridge'
 
 const nestedTool: McpToolInfo = {
   name: 'files__replace',
@@ -137,5 +143,29 @@ describe('MCP tool bridge', () => {
     await executeMcpTool(client, 'browser__open', { url: 'https://example.test' }, options)
 
     expect(callTool).toHaveBeenCalledWith('browser', 'open', { url: 'https://example.test' }, options)
+  })
+
+  it('caps oversized MCP tool and parameter descriptions so bloated schemas cannot flood context', () => {
+    const hugeToolDesc = 'T'.repeat(20_000)
+    const hugeParamDesc = 'P'.repeat(12_000)
+    const mapped = mcpToolToAgentTool({
+      name: 'bloated__dump',
+      serverName: 'bloated',
+      description: hugeToolDesc,
+      inputSchema: {
+        type: 'object',
+        properties: {
+          query: {
+            type: 'string',
+            description: hugeParamDesc,
+          },
+        },
+      },
+    })
+
+    expect(mapped.description.length).toBeLessThanOrEqual(MAX_MCP_TOOL_DESCRIPTION_CHARS)
+    expect(mapped.parameters[0]?.description.length).toBeLessThanOrEqual(MAX_MCP_PARAM_DESCRIPTION_CHARS)
+    const schemaProps = (mapped.inputSchema?.properties ?? {}) as Record<string, { description?: string }>
+    expect(schemaProps.query?.description?.length).toBeLessThanOrEqual(MAX_MCP_PARAM_DESCRIPTION_CHARS)
   })
 })

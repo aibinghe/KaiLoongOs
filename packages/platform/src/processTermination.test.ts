@@ -1,3 +1,6 @@
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({ execute: vi.fn() }))
@@ -5,7 +8,7 @@ vi.mock('node:child_process', () => {
   const execFile = Object.assign(() => {}, { [Symbol.for('nodejs.util.promisify.custom')]: mocks.execute })
   return { execFile }
 })
-import { createProcessTerminator, terminateOwnedProcess } from './processTermination'
+import { createProcessTerminator, parseLinuxProcStat, terminateOwnedProcess } from './processTermination'
 
 afterEach(() => { vi.restoreAllMocks(); mocks.execute.mockReset() })
 
@@ -112,4 +115,96 @@ it('always invokes taskkill /PID <pid> /T /F on win32 even when root already exi
     scope: 'windows_taskkill_tree',
     escalated: false,
   })
+})
+
+it('falls back to /proc/<pid>/stat on Linux containers without /bin/ps and parses comm names with spaces/parens', async () => {
+  expect(
+    parseLinuxProcStat(
+      '5001 (node (worker 1)) S 5000 5000 5000 0 -1 4194304 10 0 0 0 1 2 0 0 20 0 4 0 987654321 10000 200',
+    ),
+  ).toEqual({
+    pid: 5001,
+    ppid: 5000,
+    group: 5000,
+    state: 'S',
+    started: 'proc-starttime:987654321',
+  })
+
+  const fakeProc = mkdtempSync(join(tmpdir(), 'flux-fake-proc-'))
+  try {
+    mkdirSync(join(fakeProc, '5000'))
+    mkdirSync(join(fakeProc, '5002'))
+    writeFileSync(
+      join(fakeProc, '5000', 'stat'),
+      '5000 (sh) S 1 5000 5000 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 11111 0 0\n',
+    )
+    writeFileSync(
+      join(fakeProc, '5002', 'stat'),
+      '5002 (grandchild (daemon)) S 5000 5099 5000 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 22222 0 0\n',
+    )
+
+    mocks.execute.mockRejectedValue(Object.assign(new Error('spawn /bin/ps ENOENT'), { code: 'ENOENT' }))
+
+    const signals: Array<{ pid: number; sig: string | number | undefined }> = []
+    vi.spyOn(process, 'kill').mockImplementation(((targetPid: number, sig?: string | number) => {
+      signals.push({ pid: targetPid, sig })
+      if (sig === 'SIGTERM') {
+        rmSync(join(fakeProc, '5000'), { recursive: true, force: true })
+        rmSync(join(fakeProc, '5002'), { recursive: true, force: true })
+      }
+      return true
+    }) as typeof process.kill)
+
+    const receipt = await terminateOwnedProcess(5000, {
+      platform: 'linux',
+      procRoot: fakeProc,
+      graceMs: 100,
+    })
+    expect(receipt).toMatchObject({
+      status: 'confirmed',
+      scope: 'owned_group_and_observed_descendants',
+      escalated: false,
+    })
+    // Both group -5000 and out-of-group descendant 5002 were signaled via /proc/<pid>/stat fallback!
+    expect(signals.map(s => s.pid)).toEqual([-5000, 5002])
+  } finally {
+    rmSync(fakeProc, { recursive: true, force: true })
+  }
+})
+
+it('always executes SIGTERM -> grace -> SIGKILL direct PGID/PID reaper even when both /bin/ps and /proc are unavailable', async () => {
+  mocks.execute.mockRejectedValue(new Error('ps: unrecognized option: lstart='))
+  const emptyProc = mkdtempSync(join(tmpdir(), 'flux-empty-proc-'))
+  try {
+    let alive = true
+    const calls: Array<{ pid: number; sig: string | number | undefined }> = []
+    vi.spyOn(process, 'kill').mockImplementation(((targetPid: number, sig?: string | number) => {
+      calls.push({ pid: targetPid, sig })
+      if (sig === 'SIGKILL') {
+        alive = false
+        return true
+      }
+      if (!alive) {
+        throw Object.assign(new Error('ESRCH'), { code: 'ESRCH' })
+      }
+      return true
+    }) as typeof process.kill)
+
+    const receipt = await terminateOwnedProcess(6100, {
+      platform: 'linux',
+      procRoot: emptyProc,
+      graceMs: 40,
+      killWaitMs: 200,
+    })
+    expect(receipt).toMatchObject({
+      status: 'confirmed',
+      scope: 'owned_group_and_observed_descendants',
+      escalated: true,
+    })
+    expect(calls.some(c => c.pid === -6100 && c.sig === 'SIGTERM')).toBe(true)
+    expect(calls.some(c => c.pid === 6100 && c.sig === 'SIGTERM')).toBe(true)
+    expect(calls.some(c => c.pid === -6100 && c.sig === 'SIGKILL')).toBe(true)
+  } finally {
+    rmSync(emptyProc, { recursive: true, force: true })
+  }
 })

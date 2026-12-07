@@ -36,6 +36,7 @@ export interface TerminalProcessStream extends EventEmitter {
   readonly destroyed: boolean
   pause(): this
   resume(): this
+  destroy?(): void
 }
 
 export interface TerminalProcessHandle extends EventEmitter {
@@ -50,6 +51,7 @@ export interface TerminalProcessHandle extends EventEmitter {
   readonly stdin: {
     write(chunk: string | Uint8Array): boolean
     end?(): void
+    destroy?(): void
   }
   resize(cols: number, rows: number): boolean
   kill(signal?: NodeJS.Signals | number): boolean
@@ -266,7 +268,7 @@ class PipeBackedTerminalProcess extends EventEmitter implements TerminalProcessH
   rows: number
   readonly stdout: Readable
   readonly stderr: Readable
-  readonly stdin: { write(chunk: string | Uint8Array): boolean; end(): void }
+  readonly stdin: { write(chunk: string | Uint8Array): boolean; end(): void; destroy(): void }
   private readonly child: ChildProcessWithoutNullStreams
 
   constructor(executable: string, args: readonly string[], options: SpawnTerminalProcessOptions) {
@@ -284,6 +286,9 @@ class PipeBackedTerminalProcess extends EventEmitter implements TerminalProcessH
       write: chunk => this.child.stdin.write(chunk),
       end: () => {
         this.child.stdin.end()
+      },
+      destroy: () => {
+        this.child.stdin.destroy()
       },
     }
     this.child.on('error', err => this.emit('error', err))

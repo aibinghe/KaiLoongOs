@@ -115,10 +115,19 @@ describe('model request output budget', () => {
     expect(tokensWithImage).toBeLessThan(4_000)
   })
 
-  it('fits Anthropic thinking.budget_tokens safely inside clamped maxTokens', () => {
+  it('fits Anthropic thinking.budget_tokens safely inside clamped maxTokens and disables below 1024', () => {
     expect(fitThinkingBudget(8_192, 32_768)).toBe(8_192)
     expect(fitThinkingBudget(32_768, 16_384)).toBe(Math.floor(16_384 * 0.8))
     expect(fitThinkingBudget(8_192, 2_048)).toBe(1_024)
-    expect(fitThinkingBudget(8_192, 1_024)).toBe(1_023)
+    expect(fitThinkingBudget(8_192, 1_024)).toBe(0)
+    expect(fitThinkingBudget(8_192, 512)).toBe(0)
+  })
+
+  it('uses CJK-aware fast token estimation for Chinese/Japanese prompts instead of chars/4 underestimation', () => {
+    const cjkPrompt = '请仔细检查所有模块的类型定义并修复流式签名拼接问题。'.repeat(200)
+    const asciiPrompt = 'a'.repeat(cjkPrompt.length)
+    const cjkTokens = estimateRequestInputTokens({ systemPrompt: cjkPrompt })
+    const asciiTokens = estimateRequestInputTokens({ systemPrompt: asciiPrompt })
+    expect(cjkTokens).toBeGreaterThan(asciiTokens * 2)
   })
 })

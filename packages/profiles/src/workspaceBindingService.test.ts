@@ -72,6 +72,12 @@ describe('WorkspaceBindingService', () => {
     mkdirSync(join(different, '.git'), { recursive: true })
     writeFileSync(join(different, '.git', 'HEAD'), 'ref: refs/heads/other\n')
     expect(service.verify(bound.id, different)).toMatchObject({ state: 'mismatch' })
+
+    // Switching branches or detaching HEAD in the bound repository MUST NOT trigger a false mismatch!
+    writeFileSync(join(workspace, '.git', 'HEAD'), 'ref: refs/heads/feature/new-branch\n')
+    expect(service.verify(bound.id, workspace)).toMatchObject({ state: 'bound', reasons: [] })
+    writeFileSync(join(workspace, '.git', 'HEAD'), '89abcdef0123456789abcdef0123456789abcdef\n')
+    expect(service.verify(bound.id, workspace)).toMatchObject({ state: 'bound', reasons: [] })
   })
 
   it('persists trust in project settings by digest', () => {

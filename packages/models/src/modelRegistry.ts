@@ -1,10 +1,13 @@
 import { REASONING_EFFORTS, type NativeReasoningConfig, type ReasoningEffort } from '@fluxos/contracts/agentTypes'
 import type { ModelCapabilities } from './config'
 import {
+  isClaudeAdaptiveModel,
+  isClaudeLegacyBudgetModel,
   looksLikeClaudeModel,
   looksLikeDeepSeekModel,
   looksLikeGlmModel,
   looksLikeKimiModel,
+  supportsClaudeXHighEffort,
 } from './modelFamily'
 
 export type SupportedModelProvider = 'openai' | 'anthropic' | 'deepseek' | 'kimi' | 'glm'
@@ -89,9 +92,11 @@ function reconcileAdvertisedReasoning(
   const nonNone = efforts.filter(effort => effort !== 'none')
   const defaultEffort = efforts.includes(base.defaultEffort as ReasoningEffort)
     ? base.defaultEffort
-    : efforts.includes('medium')
-      ? 'medium'
-      : (nonNone[0] ?? efforts[0])
+    : efforts.includes('high')
+      ? 'high'
+      : efforts.includes('medium')
+        ? 'medium'
+        : (nonNone[0] ?? efforts[0])
   return {
     ...base,
     efforts,
@@ -137,63 +142,88 @@ export function getModelReasoningCapabilities(
           ? 'glm'
           : 'openai'
 
-  const efforts = (discovered.reasoningEfforts ?? []).filter(
-    (effort): effort is ReasoningEffort => REASONING_EFFORTS.includes(effort),
+  const allowXHigh = !looksLikeClaudeModel(modelKey) || supportsClaudeXHighEffort(modelKey)
+  const rawEfforts = (discovered.reasoningEfforts ?? []).filter(
+    (effort): effort is ReasoningEffort => REASONING_EFFORTS.includes(effort) && (allowXHigh || effort !== 'xhigh'),
   )
+  const sanitizedDiscovered: ModelCapabilities = allowXHigh || !discovered.reasoningEfforts
+    ? discovered
+    : {
+        ...discovered,
+        reasoningEfforts: discovered.reasoningEfforts.filter(effort => effort !== 'xhigh'),
+        ...(discovered.reasoningDefaultEffort === 'xhigh' ? { reasoningDefaultEffort: 'high' } : {}),
+      }
+  const efforts = rawEfforts
 
   // Only treat reasoning as fixed when the catalog explicitly declares that
   // thinking is mandatory AND exposes no effort, toggle, budget, or adaptive controls.
   if (
-    discovered.reasoningMandatory === true
+    sanitizedDiscovered.reasoningMandatory === true
     && efforts.length === 0
-    && !discovered.reasoningSupportsMaxTokens
-    && !discovered.reasoningToggle
+    && !sanitizedDiscovered.reasoningSupportsMaxTokens
+    && !sanitizedDiscovered.reasoningToggle
     && !isAdaptive
+    && !isClaudeLegacyBudgetModel(modelKey)
   ) {
     return reconcileAdvertisedReasoning(capabilities(family, 'fixed', [], {
       supportsToggle: false,
       omitTemperature: true,
       preservesReasoningContent: isDeepSeek || isKimi || isGlm || hasInterleavedReasoningContent,
       description: 'Reasoning is always on for this model and has no adjustable parameters.',
-    }), discovered)
+    }), sanitizedDiscovered)
   }
 
-  // Extended thinking controlled by token budget (e.g. manual-thinking Claude models).
-  if (discovered.reasoningSupportsMaxTokens === true && efforts.length === 0 && !isAdaptive) {
+  // Pre-4.6 Claude thinking models (`claude-3-7-*`, `claude-sonnet-4`, `claude-opus-4`,
+  // `claude-*-4-1`, `claude-*-4-5`) MUST use manual token-budget thinking (`control: 'budget'`),
+  // as well as any model explicitly declaring token-budget thinking without effort/adaptive controls.
+  if (
+    (!isDeepSeek && !isGlm && !isKimi && isClaudeLegacyBudgetModel(modelKey))
+    || (sanitizedDiscovered.reasoningSupportsMaxTokens === true && efforts.length === 0 && !isAdaptive)
+  ) {
     return reconcileAdvertisedReasoning(capabilities(family === 'openai' ? 'anthropic' : family, 'budget', [], {
-      supportsToggle: !discovered.reasoningMandatory,
+      supportsToggle: !sanitizedDiscovered.reasoningMandatory,
       defaultBudgetTokens: 8_192,
       omitTemperature: true,
       description: 'Extended thinking controlled by a token budget.',
-    }), discovered)
+    }), sanitizedDiscovered)
   }
 
-  // Anthropic adaptive thinking (`thinking:{type:'adaptive'}` + `output_config:{effort}`).
-  if (isAdaptive || (isMessagesOnly && !isDeepSeek && !isGlm && !isKimi)) {
-    const available = efforts.length > 0
-      ? efforts
-      : (['low', 'medium', 'high', 'xhigh', 'max'] as ReasoningEffort[])
-    const defaultEffort = discovered.reasoningDefaultEffort && available.includes(discovered.reasoningDefaultEffort)
-      ? discovered.reasoningDefaultEffort
+  // Anthropic adaptive thinking (`thinking:{type:'adaptive'}` + `output_config:{effort}`)
+  // for Claude 4.6+ / Claude 5+ and native Messages-only adaptive models.
+  if (
+    !isDeepSeek
+    && !isGlm
+    && !isKimi
+    && (
+      (isAdaptive && (!looksLikeClaudeModel(modelKey) || isClaudeAdaptiveModel(modelKey)))
+      || (isMessagesOnly && (!looksLikeClaudeModel(modelKey) || isClaudeAdaptiveModel(modelKey)))
+    )
+  ) {
+    const fallbackEfforts: ReasoningEffort[] = allowXHigh
+      ? ['low', 'medium', 'high', 'xhigh', 'max']
+      : ['low', 'medium', 'high', 'max']
+    const available = efforts.length > 0 ? efforts : fallbackEfforts
+    const defaultEffort = sanitizedDiscovered.reasoningDefaultEffort && available.includes(sanitizedDiscovered.reasoningDefaultEffort)
+      ? sanitizedDiscovered.reasoningDefaultEffort
       : available.includes('high')
         ? 'high'
         : (available.find(effort => effort !== 'none') ?? available[0])
     return reconcileAdvertisedReasoning(capabilities('anthropic', 'adaptive', available, {
-      supportsToggle: !discovered.reasoningMandatory,
+      supportsToggle: !sanitizedDiscovered.reasoningMandatory,
       defaultEffort,
       omitTemperature: true,
       description: 'Anthropic adaptive thinking with native effort control.',
-    }), discovered)
+    }), sanitizedDiscovered)
   }
 
   // Pure on/off thinking switch without discrete effort levels (e.g. Kimi K2.6, GLM-5).
-  if (discovered.reasoningToggle === true && efforts.length === 0) {
+  if (sanitizedDiscovered.reasoningToggle === true && efforts.length === 0) {
     return reconcileAdvertisedReasoning(capabilities(family, 'toggle', [], {
-      supportsToggle: !discovered.reasoningMandatory,
+      supportsToggle: !sanitizedDiscovered.reasoningMandatory,
       omitTemperature: true,
       preservesReasoningContent: isDeepSeek || isKimi || isGlm || hasInterleavedReasoningContent,
       description: 'Model thinking can be toggled on or off.',
-    }), discovered)
+    }), sanitizedDiscovered)
   }
 
   // DeepSeek & GLM pair thinking toggle (`thinking:{type:'enabled'|'disabled'}`) with effort levels.
@@ -201,37 +231,42 @@ export function getModelReasoningCapabilities(
     const available = efforts.length > 0
       ? efforts
       : (['low', 'high', 'max'] as ReasoningEffort[])
-    const defaultEffort = discovered.reasoningDefaultEffort && available.includes(discovered.reasoningDefaultEffort)
-      ? discovered.reasoningDefaultEffort
+    const defaultEffort = sanitizedDiscovered.reasoningDefaultEffort && available.includes(sanitizedDiscovered.reasoningDefaultEffort)
+      ? sanitizedDiscovered.reasoningDefaultEffort
       : available.includes('high')
         ? 'high'
         : (available.find(effort => effort !== 'none') ?? available[0])
     return reconcileAdvertisedReasoning(capabilities(isDeepSeek ? 'deepseek' : 'glm', 'toggle-effort', available, {
-      supportsToggle: !discovered.reasoningMandatory,
+      supportsToggle: !sanitizedDiscovered.reasoningMandatory,
       defaultEffort,
       omitTemperature: true,
       preservesReasoningContent: true,
       description: 'Thinking toggle with native reasoning effort levels.',
-    }), discovered)
+    }), sanitizedDiscovered)
   }
 
   // Standard effort negotiation (OpenAI, OpenRouter, Kimi K3, and custom OpenAI-compatible gateways).
-  const available = efforts.length > 0
-    ? efforts
-    : (isKimi ? ['low', 'high', 'max'] : ['low', 'medium', 'high', 'xhigh', 'max']) as ReasoningEffort[]
+  const fallbackStandardEfforts: ReasoningEffort[] = isKimi
+    ? ['low', 'high', 'max']
+    : allowXHigh
+      ? ['low', 'medium', 'high', 'xhigh', 'max']
+      : ['low', 'medium', 'high', 'max']
+  const available = efforts.length > 0 ? efforts : fallbackStandardEfforts
   const nonNone = available.filter(effort => effort !== 'none')
-  const defaultEffort = discovered.reasoningDefaultEffort && available.includes(discovered.reasoningDefaultEffort)
-    ? discovered.reasoningDefaultEffort
-    : available.includes('medium')
-      ? 'medium'
-      : (nonNone[0] ?? available[0])
+  const defaultEffort = sanitizedDiscovered.reasoningDefaultEffort && available.includes(sanitizedDiscovered.reasoningDefaultEffort)
+    ? sanitizedDiscovered.reasoningDefaultEffort
+    : available.includes('high')
+      ? 'high'
+      : available.includes('medium')
+        ? 'medium'
+        : (nonNone[0] ?? available[0])
   return reconcileAdvertisedReasoning(capabilities(family, 'effort', available, {
-    supportsToggle: !discovered.reasoningMandatory,
+    supportsToggle: !sanitizedDiscovered.reasoningMandatory,
     defaultEffort,
     omitTemperature: false,
     preservesReasoningContent: isKimi || hasInterleavedReasoningContent,
     description: 'Reasoning effort reported by the active API model metadata.',
-  }), discovered)
+  }), sanitizedDiscovered)
 }
 
 export function normalizeNativeReasoningConfig(

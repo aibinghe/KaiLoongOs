@@ -33,6 +33,12 @@ export interface McpServerConfig {
   enabledTools?: string[]
   disabledTools?: string[]
   enabled: boolean
+  /** Configuration origin scope used for network SSRF policy on untrusted project configs. */
+  source?: 'user' | 'project' | 'runtime'
+  /** Whether the workspace supplying a project MCP config is trusted. */
+  workspaceTrusted?: boolean
+  /** Explicit opt-in/opt-out for RFC1918/ULA private network targets on HTTP MCP servers. */
+  allowPrivateNetwork?: boolean
   /** Runtime-only OAuth wiring; never serialized into MCP settings. */
   oauth?: McpOAuthConnectOptions
   /** Runtime-only elicitation callback; pauses active tool timeout while awaiting human response. */

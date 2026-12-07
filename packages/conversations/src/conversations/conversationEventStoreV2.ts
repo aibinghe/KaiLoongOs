@@ -445,9 +445,56 @@ function parseJournal(content: string, conversationId: string): { events: AnyCon
   return { events, validBytes, truncated: false }
 }
 
+const STRUCTURAL_FSYNC_EVENT_TYPES = new Set<string>([
+  'conversation.created',
+  'conversation.renamed',
+  'conversation.configuration_changed',
+  'conversation.rewritten',
+  'conversation.archived',
+  'conversation.restored',
+  'conversation.workspace_changed',
+  'run.started',
+  'run.completed',
+  'run.recovered',
+  'turn.started',
+  'turn.completed',
+  'item.redacted',
+  'input.queued',
+  'input.committed',
+  'input.removed',
+  'approval.requested',
+  'approval.resolved',
+  'approval.cancelled',
+  'context.compaction_committed',
+  'context.compaction_failed',
+  'workspace.binding_changed',
+  'workspace.verification_changed',
+  'recovery.detected',
+  'recovery.applied',
+])
+
+function shouldFsyncJournalBatch(
+  events: readonly AnyConversationEventV2[],
+  onJournalCommit?: () => void,
+): boolean {
+  if (onJournalCommit) return true
+  for (const event of events) {
+    if (STRUCTURAL_FSYNC_EVENT_TYPES.has(event.type)) return true
+    if (event.type === 'item.created') {
+      const kind = event.payload.item.kind
+      const status = event.payload.item.status
+      if (kind === 'user_message' || (status !== 'running' && status !== 'pending')) {
+        return true
+      }
+    }
+  }
+  return false
+}
+
 export class ConversationEventStoreV2 {
   private readonly root: string
   private readonly indexes: ConversationJournalIndexes
+  private readonly unflushedConversations = new Set<string>()
 
   constructor(
     root: string,
@@ -509,6 +556,7 @@ export class ConversationEventStoreV2 {
       if (pending.length > 0) {
         const path = this.pathFor(conversationId)
         const payload = `${index.needsSeparator ? '\n' : ''}${serializedPending.join('\n')}\n`
+        const mustFsync = shouldFsyncJournalBatch(pending, onJournalCommit)
         const handle = openSync(path, 'a', 0o600)
         try {
           try {
@@ -519,11 +567,16 @@ export class ConversationEventStoreV2 {
               if (written <= 0) throw new Error('Conversation journal append made no progress')
               offset += written
             }
-            syncFile(handle)
+            if (mustFsync) {
+              syncFile(handle)
+              this.unflushedConversations.delete(conversationId)
+            } else {
+              this.unflushedConversations.add(conversationId)
+            }
           } catch (error) {
             try {
               ftruncateSync(handle, index.journalBytes)
-              syncFile(handle)
+              if (mustFsync) syncFile(handle)
             } catch (rollbackError) {
               throw new AggregateError([error, rollbackError], `Conversation journal write and rollback failed: ${conversationId}`)
             }
@@ -546,11 +599,12 @@ export class ConversationEventStoreV2 {
         index.journalBytes = offset
         index.needsSeparator = false
         this.indexes.publish(index, existingCount)
-      } else if (index.journalBytes > 0 && index.dataVersion === undefined) {
+      } else if (index.journalBytes > 0 && (index.dataVersion === undefined || (onJournalCommit && this.unflushedConversations.has(conversationId)))) {
         // A retry after an unacknowledged write must establish durability before it can succeed.
         const handle = openSync(this.pathFor(conversationId), 'r')
         try {
           syncFile(handle)
+          this.unflushedConversations.delete(conversationId)
           onJournalCommit?.()
         } finally { closeSync(handle) }
         this.indexes.publish(index, existingCount)
@@ -690,6 +744,27 @@ export class ConversationEventStoreV2 {
       renameSync(repairedPath, path)
       return { recovery: { conversationId, repaired: true, throughSeq, corruptCopyPath }, events: parsed.events }
     })
+  }
+
+  flush(conversationId?: string): void {
+    const targets = conversationId ? [conversationId] : [...this.unflushedConversations]
+    for (const id of targets) {
+      requireId('conversation id', id)
+      this.withConversationLock(id, () => {
+        const path = this.pathFor(id)
+        if (!existsSync(path)) {
+          this.unflushedConversations.delete(id)
+          return
+        }
+        const handle = openSync(path, 'r')
+        try {
+          syncFile(handle)
+          this.unflushedConversations.delete(id)
+        } finally {
+          closeSync(handle)
+        }
+      })
+    }
   }
 
   private pathFor(conversationId: string): string {

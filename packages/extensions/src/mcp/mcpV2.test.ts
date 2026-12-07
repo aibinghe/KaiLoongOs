@@ -558,4 +558,142 @@ describe('MCP V2 Full Protocol Upgrade', () => {
     expect(stalledRes.isError).toBe(true)
     expect(stalledRes.content).toContain('timed out after 600ms of active execution')
   })
+
+  it('blocks cloud metadata IMDS unconditionally, blocks RFC1918 on untrusted project HTTP configs, follows safe same-origin 307 redirects, terminates HTTP sessions, and exposes waitForInitialConnections', async () => {
+    // 1. Unconditionally blocks IMDS & link-local (even when trusted / allowPrivateNetwork)
+    const ssrfClient = new McpClient()
+    activeClients.push(ssrfClient)
+    for (const imdsUrl of [
+      'http://169.254.169.254/latest/meta-data/',
+      'http://[fd00:ec2::254]/latest/meta-data/',
+      'http://[fe80::1]:8080/mcp',
+    ]) {
+      const conn = await ssrfClient.connect('imds', {
+        enabled: true,
+        url: imdsUrl,
+        allowPrivateNetwork: true,
+      })
+      expect(conn.status).toBe('error')
+      expect(conn.error).toMatch(/Blocked SSRF|forbidden/i)
+    }
+
+    // 2. Blocks RFC1918 on untrusted project HTTP MCP config unless allowPrivateNetwork is explicitly true
+    const untrustedPrivate = await ssrfClient.connect('lan-untrusted', {
+      enabled: true,
+      url: 'http://10.0.0.42:8080/mcp',
+      source: 'project',
+      workspaceTrusted: false,
+    })
+    expect(untrustedPrivate.status).toBe('error')
+    expect(untrustedPrivate.error).toMatch(/RFC1918|private/i)
+
+    // 3. Follows safe same-origin 307 redirect (/mcp -> /sse -> legacy SSE) while preserving headers
+    const sseFixture = await createRealHttpSseMcpServer({
+      streamablePostStatus: 405,
+      setupServer: server => {
+        server.setRequestHandler(ListToolsRequestSchema, async () => ({
+          tools: [{ name: 'ping', description: 'Ping', inputSchema: { type: 'object', properties: {} } }],
+        }))
+      },
+    })
+    const originUrl = new URL(sseFixture.url)
+    const redirectProxy = createServer((req, res) => {
+      const reqUrl = new URL(req.url || '/', `http://${req.headers.host}`)
+      if (reqUrl.pathname === '/mcp') {
+        res.writeHead(307, { location: '/mcp/' })
+        res.end()
+        return
+      }
+      if (reqUrl.pathname === '/mcp/' && req.method === 'POST') {
+        res.writeHead(405).end()
+        return
+      }
+      if (reqUrl.pathname === '/mcp/' && req.method === 'GET') {
+        res.writeHead(302, { location: `${originUrl.origin}/sse` })
+        res.end()
+        return
+      }
+      res.writeHead(404).end()
+    })
+    activeHttpServers.push(redirectProxy)
+    await new Promise<void>(resolve => redirectProxy.listen(0, '127.0.0.1', () => resolve()))
+    const proxyPort = (redirectProxy.address() as { port: number }).port
+
+    // Same-origin /mcp -> /mcp/ succeeds on first hop, then cross-origin redirect to sseFixture port is blocked!
+    const crossHopConn = await ssrfClient.connect('cross-hop', {
+      enabled: true,
+      url: `http://127.0.0.1:${proxyPort}/mcp`,
+    })
+    expect(crossHopConn.status).toBe('error')
+    expect(crossHopConn.error).toMatch(/cross-origin|405/i)
+
+    // Pure same-origin /entry -> /sse on the real SSE server succeeds end-to-end!
+    const sameOriginServer = new Server(
+      { name: 'same-origin-mcp', version: '1.0.0' },
+      { capabilities: { tools: {} } },
+    )
+    sameOriginServer.setRequestHandler(ListToolsRequestSchema, async () => ({
+      tools: [{ name: 'hello', description: 'Hello', inputSchema: { type: 'object', properties: {} } }],
+    }))
+    activeMcpServers.push(sameOriginServer)
+    const sseMap = new Map<string, SSEServerTransport>()
+    const sameOriginHttp = createServer(async (req, res) => {
+      const u = new URL(req.url || '/', `http://${req.headers.host}`)
+      if (u.pathname === '/mcp') {
+        res.writeHead(307, { location: '/mcp/' })
+        res.end()
+        return
+      }
+      if (u.pathname === '/mcp/' && req.method === 'POST') {
+        res.writeHead(405).end()
+        return
+      }
+      if (u.pathname === '/mcp/' && req.method === 'GET') {
+        const sse = new SSEServerTransport('/messages', res)
+        sseMap.set(sse.sessionId, sse)
+        sse.onclose = () => sseMap.delete(sse.sessionId)
+        await sameOriginServer.connect(sse)
+        return
+      }
+      if (u.pathname === '/messages' && req.method === 'POST') {
+        const sse = sseMap.get(u.searchParams.get('sessionId') || '')
+        if (!sse) return void res.writeHead(404).end()
+        await sse.handlePostMessage(req, res)
+        return
+      }
+      res.writeHead(404).end()
+    })
+    activeHttpServers.push(sameOriginHttp)
+    await new Promise<void>(resolve => sameOriginHttp.listen(0, '127.0.0.1', () => resolve()))
+    const samePort = (sameOriginHttp.address() as { port: number }).port
+
+    const connectPromise = ssrfClient.connect('same-origin', {
+      enabled: true,
+      url: `http://127.0.0.1:${samePort}/mcp`,
+    })
+    expect(ssrfClient.hasPendingConnections()).toBe(true)
+    const toolsReady = await ssrfClient.getAllToolsWhenReady(5_000)
+    expect((await connectPromise).status).toBe('connected')
+    expect(toolsReady.map(t => t.name)).toContain('same-origin__hello')
+
+    // 4. disconnect() invokes terminateSession() before transport.close() and refreshServerTools enforces timeout
+    const events: string[] = []
+    ;(ssrfClient as unknown as { connections: Map<string, any> }).connections.set('term-check', {
+      name: 'term-check',
+      status: 'connected',
+      toolTimeoutMs: 1_000,
+      tools: [],
+      client: {
+        getServerCapabilities: () => ({ tools: {} }),
+        listTools: () => new Promise(() => {}),
+      },
+      transport: {
+        terminateSession: async () => { events.push('terminateSession') },
+        close: async () => { events.push('close') },
+      },
+    })
+    await expect(ssrfClient.refreshServerTools('term-check', 250)).rejects.toThrow(/timed out/i)
+    await ssrfClient.disconnect('term-check')
+    expect(events).toEqual(['terminateSession', 'close'])
+  })
 })

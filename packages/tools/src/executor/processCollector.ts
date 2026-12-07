@@ -62,6 +62,7 @@ export interface ReadTerminalOptions {
 export const MAX_TERMINAL_CHUNKS = 500
 export const MAX_TERMINAL_BUFFER_CHARS = 1_000_000
 export const COMMAND_TERMINATION_GRACE_MS = 2000
+export const DRAIN_AFTER_EXIT_MS = 1000
 export const RUNTIME_TASK_SNAPSHOT_INTERVAL_MS = 5000
 const DEFAULT_SHELL = getDefaultShellSpec()
 
@@ -368,6 +369,7 @@ export function collectChildProcess(
     let aborted = false
     let settled = false
     let closed = false
+    let rootExitedFlag = false
     let outputBytes = 0
     let exitCode: number | null = null
     let exitSignal: NodeJS.Signals | null = null
@@ -377,6 +379,7 @@ export function collectChildProcess(
     let termination: ProcessTerminationReceipt | undefined
     let timeoutTimer: ReturnType<typeof setTimeout> | undefined
     let timeoutCheckImmediate: ReturnType<typeof setImmediate> | undefined
+    let postExitDrainTimer: ReturnType<typeof setTimeout> | undefined
     let closedResolve: (() => void) | undefined
     const closedPromise = new Promise<void>(done => { closedResolve = done })
 
@@ -429,9 +432,14 @@ export function collectChildProcess(
       settled = true
       if (timeoutTimer) clearTimeout(timeoutTimer)
       if (timeoutCheckImmediate) clearImmediate(timeoutCheckImmediate)
+      if (postExitDrainTimer) {
+        clearTimeout(postExitDrainTimer)
+        postExitDrainTimer = undefined
+      }
       proc.stdout.off('data', onStdout)
       proc.stderr.off('data', onStderr)
       proc.off('error', onError)
+      proc.off('exit', onExit)
       proc.off('close', onClose)
       signal?.removeEventListener('abort', onAbort)
       await logWriter?.close()
@@ -506,17 +514,40 @@ export function collectChildProcess(
       if (!stop) void finish()
     }
     const onClose = (code: number | null, receivedSignal: NodeJS.Signals | null) => {
+      if (closed) return
       closed = true
-      exitCode = code
-      exitSignal = receivedSignal
+      if (postExitDrainTimer) {
+        clearTimeout(postExitDrainTimer)
+        postExitDrainTimer = undefined
+      }
+      if (code !== null) exitCode = code
+      if (receivedSignal !== null) exitSignal = receivedSignal
       closedResolve?.()
       if (!stop) void finish()
+    }
+    const onExit = (code: number | null, receivedSignal: NodeJS.Signals | null) => {
+      rootExitedFlag = true
+      if (exitCode === null && code !== null) exitCode = code
+      if (exitSignal === null && receivedSignal !== null) exitSignal = receivedSignal
+      if (closed || postExitDrainTimer) return
+      postExitDrainTimer = setTimeout(() => {
+        postExitDrainTimer = undefined
+        if (closed) return
+        proc.stdout.off('data', onStdout)
+        proc.stderr.off('data', onStderr)
+        try { proc.stdout.destroy?.() } catch {}
+        try { proc.stderr.destroy?.() } catch {}
+        try { proc.stdin?.destroy?.() } catch {}
+        onClose(exitCode, exitSignal)
+      }, DRAIN_AFTER_EXIT_MS)
+      postExitDrainTimer.unref?.()
     }
     const onAbort = () => { void cancel('abort') }
 
     proc.stdout.on('data', onStdout)
     proc.stderr.on('data', onStderr)
     proc.on('error', onError)
+    proc.on('exit', onExit)
     proc.on('close', onClose)
 
     if (runtimeTaskId) {
@@ -536,10 +567,16 @@ export function collectChildProcess(
       timeoutCheckImmediate = setImmediate(() => {
         timeoutCheckImmediate = undefined
         if (settled || stop) return
-        let rootExited = proc.exitCode != null || proc.signalCode != null
+        let rootExited = rootExitedFlag || proc.exitCode != null || proc.signalCode != null
         try { if (typeof proc.kill === 'function' && !proc.kill(0)) rootExited = true } catch {}
         if (rootExited) {
-          timeoutTimer = setTimeout(() => { if (!settled && !stop) void cancel('timeout') }, 50)
+          if (!postExitDrainTimer) {
+            timeoutTimer = setTimeout(() => {
+              if (!settled && !stop) {
+                onClose(exitCode ?? proc.exitCode ?? null, exitSignal ?? proc.signalCode ?? null)
+              }
+            }, 50)
+          }
         } else {
           void cancel('timeout')
         }
@@ -574,6 +611,7 @@ export function collectOrPromoteTerminalHandle(
     let aborted = false
     let settled = false
     let closed = false
+    let rootExitedFlag = false
     let promotedSession: BackgroundTerminalSession | undefined
     let exitCode: number | null = null
     let exitSignal: NodeJS.Signals | null = null
@@ -583,6 +621,7 @@ export function collectOrPromoteTerminalHandle(
     let termination: ProcessTerminationReceipt | undefined
     let deadlineTimer: ReturnType<typeof setTimeout> | undefined
     let deadlineImmediate: ReturnType<typeof setImmediate> | undefined
+    let postExitDrainTimer: ReturnType<typeof setTimeout> | undefined
     let closedResolve: (() => void) | undefined
     const closedPromise = new Promise<void>(done => { closedResolve = done })
 
@@ -617,7 +656,7 @@ export function collectOrPromoteTerminalHandle(
     }
 
     const promoteToBackground = () => {
-      if (settled || stop || closed || aborted || processError) return
+      if (settled || stop || closed || rootExitedFlag || aborted || processError) return
       settled = true
       if (deadlineTimer) clearTimeout(deadlineTimer)
       if (deadlineImmediate) clearImmediate(deadlineImmediate)
@@ -753,9 +792,14 @@ export function collectOrPromoteTerminalHandle(
       settled = true
       if (deadlineTimer) clearTimeout(deadlineTimer)
       if (deadlineImmediate) clearImmediate(deadlineImmediate)
+      if (postExitDrainTimer) {
+        clearTimeout(postExitDrainTimer)
+        postExitDrainTimer = undefined
+      }
       proc.stdout.off('data', onStdout)
       proc.stderr.off('data', onStderr)
       proc.off('error', onError)
+      proc.off('exit', onExit)
       proc.off('close', onClose)
       signal?.removeEventListener('abort', onAbort)
       const flushed = ringBuffer.flushDecoders()
@@ -844,15 +888,20 @@ export function collectOrPromoteTerminalHandle(
       if (!stop) void finishForeground()
     }
     const onClose = (code: number | null, receivedSignal: NodeJS.Signals | null) => {
+      if (closed) return
       closed = true
-      exitCode = code
-      exitSignal = receivedSignal
+      if (postExitDrainTimer) {
+        clearTimeout(postExitDrainTimer)
+        postExitDrainTimer = undefined
+      }
+      if (code !== null) exitCode = code
+      if (receivedSignal !== null) exitSignal = receivedSignal
       closedResolve?.()
       if (promotedSession) {
         finalizeClosedBackgroundSession({
           session: promotedSession,
-          code,
-          receivedSignal,
+          code: exitCode,
+          receivedSignal: exitSignal,
           processError,
           expectedExitCodes: params.expectedExitCodes,
           appendFlushChunk: recordChunk,
@@ -866,11 +915,29 @@ export function collectOrPromoteTerminalHandle(
       }
       if (!stop) void finishForeground()
     }
+    const onExit = (code: number | null, receivedSignal: NodeJS.Signals | null) => {
+      rootExitedFlag = true
+      if (exitCode === null && code !== null) exitCode = code
+      if (exitSignal === null && receivedSignal !== null) exitSignal = receivedSignal
+      if (closed || postExitDrainTimer) return
+      postExitDrainTimer = setTimeout(() => {
+        postExitDrainTimer = undefined
+        if (closed) return
+        proc.stdout.off('data', onStdout)
+        proc.stderr.off('data', onStderr)
+        try { proc.stdout.destroy?.() } catch {}
+        try { proc.stderr.destroy?.() } catch {}
+        try { proc.stdin?.destroy?.() } catch {}
+        onClose(exitCode, exitSignal)
+      }, DRAIN_AFTER_EXIT_MS)
+      postExitDrainTimer.unref?.()
+    }
     const onAbort = () => { void cancelForeground('abort') }
 
     proc.stdout.on('data', onStdout)
     proc.stderr.on('data', onStderr)
     proc.on('error', onError)
+    proc.on('exit', onExit)
     proc.on('close', onClose)
 
     host.runtimeTaskManager.setControl(runtimeTaskId, {
@@ -893,19 +960,20 @@ export function collectOrPromoteTerminalHandle(
       deadlineImmediate = setImmediate(() => {
         deadlineImmediate = undefined
         if (settled || stop) return
-        let rootExited = proc.exitCode != null || proc.signalCode != null
+        let rootExited = rootExitedFlag || proc.exitCode != null || proc.signalCode != null
         try {
           if (typeof proc.kill === 'function' && proc.pid && !process.kill(proc.pid, 0)) rootExited = true
         } catch (err) {
           if ((err as NodeJS.ErrnoException)?.code === 'ESRCH') rootExited = true
         }
         if (rootExited) {
-          deadlineTimer = setTimeout(() => {
-            if (!settled && !stop) {
-              if (params.yieldDeadlineMs !== undefined) promoteToBackground()
-              else void cancelForeground('timeout')
-            }
-          }, 50)
+          if (!postExitDrainTimer) {
+            deadlineTimer = setTimeout(() => {
+              if (!settled && !stop) {
+                onClose(exitCode ?? proc.exitCode ?? null, exitSignal ?? proc.signalCode ?? null)
+              }
+            }, 50)
+          }
         } else if (params.yieldDeadlineMs !== undefined) {
           promoteToBackground()
         } else {

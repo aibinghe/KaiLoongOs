@@ -281,16 +281,20 @@ export function normalizeOpenAIToolMessages(
     ))
   const reasoningAllowed = options?.reasoningEnabled !== false
 
-  const stripReasoningFields = (record: Record<string, unknown>): Record<string, unknown> => {
+  const stripReasoningFields = (record: Record<string, unknown>, stripResponsesItems = false): Record<string, unknown> => {
     const hasReasoningProp = Object.prototype.hasOwnProperty.call(record, 'reasoning')
     const hasReasoningContentProp = Object.prototype.hasOwnProperty.call(record, 'reasoning_content')
+    const hasResponsesItemsProp = stripResponsesItems && Object.prototype.hasOwnProperty.call(record, 'responses_reasoning_items')
     const hasDeclaredProp = Boolean(
       declaredInterleavedField && Object.prototype.hasOwnProperty.call(record, declaredInterleavedField),
     )
-    if (!hasReasoningProp && !hasReasoningContentProp && !hasDeclaredProp) return record
+    if (!hasReasoningProp && !hasReasoningContentProp && !hasResponsesItemsProp && !hasDeclaredProp) return record
     const clean = { ...record }
     delete clean.reasoning
     delete clean.reasoning_content
+    if (stripResponsesItems) {
+      delete clean.responses_reasoning_items
+    }
     if (declaredInterleavedField) {
       delete clean[declaredInterleavedField]
     }
@@ -302,11 +306,11 @@ export function normalizeOpenAIToolMessages(
     if (msg.role !== 'assistant') return msg
 
     if (lastGenuineUserIndex >= 0 && index < lastGenuineUserIndex) {
-      return stripReasoningFields(msg)
+      return stripReasoningFields(msg, !reasoningAllowed)
     }
 
     if (!reasoningAllowed) {
-      return stripReasoningFields(msg)
+      return stripReasoningFields(msg, true)
     }
 
     const explicitReasoning = declaredInterleavedField && typeof msg[declaredInterleavedField] === 'string'

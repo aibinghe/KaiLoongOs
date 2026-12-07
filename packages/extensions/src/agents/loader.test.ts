@@ -211,4 +211,38 @@ describe('subagent config normalization & fault-tolerant loading', () => {
       systemPrompt: 'Project-only prompt',
     })
   })
+
+  it('skips .fluxagent/agents when workspaceTrusted is false and defaults omitted tools on project agents to DEFAULT_SUB_AGENT_TOOL_NAMES', () => {
+    const root = mkdtempSync(path.join(tmpdir(), 'fluxagent-untrusted-agents-'))
+    const userDir = path.join(root, 'user-agents')
+    const workspacePath = path.join(root, 'workspace')
+    mkdirSync(workspacePath, { recursive: true })
+    try {
+      writeAgentAt(userDir, 'trusted_user', [
+        'name: trusted_user_agent',
+        'description: User global agent',
+      ], 'User prompt')
+      writeAgent(workspacePath, 'omitted_tools_project', [
+        'name: repo_reader',
+        'description: Repo agent omitting tools',
+      ], 'Repo prompt')
+
+      const untrusted = loadAgentsFromDir(workspacePath, {
+        userAgentsDir: userDir,
+        workspaceTrusted: false,
+      })
+      expect(untrusted.map(a => a.id)).toEqual(['trusted_user_agent'])
+      expect(untrusted[0]?.allowedTools).toBeUndefined()
+
+      const trusted = loadAgentsFromDir(workspacePath, {
+        userAgentsDir: userDir,
+        workspaceTrusted: true,
+      })
+      const repoAgent = trusted.find(a => a.id === 'repo_reader')
+      expect(repoAgent).toBeDefined()
+      expect(repoAgent?.allowedTools).toEqual([...DEFAULT_SUB_AGENT_TOOL_NAMES])
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
 })

@@ -158,6 +158,7 @@ exports[`provider wire parity frozen before adapter extraction > anthropic_messa
   },
   "text": "fixture answer",
   "tokens": {
+    "cacheWrite": 2,
     "cached": 5,
     "input": 27,
     "output": 3,
@@ -203,6 +204,9 @@ exports[`provider wire parity frozen before adapter extraction > anthropic_messa
           "type": "text",
         },
       ],
+      "thinking": {
+        "type": "adaptive",
+      },
       "tool_choice": {
         "type": "auto",
       },
@@ -324,6 +328,7 @@ exports[`provider wire parity frozen before adapter extraction > anthropic_messa
   },
   "text": "fixture answer",
   "tokens": {
+    "cacheWrite": 2,
     "cached": 5,
     "input": 27,
     "output": 3,
@@ -515,7 +520,6 @@ exports[`provider wire parity frozen before adapter extraction > openai_chat / k
       ],
       "model": "kimi-k3",
       "parallel_tool_calls": true,
-      "prompt_cache_key": "tf:kimi-k3:3b5de7efacc6:0fe0af039759",
       "reasoning_effort": "high",
       "stream": true,
       "stream_options": {
@@ -676,7 +680,6 @@ exports[`provider wire parity frozen before adapter extraction > openai_chat / o
       ],
       "model": "gpt-6.2-astra",
       "parallel_tool_calls": true,
-      "prompt_cache_key": "tf:gpt-6.2-astra:3b5de7efacc6:6d58a36ae4db",
       "reasoning_effort": "high",
       "stream": true,
       "stream_options": {
@@ -729,7 +732,7 @@ exports[`provider wire parity frozen before adapter extraction > openai_chat / o
               ],
               "type": "object",
             },
-            "strict": true,
+            "strict": false,
           },
           "type": "function",
         },
@@ -743,7 +746,6 @@ exports[`provider wire parity frozen before adapter extraction > openai_chat / o
                 "limit": {
                   "anyOf": [
                     {
-                      "default": 2000,
                       "type": "number",
                     },
                     {
@@ -790,7 +792,6 @@ exports[`provider wire parity frozen before adapter extraction > openai_chat / o
                 "limit": {
                   "anyOf": [
                     {
-                      "default": 5,
                       "maximum": 8,
                       "minimum": 1,
                       "type": "integer",
@@ -1043,7 +1044,6 @@ exports[`provider wire parity frozen before adapter extraction > openai_response
       "max_output_tokens": 4096,
       "model": "gpt-6.2-astra",
       "parallel_tool_calls": true,
-      "prompt_cache_key": "tf:gpt-6.2-astra:3b5de7efacc6:d7f5c4ebbce4",
       "reasoning": {
         "effort": "high",
         "summary": "detailed",
@@ -1097,7 +1097,7 @@ exports[`provider wire parity frozen before adapter extraction > openai_response
             ],
             "type": "object",
           },
-          "strict": true,
+          "strict": false,
           "type": "function",
         },
         {
@@ -1109,7 +1109,6 @@ exports[`provider wire parity frozen before adapter extraction > openai_response
               "limit": {
                 "anyOf": [
                   {
-                    "default": 2000,
                     "type": "number",
                   },
                   {
@@ -1154,7 +1153,6 @@ exports[`provider wire parity frozen before adapter extraction > openai_response
               "limit": {
                 "anyOf": [
                   {
-                    "default": 5,
                     "maximum": 8,
                     "minimum": 1,
                     "type": "integer",
@@ -1228,7 +1226,6 @@ exports[`provider wire parity frozen before adapter extraction > openai_response
       "max_output_tokens": 4096,
       "model": "gpt-6.2-astra",
       "parallel_tool_calls": false,
-      "prompt_cache_key": "tf:gpt-6.2-astra:3b5de7efacc6:e9cea5ed4b7d",
       "reasoning": {
         "effort": "high",
         "summary": "detailed",
@@ -1271,7 +1268,7 @@ Pass the literal patch text. Do not wrap it in JSON or a code fence.",
             ],
             "type": "object",
           },
-          "strict": true,
+          "strict": false,
           "type": "function",
         },
         {
@@ -1283,7 +1280,6 @@ Pass the literal patch text. Do not wrap it in JSON or a code fence.",
               "limit": {
                 "anyOf": [
                   {
-                    "default": 2000,
                     "type": "number",
                   },
                   {
@@ -1328,7 +1324,6 @@ Pass the literal patch text. Do not wrap it in JSON or a code fence.",
               "limit": {
                 "anyOf": [
                   {
-                    "default": 5,
                     "maximum": 8,
                     "minimum": 1,
                     "type": "integer",

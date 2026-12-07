@@ -4,8 +4,13 @@ const residentToolNames = new Set([
   'apply_patch',
   'ask_user',
   'call_tool',
+  'code_navigation',
+  'delete_file',
   'edit_file',
+  'git_diff',
+  'git_status',
   'list_directory',
+  'multi_edit',
   'read_file',
   'read_terminal',
   'run_command',
@@ -15,6 +20,8 @@ const residentToolNames = new Set([
   'tool_search',
   'use_skill',
   'wait_agents',
+  'web_fetch',
+  'web_search',
   'write_file',
 ])
 

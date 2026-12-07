@@ -73,11 +73,15 @@ export function codePluginHostUnavailableReason(options: {
   sandboxExecAvailable?: boolean
   allowedNodeEnvironmentFlags?: { has(value: string): boolean }
   allowNodePermissionFallback?: boolean
+  networkIsolationRequired?: boolean
 } = {}): string | undefined {
   const platform = options.platform || process.platform
   const flags = options.allowedNodeEnvironmentFlags || process.allowedNodeEnvironmentFlags
   if (platform !== 'darwin') {
     if (options.allowNodePermissionFallback) {
+      if (options.networkIsolationRequired) {
+        return `Code plugins without approved "network" permission require OS-level network isolation and are unavailable on ${platform}`
+      }
       if (!flags.has('--permission') || !flags.has('--allow-fs-read')) {
         return 'This Node runtime cannot enforce plugin filesystem permissions'
       }
@@ -89,6 +93,20 @@ export function codePluginHostUnavailableReason(options: {
   if (!sandboxExecAvailable) return 'Code plugins require the macOS sandbox host, but sandbox-exec is unavailable'
   if (!flags.has('--permission') || !flags.has('--allow-fs-read')) return 'This Node runtime cannot enforce plugin filesystem permissions'
   return undefined
+}
+
+function killPluginHostChild(child: ChildProcessWithoutNullStreams): void {
+  if (process.platform !== 'win32' && typeof child.pid === 'number' && child.pid > 0) {
+    try {
+      process.kill(-child.pid, 'SIGKILL')
+      return
+    } catch {
+      // Fall back to direct child kill when the process group no longer exists
+    }
+  }
+  try {
+    child.kill('SIGKILL')
+  } catch {}
 }
 
 export function unsupportedCodePermissions(permissions: PluginPermission[] = []): PluginPermission[] {
@@ -116,14 +134,15 @@ export class PluginHostProcess {
     if (!manifestMain) return
     const unsupported = unsupportedCodePermissions(this.options.manifest.permissions)
     if (unsupported.length > 0) throw new Error(`Code activation is blocked because these permissions are not implemented: ${unsupported.join(', ')}`)
+    const approved = new Set(this.options.approvedPermissions)
     const unavailableReason = codePluginHostUnavailableReason({
       allowNodePermissionFallback: this.options.allowNodePermissionFallback,
+      networkIsolationRequired: !approved.has('network'),
     })
     if (unavailableReason) throw new Error(unavailableReason)
     const pluginDirectory = realpathSync(resolve(this.options.pluginDirectory))
     const mainPath = resolve(pluginDirectory, manifestMain)
     const runnerPath = realpathSync(fileURLToPath(new URL('./pluginHostChild.mjs', import.meta.url)).replace(/\.asar([\\/])/, '.asar.unpacked$1'))
-    const approved = new Set(this.options.approvedPermissions)
     const readPaths = [runnerPath, pluginDirectory]
     const workspacePath = realpathSync(resolve(this.options.workspacePath))
     let storagePath = resolve(this.options.storagePath)
@@ -144,12 +163,13 @@ export class PluginHostProcess {
     // (`(deny network*)` unless `network` permission is approved). Node's `--permission`
     // flag restricts fs/child_process/worker; `--allow-net` is not a Node CLI flag.
     nodeArgs.push(runnerPath, this.options.manifest.id, this.options.conversationId, pluginDirectory, mainPath, workspacePath, storagePath, JSON.stringify([...approved]), JSON.stringify(this.options.manifest))
-    const environment: NodeJS.ProcessEnv = {}
+    const environment: NodeJS.ProcessEnv = {
+      ELECTRON_RUN_AS_NODE: '1',
+    }
     for (const key of ['PATH', 'PATHEXT', 'SYSTEMROOT', 'WINDIR', 'COMSPEC', 'TMPDIR', 'TMP', 'TEMP', 'LANG', 'LC_ALL']) {
       if (process.env[key]) environment[key] = process.env[key]
     }
     if (process.versions.electron) {
-      environment.ELECTRON_RUN_AS_NODE = '1'
       environment.ELECTRON_NO_ASAR = '1'
     }
 
@@ -199,8 +219,9 @@ export class PluginHostProcess {
         ['-p', pluginSeatbeltPolicy, ...compiledSeatbelt.parameterArgs, '--', process.execPath, ...nodeArgs],
         {
           cwd: pluginDirectory,
-          env: environment,
+          env: { ...environment, ELECTRON_RUN_AS_NODE: '1' },
           stdio: ['pipe', 'pipe', 'pipe'],
+          detached: true,
         },
       )
     } else {
@@ -209,7 +230,7 @@ export class PluginHostProcess {
         nodeArgs,
         {
           cwd: pluginDirectory,
-          env: environment,
+          env: { ...environment, ELECTRON_RUN_AS_NODE: '1' },
           stdio: ['pipe', 'pipe', 'pipe'],
           windowsHide: true,
         },
@@ -220,7 +241,7 @@ export class PluginHostProcess {
     this.readyPromise = new Promise<void>((resolveReady, rejectReady) => {
       let settled = false
       const succeed = () => { if (settled) return; settled = true; clearTimeout(timer); resolveReady() }
-      const fail = (error: Error) => { if (settled) return; settled = true; this.stopped = true; clearTimeout(timer); child.kill('SIGKILL'); rejectReady(error) }
+      const fail = (error: Error) => { if (settled) return; settled = true; this.stopped = true; clearTimeout(timer); killPluginHostChild(child); rejectReady(error) }
       const timer = setTimeout(() => fail(new Error('Plugin activation timed out')), 8_000)
       let buffer = ''
       child.stdout.setEncoding('utf8')
@@ -230,14 +251,14 @@ export class PluginHostProcess {
         while (boundary >= 0) {
           const line = buffer.slice(0, boundary)
           buffer = buffer.slice(boundary + 1)
-          if (Buffer.byteLength(line) > 2 * 1024 * 1024) return child.kill('SIGKILL')
+          if (Buffer.byteLength(line) > 2 * 1024 * 1024) return killPluginHostChild(child)
           this.handleMessage(line, message => {
             if (message.type === 'ready') succeed()
             if (message.type === 'fatal') fail(new Error(String(message.error || 'Plugin activation failed')))
           })
           boundary = buffer.indexOf('\n')
         }
-        if (buffer.length > 2 * 1024 * 1024) return child.kill('SIGKILL')
+        if (buffer.length > 2 * 1024 * 1024) return killPluginHostChild(child)
       })
       child.once('error', fail)
       child.once('close', (code, signal) => {
@@ -289,7 +310,7 @@ export class PluginHostProcess {
       let confirmation: ReturnType<typeof setTimeout> | undefined
       const onExit = () => { clearTimeout(timer); clearTimeout(confirmation); resolveStop() }
       const timer = setTimeout(() => {
-        child.kill('SIGKILL')
+        killPluginHostChild(child)
         confirmation = setTimeout(() => {
           child.removeListener('close', onExit)
           rejectStop(new Error('Plugin host termination was not confirmed; outcome unknown'))
@@ -297,7 +318,7 @@ export class PluginHostProcess {
       }, 2_000)
       child.once('close', onExit)
       if (child.exitCode !== null || child.signalCode !== null) void this.exitPromise?.then(onExit)
-      else child.stdin.write(`${JSON.stringify({ type: 'deactivate' })}\n`, error => { if (error) child.kill('SIGKILL') })
+      else child.stdin.write(`${JSON.stringify({ type: 'deactivate' })}\n`, error => { if (error) killPluginHostChild(child) })
     })
   }
 
@@ -305,7 +326,7 @@ export class PluginHostProcess {
     if (!this.child || this.failure) return
     this.failure = error
     this.stopped = true
-    this.child.kill('SIGKILL')
+    killPluginHostChild(this.child)
   }
 
   private handleMessage(line: string, lifecycle: (message: Record<string, unknown>) => void): void {

@@ -11,6 +11,9 @@ describe('declared tool catalog contracts', () => {
     expect(messages.map(tool => tool.name)).toEqual(expected)
     for (const name of ['read_file', 'search_content', 'tool_search', 'ask_user', 'read_agent']) expect(expected).toContain(name)
     if (mode === 'vibe') for (const name of ['apply_patch', 'run_command', 'spawn_agent', 'write_file']) expect(expected).toContain(name)
-    else expect(getToolsForMode(mode).every(tool => tool.isReadOnly)).toBe(true)
+    else {
+      const planAllowedStateful = new Set(['create_tasks', 'update_task', 'add_task_dependency', 'remove_task_dependency', 'spawn_agent'])
+      expect(getToolsForMode(mode).every(tool => tool.isReadOnly || planAllowedStateful.has(tool.name))).toBe(true)
+    }
   })
 })

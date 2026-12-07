@@ -19,6 +19,7 @@ type Prepared = {
 type PatchOptions = {
   sourceVersions?: Array<{ path: string; source_version: string }>
   implicitSourceVersions?: (resolvedPath: string) => string | undefined
+  postWriteDiagnostics?: boolean
   signal?: AbortSignal
 }
 
@@ -124,7 +125,7 @@ export async function executePatch(
   basePath: string,
   executor: ToolExecutor,
   captureBeforeSnapshot: (path: string, content: string | null) => Promise<void>,
-  { sourceVersions, implicitSourceVersions, signal }: PatchOptions,
+  { sourceVersions, implicitSourceVersions, postWriteDiagnostics, signal }: PatchOptions,
 ): Promise<Pick<ToolResult, 'output' | 'isError' | 'errorKind'> & { data: TransactionalPatchReceipt }> {
   const effects: Effect[] = []
   const prepared: Prepared[] = []
@@ -329,7 +330,7 @@ export async function executePatch(
         absPath: item.target?.path ?? item.source.path,
         content: item.nextContent!,
       }))
-    if (writtenFiles.length > 0) {
+    if (postWriteDiagnostics === true && writtenFiles.length > 0) {
       const [syntactic, semantic] = await Promise.all([
         diagnoseEditedFiles(writtenFiles),
         executor.collectPostEditDiagnostics

@@ -7,6 +7,7 @@ export interface ObservedFileRecord {
   canonicalPath: string
   observedSha256?: string
   observedMtimeMs?: number
+  observedSize?: number
   fullFileRead: boolean
   ranges: Array<[number, number]>
   updatedAt: number
@@ -15,6 +16,7 @@ export interface ObservedFileRecord {
 export interface RecordObservedReadInput {
   sha256?: string
   mtimeMs?: number
+  size?: number
   fullFileRead: boolean
   startLine?: number
   endLine?: number
@@ -81,8 +83,17 @@ export class ObservedFileRegistry {
       ? input.sha256.toLowerCase()
       : undefined
     const previous = this.entries.get(key)
+    const statChanged = Boolean(
+      !validSha
+      && previous
+      && (
+        (previous.observedMtimeMs !== undefined && input.mtimeMs !== undefined && previous.observedMtimeMs !== input.mtimeMs)
+        || (previous.observedSize !== undefined && input.size !== undefined && previous.observedSize !== input.size)
+      ),
+    )
     const versionChanged = Boolean(
-      previous?.observedSha256 && validSha && previous.observedSha256 !== validSha,
+      (previous?.observedSha256 && validSha && previous.observedSha256 !== validSha)
+      || statChanged,
     )
 
     const nextRanges: Array<[number, number]> = versionChanged || !previous
@@ -101,6 +112,7 @@ export class ObservedFileRegistry {
       canonicalPath: key,
       observedSha256: validSha ?? (versionChanged ? undefined : previous?.observedSha256),
       observedMtimeMs: input.mtimeMs ?? (versionChanged ? undefined : previous?.observedMtimeMs),
+      observedSize: input.size ?? (versionChanged ? undefined : previous?.observedSize),
       fullFileRead: versionChanged
         ? input.fullFileRead
         : Boolean(previous?.fullFileRead || input.fullFileRead),
@@ -114,7 +126,7 @@ export class ObservedFileRegistry {
   recordMutation(
     filePath: string,
     afterSha256?: string,
-    options?: { workspaceRoot?: string; mtimeMs?: number },
+    options?: { workspaceRoot?: string; mtimeMs?: number; size?: number },
   ): ObservedFileRecord {
     const key = canonicalizeObservedPath(filePath, options?.workspaceRoot)
     const validSha = typeof afterSha256 === 'string' && SHA256_HEX_RE.test(afterSha256)
@@ -124,12 +136,25 @@ export class ObservedFileRegistry {
       canonicalPath: key,
       ...(validSha ? { observedSha256: validSha } : {}),
       ...(options?.mtimeMs !== undefined ? { observedMtimeMs: options.mtimeMs } : {}),
+      ...(options?.size !== undefined ? { observedSize: options.size } : {}),
       fullFileRead: true,
       ranges: [],
       updatedAt: Date.now(),
     }
     this.entries.set(key, record)
     return cloneObservedRecord(record)
+  }
+
+  updateStat(
+    filePath: string,
+    stat: { mtimeMs?: number; size?: number },
+    workspaceRoot?: string,
+  ): void {
+    const key = canonicalizeObservedPath(filePath, workspaceRoot)
+    const existing = this.entries.get(key)
+    if (!existing) return
+    if (stat.mtimeMs !== undefined) existing.observedMtimeMs = stat.mtimeMs
+    if (stat.size !== undefined) existing.observedSize = stat.size
   }
 
   recordDeleted(filePath: string, workspaceRoot?: string): void {
@@ -173,6 +198,7 @@ export class ObservedFileRegistry {
         canonicalPath: key,
         ...(validSha ? { observedSha256: validSha } : {}),
         ...(existing?.observedMtimeMs !== undefined ? { observedMtimeMs: existing.observedMtimeMs } : {}),
+        ...(existing?.observedSize !== undefined ? { observedSize: existing.observedSize } : {}),
         fullFileRead: existing?.fullFileRead ?? false,
         ranges: existing ? [...existing.ranges] : [],
         updatedAt: existing?.updatedAt ?? Date.now(),

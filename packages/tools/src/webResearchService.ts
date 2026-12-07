@@ -84,9 +84,8 @@ function cleanText(value: unknown): string {
   return decodeHtml(String(value || '')).replace(/\s+/g, ' ').trim()
 }
 
-function decodeHtml(value: string): string {
+export function decodeHtml(value: string): string {
   return value
-    .replace(/&amp;/gi, '&')
     .replace(/&lt;/gi, '<')
     .replace(/&gt;/gi, '>')
     .replace(/&quot;/gi, '"')
@@ -98,6 +97,7 @@ function decodeHtml(value: string): string {
     .replace(/&#x([0-9a-f]+);/gi, (match, code) => {
       try { return String.fromCodePoint(parseInt(code, 16)) } catch { return match }
     })
+    .replace(/&amp;/gi, '&')
 }
 
 function stripHtml(value: string): string {

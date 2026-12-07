@@ -308,6 +308,21 @@ function escapeJsRegexChar(ch: string): string {
   return ch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 }
 
+function compileSafeGlobCharClass(rawBody: string): string | null {
+  if (!rawBody || rawBody.includes('/')) return null
+  const negated = rawBody.startsWith('!') || rawBody.startsWith('^')
+  const inner = negated ? rawBody.slice(1) : rawBody
+  if (!inner) return null
+  const escapedInner = inner.replace(/\\/g, '\\\\').replace(/\[/g, '\\[')
+  const candidate = `[${negated ? '^' : ''}${escapedInner}]`
+  try {
+    new RegExp(candidate)
+    return candidate
+  } catch {
+    return null
+  }
+}
+
 function globFragmentToJsRegexSource(fragment: string): string {
   let out = ''
   let i = 0
@@ -344,16 +359,19 @@ function globFragmentToJsRegexSource(fragment: string): string {
       }
     }
     if (ch === '[') {
+      const nextSlash = fragment.indexOf('/', i + 1)
       const closeIdx = fragment.indexOf(']', i + 1)
-      if (closeIdx > i + 1) {
-        let body = fragment.slice(i + 1, closeIdx)
-        if (body.startsWith('!')) {
-          body = `^${body.slice(1)}`
+      if (closeIdx > i + 1 && (nextSlash === -1 || closeIdx < nextSlash)) {
+        const compiledClass = compileSafeGlobCharClass(fragment.slice(i + 1, closeIdx))
+        if (compiledClass) {
+          out += compiledClass
+          i = closeIdx + 1
+          continue
         }
-        out += `[${body.replace(/\\/g, '\\\\')}]`
-        i = closeIdx + 1
-        continue
       }
+      out += '\\['
+      i += 1
+      continue
     }
     out += escapeJsRegexChar(ch)
     i += 1
@@ -376,6 +394,13 @@ function normalizeGlobPath(rawPath: string, platform: NodeJS.Platform): string {
   return normalized
 }
 
+const MAX_COMPILED_GLOB_CACHE_SIZE = 512
+const compiledGlobRegexCache = new Map<string, RegExp>()
+
+export function clearCompiledGlobRegexCache(): void {
+  compiledGlobRegexCache.clear()
+}
+
 /**
  * Compiles a `denyRead` glob pattern (e.g. `*.pem`, `.env*`, `secrets/*.key`, `~/.aws/*`, `*.{pem,key}`)
  * into a deterministic JS RegExp shared across OS sandbox backends and `CapabilityBoundary`.
@@ -385,6 +410,11 @@ export function compileGlobRegex(pattern: string, options: CompileGlobRegexOptio
   const caseInsensitive = options.caseInsensitive ?? (platform === 'darwin' || platform === 'win32')
   const matchSubpaths = options.matchSubpaths !== false
   const home = (options.homeDir ?? homedir()).replace(/\\/g, '/').replace(/\/+$/, '')
+  const cacheKey = `${platform}\0${caseInsensitive ? '1' : '0'}\0${matchSubpaths ? '1' : '0'}\0${home}\0${pattern}`
+  const cached = compiledGlobRegexCache.get(cacheKey)
+  if (cached) {
+    return cached
+  }
 
   let normalized = pattern.trim().replace(/\\/g, '/')
   if (normalized === '~') {
@@ -409,7 +439,15 @@ export function compileGlobRegex(pattern: string, options: CompileGlobRegexOptio
 
   const suffix = matchSubpaths ? '(?:/.*)?$' : '$'
   const source = `${prefix}${globFragmentToJsRegexSource(body)}${suffix}`
-  return new RegExp(source, caseInsensitive ? 'i' : '')
+  const compiled = new RegExp(source, caseInsensitive ? 'i' : '')
+  if (compiledGlobRegexCache.size >= MAX_COMPILED_GLOB_CACHE_SIZE) {
+    const oldestKey = compiledGlobRegexCache.keys().next().value
+    if (oldestKey !== undefined) {
+      compiledGlobRegexCache.delete(oldestKey)
+    }
+  }
+  compiledGlobRegexCache.set(cacheKey, compiled)
+  return compiled
 }
 
 /**
@@ -825,26 +863,180 @@ export function prepareBareGitScrubPlan(
   return { nonGitRoots }
 }
 
+export const MAX_PROTECTED_DOTFILE_SNAPSHOT_BYTES = 256 * 1024
+export const MAX_PROTECTED_DOTFILE_SNAPSHOT_COUNT = 128
+
+const HOST_OWNED_FLUXAGENT_RUNTIME_DIRS = new Set(['runtime-logs', 'web-sources'])
+
+export interface ProtectedFileSnapshotEntry {
+  path: string
+  content: Buffer
+  mode: number
+}
+
+export interface ProtectedDirectorySnapshotEntry {
+  dirPath: string
+  preExistingEntries: Set<string>
+}
+
 export interface ProtectedDotfileGuardPlan {
   nonExistentTargets: string[]
+  existingFileSnapshots?: ProtectedFileSnapshotEntry[]
+  watchedDirectories?: ProtectedDirectorySnapshotEntry[]
+}
+
+export interface PrepareProtectedDotfileGuardOptions {
+  /** Snapshot pre-existing `.git/config`, `.git/hooks/*`, `.fluxagent/*`, and protected dotfiles (used when `protectedSubpathCarveouts === false`). */
+  snapshotExisting?: boolean
+  writableRoots?: readonly string[]
+  allowGitConfig?: boolean
+  maxSnapshotBytes?: number
 }
 
 export function prepareProtectedDotfileGuardPlan(
   carveouts: readonly CarveoutTarget[],
   mountStubPaths: readonly string[] = [],
+  options: PrepareProtectedDotfileGuardOptions = {},
 ): ProtectedDotfileGuardPlan {
   const stubSet = new Set(mountStubPaths)
   const targets = new Set<string>()
-  for (const carveout of carveouts) {
-    if (carveout.exists || !carveout.writableRootCreationGuard) continue
-    if (stubSet.has(carveout.resolvedPath) || stubSet.has(carveout.logicalPath)) continue
-    // Double-check lstatSync so pre-existing broken symlinks are not treated as newly created
+  const existingFileSnapshots: ProtectedFileSnapshotEntry[] = []
+  const seenSnapshotFiles = new Set<string>()
+  const watchedDirMap = new Map<string, Set<string>>()
+  const maxBytes = options.maxSnapshotBytes ?? MAX_PROTECTED_DOTFILE_SNAPSHOT_BYTES
+
+  const trySnapshotFile = (filePath: string) => {
+    if (seenSnapshotFiles.has(filePath) || existingFileSnapshots.length >= MAX_PROTECTED_DOTFILE_SNAPSHOT_COUNT) {
+      return
+    }
     try {
-      lstatSync(carveout.resolvedPath)
-      continue
+      const st = lstatSync(filePath)
+      if (!st.isSymbolicLink() && st.isFile() && st.size <= maxBytes) {
+        seenSnapshotFiles.add(filePath)
+        existingFileSnapshots.push({
+          path: filePath,
+          content: readFileSync(filePath),
+          mode: st.mode,
+        })
+      }
     } catch {
-      targets.add(carveout.resolvedPath)
+      // File absent or unreadable
     }
   }
-  return { nonExistentTargets: [...targets] }
+
+  const snapshotProtectedDirectoryTree = (
+    dirPath: string,
+    skipChildNames?: ReadonlySet<string>,
+    maxDepth = 2,
+    depth = 0,
+  ) => {
+    if (depth > maxDepth || watchedDirMap.has(dirPath)) return
+    try {
+      const dirSt = lstatSync(dirPath)
+      if (dirSt.isSymbolicLink() || !dirSt.isDirectory()) return
+      const entries = readdirSync(dirPath, { withFileTypes: true })
+      const preExisting = new Set<string>()
+      for (const entry of entries) {
+        preExisting.add(entry.name)
+      }
+      watchedDirMap.set(dirPath, preExisting)
+      for (const entry of entries) {
+        if (skipChildNames?.has(entry.name)) continue
+        const fullPath = join(dirPath, entry.name)
+        if (entry.isSymbolicLink()) continue
+        if (entry.isFile()) {
+          trySnapshotFile(fullPath)
+        } else if (entry.isDirectory() && depth < maxDepth) {
+          snapshotProtectedDirectoryTree(fullPath, undefined, maxDepth, depth + 1)
+        }
+      }
+    } catch {
+      // Directory absent or unreadable
+    }
+  }
+
+  for (const carveout of carveouts) {
+    if (!carveout.exists && carveout.writableRootCreationGuard) {
+      if (!stubSet.has(carveout.resolvedPath) && !stubSet.has(carveout.logicalPath)) {
+        // Double-check lstatSync so pre-existing broken symlinks are not treated as newly created
+        try {
+          lstatSync(carveout.resolvedPath)
+        } catch {
+          targets.add(carveout.resolvedPath)
+        }
+      }
+      continue
+    }
+    if (options.snapshotExisting && carveout.exists && !carveout.isDirectory) {
+      trySnapshotFile(carveout.resolvedPath)
+    }
+  }
+
+  if (options.snapshotExisting) {
+    const candidateRoots = new Set<string>(options.writableRoots ?? [])
+    for (const carveout of carveouts) {
+      if (carveout.writableRootCreationGuard?.rootPath) {
+        candidateRoots.add(carveout.writableRootCreationGuard.rootPath)
+      }
+    }
+
+    for (const root of candidateRoots) {
+      // 1. Guard `<root>/.git/config` and `<root>/.git/hooks/*` (plus external worktree gitdir)
+      const dotGit = join(root, '.git')
+      const gitDirs = new Set<string>()
+      try {
+        const gitSt = lstatSync(dotGit)
+        if (gitSt.isDirectory()) {
+          gitDirs.add(dotGit)
+        } else if (gitSt.isFile()) {
+          for (const extGitDir of resolveGitdirFromDotGitFile(dotGit)) {
+            gitDirs.add(extGitDir)
+          }
+        }
+      } catch {
+        // .git missing (already covered by nonExistentTargets)
+      }
+
+      for (const gitDir of gitDirs) {
+        if (!options.allowGitConfig) {
+          const gitConfigPath = join(gitDir, 'config')
+          try {
+            lstatSync(gitConfigPath)
+            trySnapshotFile(gitConfigPath)
+          } catch {
+            targets.add(gitConfigPath)
+          }
+        }
+        const hooksDir = join(gitDir, 'hooks')
+        try {
+          lstatSync(hooksDir)
+          snapshotProtectedDirectoryTree(hooksDir, undefined, 1)
+        } catch {
+          targets.add(hooksDir)
+        }
+      }
+
+      // 2. Guard `<root>/.fluxagent/*` (excluding host-written runtime-logs and web-sources)
+      const fluxDir = join(root, '.fluxagent')
+      try {
+        lstatSync(fluxDir)
+        snapshotProtectedDirectoryTree(fluxDir, HOST_OWNED_FLUXAGENT_RUNTIME_DIRS, 2)
+      } catch {
+        targets.add(fluxDir)
+      }
+    }
+  }
+
+  return {
+    nonExistentTargets: [...targets],
+    ...(existingFileSnapshots.length > 0 ? { existingFileSnapshots } : {}),
+    ...(watchedDirMap.size > 0
+      ? {
+          watchedDirectories: [...watchedDirMap.entries()].map(([dirPath, preExistingEntries]) => ({
+            dirPath,
+            preExistingEntries,
+          })),
+        }
+      : {}),
+  }
 }

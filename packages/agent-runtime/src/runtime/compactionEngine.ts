@@ -137,6 +137,10 @@ export interface CompactionEngineHost {
 
 export class CompactionEngine {
   readonly warmRequestPrefixes = new Map<ModelProtocol, WarmRequestPrefix>()
+  private readonly fastTurnTokenMemo = new WeakMap<
+    AgentTurn,
+    { contentRef: string; toolCallCount: number; firstToolOut: string | undefined; toolOutTotalLen: number; tokens: number }
+  >()
 
   constructor(private readonly host: CompactionEngineHost) {}
 
@@ -166,6 +170,22 @@ export class CompactionEngine {
   }
 
   estimateTurnFastTokens(turn: AgentTurn): number {
+    const toolCallCount = turn.toolCalls?.length ?? 0
+    const firstToolOut = turn.toolResults?.[0]?.output
+    let toolOutTotalLen = 0
+    if (turn.toolResults?.length) {
+      for (const tr of turn.toolResults) toolOutTotalLen += tr.output?.length ?? 0
+    }
+    const hit = this.fastTurnTokenMemo.get(turn)
+    if (
+      hit
+      && hit.contentRef === turn.content
+      && hit.toolCallCount === toolCallCount
+      && hit.firstToolOut === firstToolOut
+      && hit.toolOutTotalLen === toolOutTotalLen
+    ) {
+      return hit.tokens
+    }
     let sum = estimateFastTextTokens(turn.content) + 4
     for (const tc of turn.toolCalls ?? []) {
       sum += estimateFastTextTokens(tc.name) + estimateFastTextTokens(JSON.stringify(tc.arguments ?? {}))
@@ -173,6 +193,13 @@ export class CompactionEngine {
     for (const tr of turn.toolResults ?? []) {
       sum += estimateFastTextTokens(tr.output)
     }
+    this.fastTurnTokenMemo.set(turn, {
+      contentRef: turn.content,
+      toolCallCount,
+      firstToolOut,
+      toolOutTotalLen,
+      tokens: sum,
+    })
     return sum
   }
 
@@ -727,7 +754,6 @@ export class CompactionEngine {
     }
 
     const evidence = buildContinuationEvidence(oldTurns, recentTurns, workspace, previousHandoff)
-    const anchors = buildContinuationSummaryAnchors(effectiveFacts)
     const customBlock = customInstructions
       ? `\n\n<custom_compaction_instructions>\n${customInstructions}\n</custom_compaction_instructions>`
       : ''
@@ -753,37 +779,25 @@ export class CompactionEngine {
     }
 
     try {
-      const firstCandidate = await this.host.requestContinuationSummary(
+      const candidate = await this.host.requestContinuationSummary(
         activeConfig,
         {
           cold: `${buildContinuationSummaryPrompt(evidence)}${customBlock}`,
-          warm: warmEntry => `${buildWarmPrefixContinuationSummaryPrompt(workspace, anchors, {
+          warm: warmEntry => `${buildWarmPrefixContinuationSummaryPrompt(workspace, undefined, {
             previousHandoff,
             tailTurnsText: buildTailTurnsForWarmPrefix(warmEntry.capturedTurnIds),
           })}${customBlock}`,
         },
         summaryMaxTokens,
       )
-      let validation = validateContinuationSummary(firstCandidate, anchors)
-      if (!validation.valid) {
-        const repairText = `${firstCandidate.slice(0, 20_000)}\nMissing requirements: ${validation.missing.join(', ')}`
-        const repaired = await this.host.requestContinuationSummary(
-          activeConfig,
-          {
-            cold: `${buildContinuationSummaryPrompt(evidence, repairText)}${customBlock}`,
-            warm: warmEntry => `${buildWarmPrefixContinuationSummaryPrompt(workspace, anchors, {
-              previousHandoff,
-              repairText,
-              tailTurnsText: buildTailTurnsForWarmPrefix(warmEntry.capturedTurnIds),
-            })}${customBlock}`,
-          },
-          summaryMaxTokens,
-        )
-        validation = validateContinuationSummary(repaired, anchors)
-      }
-      if (validation.valid) {
+      const validation = validateContinuationSummary(candidate)
+      const cleanedText = validation.text
+        .replace(/<(?:think|thinking|reasoning|analysis|thought)(?:\s[^>]*)?>[\s\S]*?<\/(?:think|thinking|reasoning|analysis|thought)>/gi, '')
+        .trim()
+      const plainMeaningful = cleanedText.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim()
+      if (validation.valid || plainMeaningful.length >= 48) {
         coord.recordModelSummaryOutcome(true)
-        return { text: validation.text, source: 'model' }
+        return { text: cleanedText, source: 'model' }
       }
       coord.recordModelSummaryOutcome(false)
     } catch (error) {
@@ -979,11 +993,7 @@ export class CompactionEngine {
     const policyProfile = resolveContextPolicyProfile(config.contextPolicy)
     const candidateTurns = projectTurnsForModelContext(surfaceTurns)
 
-    let contextSegments: ContextSegment[] | undefined
-    const convId = config.conversationId || stateProvider.getConversationId()
-    if (convId) {
-      contextSegments = stateProvider.getContextSegments()
-    }
+    const contextSegments = stateProvider.getContextSegments()
 
     return this.host.getContextManager().buildMessages(
       candidateTurns,

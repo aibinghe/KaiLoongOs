@@ -7,6 +7,7 @@
   "sideEffects": false,
   "files": [
     "dist/",
+    "native/",
     "README.md",
     "LICENSE"
   ],
@@ -70,7 +71,8 @@
   },
   "scripts": {
     "clean": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\"",
-    "build": "npm run clean && tsc -p tsconfig.json && node ../../scripts/fix-dist-imports.mjs dist",
+    "build:native": "node ./scripts/build-native.mjs",
+    "build": "npm run clean && tsc -p tsconfig.json && node ../../scripts/fix-dist-imports.mjs dist && node ./scripts/build-native.mjs",
     "type-check": "tsc --noEmit -p tsconfig.json"
   },
   "engines": {

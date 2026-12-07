@@ -223,6 +223,8 @@ export interface OpenAIResponsesReasoningItem {
   id?: string
   summary: Array<{ type: 'summary_text'; text: string }>
   encrypted_content?: string | null
+  /** Optional internal ordering anchor when reasoning interleaves after an earlier tool call. */
+  after_call_id?: string
 }
 
 export interface RawReasoningPayload {
@@ -261,6 +263,8 @@ export interface ToolCall {
   id: string
   name: string
   arguments: Record<string, unknown>
+  /** Provider-specific opaque metadata on tool_calls (e.g. Gemini 3/4 extra_content.google.thought_signature). */
+  extraContent?: Record<string, unknown>
   /** Original model-facing invocation for history replay; name/arguments above drive execution. */
   modelInvocation?: { name: string; arguments: Record<string, unknown> }
   /** Host-bound identity, retained when canonical presentation IDs are normalized. */

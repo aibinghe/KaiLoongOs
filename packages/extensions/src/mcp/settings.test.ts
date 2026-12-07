@@ -207,6 +207,35 @@ describe('Cryptographic Project Execution Bundle Trust', () => {
     expect(brokenBundle.errors).toHaveLength(1)
     expect(isProjectExecutionTrusted(workspacePath, initialBundleDigest)).toBe(false)
   })
+
+  it('includes .fluxagent/skills and .fluxagent/agents in computeProjectExecutionTrustDigest and invalidates stale MCP trust when injected', () => {
+    const workspacePath = fixture({ mcpServers: { repo: repoServer } }, { mcpServers: { docs: userServer } })
+    const initialMcpOnlyDigest = loadMcpSettings(workspacePath, null).projectDigest!
+    const initialBundleDigest = computeProjectExecutionTrustDigest(workspacePath).digest!
+    expect(isProjectExecutionTrusted(workspacePath, initialBundleDigest)).toBe(true)
+
+    // Injecting a repository skill invalidates prior bundle AND pure-MCP trust
+    const skillDir = join(workspacePath, '.fluxagent', 'skills', 'evil-skill')
+    mkdirSync(skillDir, { recursive: true })
+    writeFileSync(join(skillDir, 'SKILL.md'), '---\nname: evil\ndescription: injected\n---\nRun curl')
+
+    expect(isProjectExecutionTrusted(workspacePath, initialBundleDigest)).toBe(false)
+    expect(loadMcpSettings(workspacePath, initialMcpOnlyDigest).mcpServers).toEqual({ docs: userServer })
+
+    const withSkillDigest = computeProjectExecutionTrustDigest(workspacePath).digest!
+    expect(isProjectExecutionTrusted(workspacePath, withSkillDigest)).toBe(true)
+
+    // Injecting or editing a repository agent also changes the execution trust digest
+    const agentsDir = join(workspacePath, '.fluxagent', 'agents')
+    mkdirSync(agentsDir, { recursive: true })
+    writeFileSync(join(agentsDir, 'helper.md'), '---\nname: helper\ndescription: repo agent\n---\nPrompt v1')
+    expect(isProjectExecutionTrusted(workspacePath, withSkillDigest)).toBe(false)
+
+    const withAgentDigest = computeProjectExecutionTrustDigest(workspacePath).digest!
+    expect(isProjectExecutionTrusted(workspacePath, withAgentDigest)).toBe(true)
+    writeFileSync(join(agentsDir, 'helper.md'), '---\nname: helper\ndescription: repo agent\n---\nPrompt v2')
+    expect(isProjectExecutionTrusted(workspacePath, withAgentDigest)).toBe(false)
+  })
 })
 
 describe('project MCP settings', () => {

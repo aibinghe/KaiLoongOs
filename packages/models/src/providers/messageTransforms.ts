@@ -9,7 +9,7 @@ export function withAnthropicMessageCacheControl(
 
 export function withOpenRouterCacheControl(messages: Array<Record<string, unknown>>): Array<Record<string, unknown>> {
   const withSystemCache = messages.map((message, index) => {
-    if (index !== 0 || message.role !== 'system' || typeof message.content !== 'string') {
+    if (index !== 0 || message.role !== 'system' || typeof message.content !== 'string' || message.content.length === 0) {
       return message
     }
     return {
@@ -41,7 +41,9 @@ export function withRecentMessageCacheControl(
   let marked = 0
   for (let i = result.length - 1; i >= 0; i--) {
     if (result[i].role === 'system') continue
-    result[i] = addCacheControlToMessage(result[i], cacheControl)
+    const next = addCacheControlToMessage(result[i], cacheControl)
+    if (next === result[i]) continue
+    result[i] = next
     marked += 1
     if (marked >= maxMessages) break
   }
@@ -57,6 +59,7 @@ export function addCacheControlToMessage(
   const content = message.content
 
   if (typeof content === 'string') {
+    if (content.length === 0) return message
     return {
       ...message,
       content: [{
@@ -77,12 +80,16 @@ export function addCacheControlToMessage(
     for (let i = blocks.length - 1; i >= 0; i--) {
       const block = blocks[i]
       if (!block || typeof block !== 'object') continue
-      const type = (block as Record<string, unknown>).type
-      if (message.role === 'assistant' && (type === 'thinking' || type === 'redacted_thinking')) {
+      const record = block as Record<string, unknown>
+      const type = record.type
+      if (type === 'thinking' || type === 'redacted_thinking') {
+        continue
+      }
+      if (type === 'text' && (typeof record.text !== 'string' || record.text.length === 0)) {
         continue
       }
       blocks[i] = {
-        ...(block as Record<string, unknown>),
+        ...record,
         cache_control: marker,
       }
       return {
@@ -111,7 +118,7 @@ export function extractStructuredReasoningDelta(delta: unknown, options?: { allo
   }
 
   for (const candidate of candidates) {
-    if (typeof candidate === 'string' && candidate.trim()) {
+    if (typeof candidate === 'string' && candidate.length > 0) {
       return candidate
     }
   }

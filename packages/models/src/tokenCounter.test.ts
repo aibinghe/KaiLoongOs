@@ -42,4 +42,34 @@ describe('tokenCounter', () => {
     const counts = await countContextMessageTokens(messages)
     expect(counts).toEqual(messages.map(message => countMessagesTokens([message]).tokens))
   })
+
+  it('replaces inline base64 image payloads with fixed 1,500 vision tokens before BPE and memoizes historical message objects', async () => {
+    const hugeBase64 = 'iVBORw0KGgoAAAANSUhEUgAA'.repeat(20_000) // ~480 KB base64
+    const msgOpenAI = {
+      role: 'user',
+      content: [
+        { type: 'text', text: 'Analyze this UI screenshot.' },
+        { type: 'image_url', image_url: { url: `data:image/png;base64,${hugeBase64}` } },
+      ],
+    }
+    const msgAnthropic = {
+      role: 'user',
+      content: [
+        { type: 'text', text: 'Analyze this UI screenshot.' },
+        { type: 'image', source: { type: 'base64', media_type: 'image/png', data: hugeBase64 } },
+      ],
+    }
+
+    const syncCountOpenAI = countMessagesTokens([msgOpenAI]).tokens
+    const syncCountAnthropic = countMessagesTokens([msgAnthropic]).tokens
+    expect(syncCountOpenAI).toBeGreaterThanOrEqual(1_500)
+    expect(syncCountOpenAI).toBeLessThan(1_600)
+    expect(syncCountAnthropic).toBeGreaterThanOrEqual(1_500)
+    expect(syncCountAnthropic).toBeLessThan(1_600)
+
+    const workerCounts = await countContextMessageTokens([msgOpenAI, msgAnthropic])
+    expect(workerCounts).toEqual([syncCountOpenAI, syncCountAnthropic])
+    // Second call hits WeakMap memoization identically
+    expect(await countContextMessageTokens([msgOpenAI, msgAnthropic])).toEqual([syncCountOpenAI, syncCountAnthropic])
+  })
 })

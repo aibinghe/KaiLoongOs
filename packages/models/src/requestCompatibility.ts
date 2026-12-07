@@ -139,7 +139,12 @@ export function clampRejectedMaxTokens(
   if (body.thinking && typeof body.thinking === 'object' && !Array.isArray(body.thinking)) {
     const thinking = body.thinking as Record<string, unknown>
     if (typeof thinking.budget_tokens === 'number' && Number.isFinite(thinking.budget_tokens) && thinking.budget_tokens > 0) {
-      thinking.budget_tokens = fitThinkingBudget(thinking.budget_tokens, to)
+      const fitted = fitThinkingBudget(thinking.budget_tokens, to)
+      if (fitted >= MIN_CLAMPED_OUTPUT_TOKENS) {
+        thinking.budget_tokens = fitted
+      } else {
+        delete body.thinking
+      }
     }
   }
   return { field, from: current, to, kind }
@@ -161,14 +166,64 @@ export function setOpenAIChatMaxTokens(
   return key
 }
 
+const AMBIGUOUS_ENGLISH_PARAM_NAMES = new Set([
+  'text',
+  'include',
+  'store',
+  'summary',
+  'thinking',
+  'reasoning',
+  'verbosity',
+])
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+function isProtectedToolsParam(param: string): boolean {
+  const normalized = param.trim().toLowerCase()
+  if (normalized === 'tools') return true
+  if (/^tools(?:\b|[.[\]])/.test(normalized)) {
+    if (normalized.endsWith('.eager_input_streaming') || normalized.endsWith('.cache_control') || normalized.endsWith('.cache_control.ttl')) {
+      return false
+    }
+    return true
+  }
+  return false
+}
+
+function matchesKnownOptionalParamBoundary(error: string, param: string): boolean {
+  const escaped = escapeRegExp(param)
+  // Ignore schema validation errors inside tool parameter definitions (except Anthropic tool-level flags).
+  if (
+    param !== 'eager_input_streaming'
+    && param !== 'cache_control'
+    && param !== 'cache_control.ttl'
+    && /\b(?:parameters|input_schema)\.properties\./i.test(error)
+  ) {
+    const strippedSchemaPaths = error.replace(/\b(?:tools(?:\.\d+|\[\d+\])?\.[^:\s]*?(?:parameters|input_schema)\.properties\.[A-Za-z0-9_.-]+)/gi, '')
+    if (!strippedSchemaPaths.trim()) return false
+    error = strippedSchemaPaths
+  }
+  if (AMBIGUOUS_ENGLISH_PARAM_NAMES.has(param)) {
+    const strictStructured = new RegExp(
+      `(?:["'\`]${escaped}["'\`]|\\b(?:body|request)\\.${escaped}(?![A-Za-z0-9_-])|(?<![A-Za-z0-9_.-])${escaped}\\s*(?:[:=]|is\\s+(?:not\\b|unsupported\\b|unrecognized\\b|deprecated\\b)))`,
+      'i',
+    )
+    return strictStructured.test(error)
+  }
+  const boundary = new RegExp(`(?<![A-Za-z0-9_-])${escaped}(?![A-Za-z0-9_-])`, 'i')
+  return boundary.test(error)
+}
+
 export function extractUnsupportedRequestParam(error?: string): string | null {
   if (!error) return null
   const quoted = error.match(/Unsupported parameter:\s*["'`]?([A-Za-z0-9_.-]+)["'`]?/i)
-  if (quoted?.[1]) return quoted[1]
+  if (quoted?.[1]) return isProtectedToolsParam(quoted[1]) ? null : quoted[1]
   const named = error.match(/(?:unknown|unrecognized|unsupported|invalid)\s+(?:parameter|field|key|argument)\s*[:=]?\s*["'`]?([A-Za-z0-9_.-]+)["'`]?/i)
-  if (named?.[1]) return named[1]
+  if (named?.[1]) return isProtectedToolsParam(named[1]) ? null : named[1]
   const deprecated = error.match(/["'`]?([A-Za-z0-9_.-]+)["'`]?\s+is\s+deprecated\b/i)
-  if (deprecated?.[1]) return deprecated[1]
+  if (deprecated?.[1]) return isProtectedToolsParam(deprecated[1]) ? null : deprecated[1]
   // `temperature may only be set to 1 when thinking is enabled`: the field is
   // the offender even though the wording does not use "unsupported".
   if (/temperature[^.]*?\b(?:thinking|reasoning)\b/i.test(error)) return 'temperature'
@@ -187,10 +242,10 @@ export function extractUnsupportedRequestParam(error?: string): string | null {
     'cache_control.ttl', 'cache_control', 'eager_input_streaming', 'anthropic-beta', 'output_config', 'thinking', 'reasoning_effort',
     'reasoning.encrypted_content', 'include',
     'reasoning', 'summary', 'temperature', 'top_p', 'stream_options', 'parallel_tool_calls', 'tool_choice',
-    'tools', 'prompt_cache_key', 'prompt_cache_options.ttl', 'prompt_cache_options', 'prompt_cache_retention', 'store', 'text.verbosity', 'verbosity', 'text',
+    'prompt_cache_key', 'prompt_cache_options.ttl', 'prompt_cache_options', 'prompt_cache_retention', 'store', 'text.verbosity', 'verbosity', 'text',
     'max_completion_tokens', 'max_output_tokens', 'max_tokens',
   ]
-  return knownOptionalParams.find(param => error.toLowerCase().includes(param.toLowerCase())) || null
+  return knownOptionalParams.find(param => matchesKnownOptionalParamBoundary(error, param)) || null
 }
 
 export function removeOpenAICompatibleRequestParam(body: Record<string, unknown>, param: string): boolean {
@@ -241,9 +296,10 @@ export function removeOpenAICompatibleRequestParam(body: Record<string, unknown>
       }
     }
   }
+  if (isProtectedToolsParam(param)) return false
   const removable = new Set([
     'temperature', 'top_p', 'max_output_tokens', 'max_completion_tokens', 'max_tokens',
-    'stream_options', 'tools', 'tool_choice', 'parallel_tool_calls',
+    'stream_options', 'tool_choice', 'parallel_tool_calls',
     'thinking', 'reasoning', 'reasoning_effort', 'output_config', 'include',
     'prompt_cache_key', 'prompt_cache_options', 'prompt_cache_retention', 'store', 'text',
   ])
@@ -259,11 +315,6 @@ export function removeOpenAICompatibleRequestParam(body: Record<string, unknown>
     aliases.add('max_output_tokens')
     aliases.add('max_completion_tokens')
     aliases.add('max_tokens')
-  }
-  if (rootParam === 'tools' || rootParam === 'tool_choice' || rootParam === 'parallel_tool_calls') {
-    aliases.add('tools')
-    aliases.add('tool_choice')
-    aliases.add('parallel_tool_calls')
   }
   let removed = false
   for (const key of aliases) {
@@ -392,6 +443,14 @@ export function removeAnthropicCompatibleRequestParam(
     }
     for (const key of ['system', 'messages', 'tools']) {
       if (body[key] !== undefined) body[key] = downgradeCacheControl(body[key])
+    }
+    if (typeof headers['anthropic-beta'] === 'string') {
+      const remaining = headers['anthropic-beta']
+        .split(',')
+        .map(flag => flag.trim())
+        .filter(flag => Boolean(flag) && flag !== 'extended-cache-ttl-2025-04-11')
+      if (remaining.length > 0) headers['anthropic-beta'] = remaining.join(',')
+      else delete headers['anthropic-beta']
     }
     if (strippedTtl) return true
   }

@@ -1,6 +1,7 @@
-import { existsSync, mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it } from 'vitest'
 import { normalizeSandboxConfig } from '@fluxos/contracts/sandboxTypes'
 import {
@@ -68,7 +69,7 @@ describe('Windows Native Zero-Host-Mutation Sandbox (windowsSandbox.ts)', () => 
       }),
     ).toBe(helperPath)
 
-    // 1. AppContainer + Job Object supported
+    // 1. Both Restricted Token and AppContainer supported -> defaults to windows-restricted so workspace trees never undergo recursive DACL mutation
     const probedArgs: string[][] = []
     const appContainerSupport = detectWindowsSandboxSupport({
       platform: 'win32',
@@ -85,10 +86,22 @@ describe('Windows Native Zero-Host-Mutation Sandbox (windowsSandbox.ts)', () => 
     expect(probedArgs).toEqual([[helperPath, '--probe']])
     expect(appContainerSupport).toEqual({
       available: true,
-      backend: 'windows-appcontainer',
+      backend: 'windows-restricted',
       helperPath,
       capabilities: { jobObject: true, restrictedToken: true, appContainer: true },
     })
+
+    // 1b. AppContainer-only host (restrictedToken=false) selects windows-appcontainer
+    const acOnlySupport = detectWindowsSandboxSupport({
+      platform: 'win32',
+      helperPathOverride: helperPath,
+      fileExists: p => p === helperPath,
+      probeRunner: () => ({
+        status: 0,
+        stdout: JSON.stringify({ jobObject: true, restrictedToken: false, appContainer: true }),
+      }),
+    })
+    expect(acOnlySupport.backend).toBe('windows-appcontainer')
 
     // 2. Restricted Token + Job Object fallback when AppContainer is unavailable
     const restrictedSupport = detectWindowsSandboxSupport({
@@ -135,14 +148,27 @@ describe('Windows Native Zero-Host-Mutation Sandbox (windowsSandbox.ts)', () => 
 
     const acSupport = {
       available: true,
-      backend: 'windows-appcontainer' as const,
+      backend: 'windows-restricted' as const,
       helperPath,
       capabilities: { jobObject: true, restrictedToken: true, appContainer: true },
     }
 
-    // 1. AppContainer in isolated network mode
+    // 0. Default workspace mode uses Restricted Token + Job Object even when AppContainer capability is true
+    const defaultWorkspaceSbx = prepareWindowsSandbox({
+      support: acSupport,
+      profile: 'workspace-write',
+      workspaceRoot: workspace,
+      cwd: workspace,
+      scratchDir: scratch,
+      config: normalizeSandboxConfig(),
+    })
+    expect(defaultWorkspaceSbx.backend).toBe('windows-restricted')
+    expect(defaultWorkspaceSbx.mode).toBe('restricted')
+
+    // 1. Explicit AppContainer opt-in (preferredMode: 'appcontainer') in isolated network mode
     const isolatedAc = prepareWindowsSandbox({
       support: acSupport,
+      preferredMode: 'appcontainer',
       profile: 'workspace-write',
       workspaceRoot: workspace,
       cwd: workspace,
@@ -204,6 +230,7 @@ describe('Windows Native Zero-Host-Mutation Sandbox (windowsSandbox.ts)', () => 
     // 2. AppContainer in allowlist mode grants loopback/local-net for proxy while denying direct internet
     const allowlistAc = prepareWindowsSandbox({
       support: acSupport,
+      preferredMode: 'appcontainer',
       profile: 'workspace-write',
       workspaceRoot: workspace,
       cwd: workspace,
@@ -217,6 +244,7 @@ describe('Windows Native Zero-Host-Mutation Sandbox (windowsSandbox.ts)', () => 
     // 3. AppContainer in read-only mode grants workspace only as --allow-ro (scratch remains --allow-rw)
     const readOnlyAc = prepareWindowsSandbox({
       support: acSupport,
+      preferredMode: 'appcontainer',
       profile: 'read-only',
       workspaceRoot: workspace,
       cwd: workspace,
@@ -309,5 +337,34 @@ describe('Windows Native Zero-Host-Mutation Sandbox (windowsSandbox.ts)', () => 
     } finally {
       await manager.shutdown()
     }
+  })
+
+  it('eliminates SUB_CONTAINERS_AND_OBJECTS_INHERIT in fluxsbx-win.c, bundles native/ in package.json, and runs build-native.mjs non-failingly', async () => {
+    const pkgRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..')
+    const winCSource = readFileSync(join(pkgRoot, 'native', 'fluxsbx-win.c'), 'utf8')
+    expect(winCSource).toContain('ea.grfInheritance = NO_INHERITANCE;')
+    expect(winCSource).not.toContain('ea.grfInheritance = SUB_CONTAINERS_AND_OBJECTS_INHERIT;')
+
+    const pkgJson = JSON.parse(readFileSync(join(pkgRoot, 'package.json'), 'utf8')) as {
+      files: string[]
+      scripts: Record<string, string>
+    }
+    expect(pkgJson.files).toContain('native/')
+    expect(pkgJson.scripts.build).toContain('build-native.mjs')
+
+    const { buildNativeHelpers } = await import('../../scripts/build-native.mjs')
+    const linuxOk = buildNativeHelpers({
+      platform: 'linux',
+      nativeDir: join(pkgRoot, 'native'),
+      runCompiler: () => ({ status: 0 }),
+    })
+    expect(linuxOk.built).toBe(true)
+
+    const winNoCompiler = buildNativeHelpers({
+      platform: 'win32',
+      nativeDir: join(pkgRoot, 'native'),
+      runCompiler: () => ({ status: null, error: new Error('ENOENT') }),
+    })
+    expect(winNoCompiler).toMatchObject({ built: false, skipped: true })
   })
 })

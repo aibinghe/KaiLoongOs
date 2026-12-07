@@ -186,4 +186,11 @@ describe('webpage transport boundary', () => {
     expect(targets).toEqual([`${PUBLIC}:${port}`])
     expect(hosts).toEqual([`proxied.test:${port}`])
   })
+
+  it('unescapes &amp; last in decodeHtml so double-encoded entities never decode into raw HTML tags', async () => {
+    const { decodeHtml } = await import('./webResearchService')
+    expect(decodeHtml('&amp;lt;script&amp;gt;alert(1)&amp;lt;/script&amp;gt;')).toBe('&lt;script&gt;alert(1)&lt;/script&gt;')
+    expect(decodeHtml('&amp;#60;img onerror=1&amp;#62;')).toBe('&#60;img onerror=1&#62;')
+    expect(decodeHtml('&lt;div&gt;Tom &amp; &quot;Jerry&quot;&lt;/div&gt;')).toBe('<div>Tom & "Jerry"</div>')
+  })
 })

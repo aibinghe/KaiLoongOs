@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import type { AgentConfig, AgentTurn, ToolResult } from '@fluxos/contracts/agentTypes'
+import type { AgentConfig, AgentTool, AgentTurn, ToolResult } from '@fluxos/contracts/agentTypes'
 import {
   childCapabilityProfile,
   normalizeChildName,
@@ -72,6 +72,8 @@ export interface AgentOrchestratorHost {
   getParentWireDisabledTools?: () => string[]
   getParentPromotedTools?: () => string[]
   getAvailableModelPresets?: () => ReadonlyArray<string | SubAgentCatalogModel> | undefined
+  resolveToolDefinition?: (name: string) => AgentTool | undefined
+  onSharedWorkspaceFilesChanged?: (changedFiles: readonly string[], workspaceRoot: string) => void
   stateProvider: AgentStateProvider
   toolExecutor: ToolExecutor
   registry: SubAgentRegistry
@@ -114,8 +116,17 @@ export class AgentOrchestrator {
       getSwarmTaskBoard: () => this.swarmTaskBoard,
       getObservedSwarmRecipients: () => this.observedSwarmRecipients,
       canSpawn: () => this.canSpawn(),
+      onSharedWorkspaceFilesChanged: (files, wsRoot) => this.host.onSharedWorkspaceFilesChanged?.(files, wsRoot),
       spawnChildAgent: opts => this.spawnChildAgent(opts),
     })
+  }
+
+  private isReadOnlySubAgentDefinition(def: SubAgentDefinition): boolean {
+    if (def.id === 'explorer' || def.id === 'research' || def.id === 'reviewer') return true
+    if (Array.isArray(def.allowedTools) && def.allowedTools.length > 0) {
+      return def.allowedTools.every(toolName => this.host.resolveToolDefinition?.(toolName)?.isReadOnly === true)
+    }
+    return false
   }
 
   setChildAgentController(controller: ChildAgentController): void { this.childAgents = controller }
@@ -374,6 +385,17 @@ export class AgentOrchestrator {
         if (def === undefined) {
           return toolFailure('Error: unknown agent_type "' + agentType + '". Available: ' + getAvailableAgentTypes(this.host.registry).join(', ') + '.', 'validation', 'none')
         }
+        if (this.host.getConfig().mode === 'plan') {
+          if (args.capability_mode === 'full') {
+            return toolFailure('Error: plan mode is read-only; spawn_agent cannot use capability_mode="full" in plan mode.', 'permission', 'none')
+          }
+          if (args.isolation === 'worktree') {
+            return toolFailure('Error: plan mode is read-only; spawn_agent cannot use worktree isolation in plan mode.', 'permission', 'none')
+          }
+          if (!this.isReadOnlySubAgentDefinition(def)) {
+            return toolFailure(`Error: plan mode is read-only; write-capable subagent role "${def.id}" is not permitted in plan mode. Use explorer or research.`, 'permission', 'none')
+          }
+        }
         if (this.host.getConfig().workspacePath === undefined || this.host.getConfig().workspacePath === '') {
           return toolFailure('Error: no workspace open; cannot spawn subagent.', 'environment', 'none')
         }
@@ -480,10 +502,24 @@ export class AgentOrchestrator {
     ].filter(Boolean).join('\n\n')
     const priorIdentity = options.priorIdentity
     const childName = priorIdentity?.name ?? normalizeChildName(options.name)
-    const defaultReadOnlyRole = def.id === 'research' || def.id === 'explorer' || def.id === 'reviewer'
-    const mode: ChildCapabilityMode = priorIdentity?.mode
-      ?? options.mode
-      ?? (defaultReadOnlyRole ? 'read_only' : 'full')
+    const isPlanMode = this.host.getConfig().mode === 'plan'
+    if (isPlanMode) {
+      if (options.mode === 'full' || priorIdentity?.mode === 'full') {
+        throw new Error('plan mode is read-only; spawn_agent cannot use capability_mode="full" in plan mode.')
+      }
+      if (options.isolation === 'worktree' || priorIdentity?.isolation === 'worktree') {
+        throw new Error('plan mode is read-only; spawn_agent cannot use worktree isolation in plan mode.')
+      }
+      if (!this.isReadOnlySubAgentDefinition(def)) {
+        throw new Error(`plan mode is read-only; write-capable subagent role "${def.id}" is not permitted in plan mode. Use explorer or research.`)
+      }
+    }
+    const defaultReadOnlyRole = this.isReadOnlySubAgentDefinition(def)
+    const mode: ChildCapabilityMode = isPlanMode
+      ? 'read_only'
+      : (priorIdentity?.mode
+        ?? options.mode
+        ?? (defaultReadOnlyRole ? 'read_only' : 'full'))
     const isolation: ChildWorkspaceIsolation = priorIdentity?.isolation
       ?? (options.isolation === 'worktree' ? 'worktree' : 'shared')
     if (childName) {
@@ -775,7 +811,7 @@ export class AgentOrchestrator {
                   ...(resolvedModel.maxTokens ? { maxTokens: resolvedModel.maxTokens } : {}),
                 }
             let turns = 0
-            return this.childAgents.execute({
+            const childResult = await this.childAgents.execute({
               agentId: agentSessionId,
               executionId: taskId,
               ownerSessionId: ownerSessionId || '',
@@ -790,6 +826,7 @@ export class AgentOrchestrator {
               instructions: definition.systemPrompt,
               model: effectiveChildModel,
               preserveToolSchemaPrefix: sameModelAsParent,
+              inheritContext: Boolean(!existingChild && childIdentity.forkContext && sameModelAsParent),
               parentWireDisabledTools,
               parentPromotedTools,
               forkedTurns,
@@ -825,6 +862,15 @@ export class AgentOrchestrator {
                 })
               }
             })
+            if (
+              childIdentity.isolation !== 'worktree'
+              && !activeWorktree
+              && !childResult.receipt?.worktree
+              && childResult.receipt?.changedFiles?.length
+            ) {
+              this.host.onSharedWorkspaceFilesChanged?.(childResult.receipt.changedFiles, workspacePath)
+            }
+            return childResult
           }
           throw new Error('Child model configuration is unavailable')
         },

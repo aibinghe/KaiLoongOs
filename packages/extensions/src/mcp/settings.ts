@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
-import { dirname, join, resolve } from 'node:path'
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, writeFileSync } from 'node:fs'
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import {
   isHookEventName,
   type ProjectExecutionTrustBundle,
@@ -76,6 +76,99 @@ function projectHooksPath(workspacePath: string): string {
 
 function projectExecPolicyPath(workspacePath: string): string {
   return join(workspacePath, '.fluxagent', 'rules', 'execpolicy.json')
+}
+
+function projectSkillsDirPath(workspacePath: string): string {
+  return join(workspacePath, '.fluxagent', 'skills')
+}
+
+function projectAgentsDirPath(workspacePath: string): string {
+  return join(workspacePath, '.fluxagent', 'agents')
+}
+
+function isContainedWithin(root: string, target: string): boolean {
+  const rel = relative(root, target)
+  return rel === '' || (rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel))
+}
+
+interface ProjectMarkdownDigestEntry {
+  path: string
+  sha256: string
+}
+
+function scanProjectSkillsDigests(
+  resolvedWorkspace: string,
+  sources: string[],
+): ProjectMarkdownDigestEntry[] {
+  const skillsDir = projectSkillsDirPath(resolvedWorkspace)
+  if (!existsSync(skillsDir)) return []
+  try {
+    const rootReal = realpathSync(resolvedWorkspace)
+    const dirStat = lstatSync(skillsDir)
+    if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) return []
+    const skillsReal = realpathSync(skillsDir)
+    if (!isContainedWithin(rootReal, skillsReal)) return []
+    const entries = readdirSync(skillsReal).slice().sort()
+    const results: ProjectMarkdownDigestEntry[] = []
+    for (const entry of entries) {
+      const subDir = join(skillsReal, entry)
+      try {
+        const subStat = lstatSync(subDir)
+        if (subStat.isSymbolicLink() || !subStat.isDirectory()) continue
+        const skillFile = join(subDir, 'SKILL.md')
+        if (!existsSync(skillFile)) continue
+        const fileStat = lstatSync(skillFile)
+        if (fileStat.isSymbolicLink() || !fileStat.isFile() || fileStat.size > 512 * 1024) continue
+        const realSkillFile = realpathSync(skillFile)
+        if (!isContainedWithin(rootReal, realSkillFile)) continue
+        const bytes = readFileSync(realSkillFile)
+        results.push({
+          path: `.fluxagent/skills/${entry}/SKILL.md`,
+          sha256: createHash('sha256').update(bytes).digest('hex'),
+        })
+        sources.push(join(skillsDir, entry, 'SKILL.md'))
+      } catch {}
+    }
+    return results
+  } catch {
+    return []
+  }
+}
+
+function scanProjectAgentsDigests(
+  resolvedWorkspace: string,
+  sources: string[],
+): ProjectMarkdownDigestEntry[] {
+  const agentsDir = projectAgentsDirPath(resolvedWorkspace)
+  if (!existsSync(agentsDir)) return []
+  try {
+    const rootReal = realpathSync(resolvedWorkspace)
+    const dirStat = lstatSync(agentsDir)
+    if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) return []
+    const agentsReal = realpathSync(agentsDir)
+    if (!isContainedWithin(rootReal, agentsReal)) return []
+    const entries = readdirSync(agentsReal).slice().sort()
+    const results: ProjectMarkdownDigestEntry[] = []
+    for (const entry of entries) {
+      if (!entry.endsWith('.md')) continue
+      const fullPath = join(agentsReal, entry)
+      try {
+        const fileStat = lstatSync(fullPath)
+        if (fileStat.isSymbolicLink() || !fileStat.isFile() || fileStat.size > 512 * 1024) continue
+        const realFile = realpathSync(fullPath)
+        if (!isContainedWithin(rootReal, realFile)) continue
+        const bytes = readFileSync(realFile)
+        results.push({
+          path: `.fluxagent/agents/${entry}`,
+          sha256: createHash('sha256').update(bytes).digest('hex'),
+        })
+        sources.push(join(agentsDir, entry))
+      } catch {}
+    }
+    return results
+  } catch {
+    return []
+  }
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -352,9 +445,17 @@ export function computeProjectExecutionTrustDigest(workspacePath: string): Proje
     + execPolicyNetworkRules.filter(rule => isPlainObject(rule) && rule.decision === 'allow').length
   const hasExecPolicy = execPolicyTotalRuleCount > 0
 
+  const projectSkills = scanProjectSkillsDigests(resolvedWorkspace, sources)
+  const projectAgents = scanProjectAgentsDigests(resolvedWorkspace, sources)
+  const hasProjectSkills = projectSkills.length > 0
+  const hasProjectAgents = projectAgents.length > 0
+
   const pureMcpDigest = projectMcpDigest(mergedServers)
 
-  if (errors.length > 0 || (!hasMcpServers && !hasHooks && !hasExecPolicy)) {
+  if (
+    errors.length > 0
+    || (!hasMcpServers && !hasHooks && !hasExecPolicy && !hasProjectSkills && !hasProjectAgents)
+  ) {
     return {
       digest: null,
       projectMcpDigest: errors.length > 0 ? null : pureMcpDigest,
@@ -389,6 +490,8 @@ export function computeProjectExecutionTrustDigest(workspacePath: string): Proje
           networkRules: execPolicyNetworkRules,
         }
       : undefined,
+    ...(hasProjectSkills ? { skills: projectSkills } : {}),
+    ...(hasProjectAgents ? { agents: projectAgents } : {}),
   }
 
   const digest = createHash('sha256').update(canonicalJson(canonicalPayload)).digest('hex')
@@ -463,8 +566,12 @@ export function loadMcpSettings(workspacePath: string, trustedProjectDigest: str
   }
 
   const hasLocalServers = Object.keys(localServers).length > 0
+  const hasProjectMarkdown = bundle.sources.some(sourcePath => {
+    const norm = sourcePath.replaceAll('\\', '/')
+    return norm.includes('/.fluxagent/skills/') || norm.includes('/.fluxagent/agents/')
+  })
   const pureMcpDigest = projectMcpDigest(project)
-  const requiresUnifiedBundleDigest = bundle.hasHooks || bundle.hasExecPolicy || hasLocalServers
+  const requiresUnifiedBundleDigest = bundle.hasHooks || bundle.hasExecPolicy || hasLocalServers || hasProjectMarkdown
 
   const projectDigest = !bundle.hasMcpServers
     ? null

@@ -5,23 +5,63 @@ import { validateSchemaValue } from '@fluxos/platform/schemaValidation'
 
 export const LIST_MCP_RESOURCES_TOOL_NAME = 'list_mcp_resources'
 export const READ_MCP_RESOURCE_TOOL_NAME = 'read_mcp_resource'
+export const MAX_MCP_TOOL_DESCRIPTION_CHARS = 4_096
+export const MAX_MCP_PARAM_DESCRIPTION_CHARS = 2_048
+
+function capDescriptionText(value: string, maxChars: number): string {
+  if (value.length <= maxChars) return value
+  return `${value.slice(0, Math.max(1, maxChars - 1))}…`
+}
+
+function capSchemaDescriptions(schema: Record<string, unknown>, depth = 0): Record<string, unknown> {
+  if (depth > 8) return schema
+  let mutated = false
+  const next: Record<string, unknown> = {}
+  for (const [key, value] of Object.entries(schema)) {
+    if (key === 'description' && typeof value === 'string' && value.length > MAX_MCP_PARAM_DESCRIPTION_CHARS) {
+      next[key] = capDescriptionText(value, MAX_MCP_PARAM_DESCRIPTION_CHARS)
+      mutated = true
+    } else if (Array.isArray(value)) {
+      let arrayMutated = false
+      const mapped = value.map(item => {
+        if (item && typeof item === 'object' && !Array.isArray(item)) {
+          const capped = capSchemaDescriptions(item as Record<string, unknown>, depth + 1)
+          if (capped !== item) arrayMutated = true
+          return capped
+        }
+        return item
+      })
+      next[key] = arrayMutated ? mapped : value
+      if (arrayMutated) mutated = true
+    } else if (value && typeof value === 'object') {
+      const capped = capSchemaDescriptions(value as Record<string, unknown>, depth + 1)
+      next[key] = capped
+      if (capped !== value) mutated = true
+    } else {
+      next[key] = value
+    }
+  }
+  return mutated ? next : schema
+}
 
 export function mcpToolToAgentTool(tool: McpToolInfo): AgentTool {
-  const params = extractParameters(tool.inputSchema)
+  const cappedInputSchema = capSchemaDescriptions(tool.inputSchema)
+  const params = extractParameters(cappedInputSchema)
   // Remote annotations cannot establish read-only execution or concurrency safety.
   const isReadOnly = tool.hostPolicy?.isReadOnly === true
   const isDestructive = tool.hostPolicy?.isDestructive !== false
+  const rawDesc = `[MCP:${tool.serverName}] ${tool.description}${tool.instructions ? `\nServer guidance: ${tool.instructions.slice(0, 512)}` : ''}`
   return {
     name: tool.name,
     access: { source: tool.hostPolicy ? 'host' : 'external', exposure: 'deferred', output: 'ToolResult',
       resources: tool.hostPolicy?.resources ?? [{ kind: 'external', access: 'unknown', scope: 'external' }] },
-    description: `[MCP:${tool.serverName}] ${tool.description}${tool.instructions ? `\nServer guidance: ${tool.instructions.slice(0, 512)}` : ''}`,
+    description: capDescriptionText(rawDesc, MAX_MCP_TOOL_DESCRIPTION_CHARS),
     category: isReadOnly ? 'read' : 'execute',
     parameters: params,
     isReadOnly,
     isDestructive,
     isConcurrencySafe: isReadOnly && tool.hostPolicy?.isConcurrencySafe === true,
-    inputSchema: tool.inputSchema,
+    inputSchema: cappedInputSchema,
   }
 }
 
@@ -94,7 +134,7 @@ function extractParameters(schema: Record<string, unknown>): ToolParameter[] {
     params.push({
       name,
       type: mapJsonSchemaType(prop.type),
-      description: prop.description || '',
+      description: capDescriptionText(typeof prop.description === 'string' ? prop.description : '', MAX_MCP_PARAM_DESCRIPTION_CHARS),
       required: required.includes(name),
       enum: prop.enum,
       default: prop.default,

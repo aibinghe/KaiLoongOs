@@ -4,8 +4,52 @@ import { emitStreamTimingTrace, streamTimingTraceEnabled, summarizeTimings } fro
 const RETRYABLE_HTTP_STATUS = new Set([408, 409, 425, 429])
 const STREAM_RETRY_DELAYS_MS = [300, 900, 1800, 3600]
 const MAX_STREAM_DIAGNOSTIC_CHARS = 64 * 1024
-const MAX_STREAM_BUFFER_CHARS = 1 * 1024 * 1024
+export const MAX_STREAM_BUFFER_CHARS = 16 * 1024 * 1024
 const MODEL_REQUEST_TIMEOUT_MS = 2 * 60 * 1000
+export const DEFAULT_SEMANTIC_IDLE_TIMEOUT_MS = 5 * 60 * 1000
+
+export interface StreamRequestOptions extends RequestOptions {
+  /** Maximum idle duration without semantic (non-comment / non-ping) SSE data lines (default 300s). */
+  semanticIdleTimeoutMs?: number
+}
+
+const KEEPALIVE_SSE_EVENT_NAMES = new Set(['ping', 'heartbeat', 'keepalive', 'keep-alive'])
+const KEEPALIVE_JSON_TYPE_RE = /^\{\s*"type"\s*:\s*"(?:ping|heartbeat|keepalive|keep-alive)"\s*\}$/i
+
+export function inspectSseSemanticLine(
+  rawLine: string,
+  activeEventType: string,
+): { isSemantic: boolean; nextEventType: string } {
+  const clean = rawLine.replace(/\r$/, '')
+  if (!clean) {
+    return { isSemantic: false, nextEventType: '' }
+  }
+  const trimmed = clean.trim()
+  if (!trimmed || trimmed.startsWith(':')) {
+    return { isSemantic: false, nextEventType: activeEventType }
+  }
+  if (/^event\s*:/i.test(trimmed)) {
+    const eventName = trimmed.slice(trimmed.indexOf(':') + 1).trim().toLowerCase()
+    return { isSemantic: false, nextEventType: eventName }
+  }
+  if (/^(?:id|retry)\s*:/i.test(trimmed)) {
+    return { isSemantic: false, nextEventType: activeEventType }
+  }
+  if (KEEPALIVE_SSE_EVENT_NAMES.has(activeEventType)) {
+    return { isSemantic: false, nextEventType: activeEventType }
+  }
+  if (/^data\s*:/i.test(trimmed)) {
+    const payload = trimmed.slice(trimmed.indexOf(':') + 1).trim()
+    if (!payload || KEEPALIVE_JSON_TYPE_RE.test(payload)) {
+      return { isSemantic: false, nextEventType: activeEventType }
+    }
+    return { isSemantic: true, nextEventType: activeEventType }
+  }
+  if (KEEPALIVE_JSON_TYPE_RE.test(trimmed)) {
+    return { isSemantic: false, nextEventType: activeEventType }
+  }
+  return { isSemantic: true, nextEventType: activeEventType }
+}
 
 function isRetryableHttpStatus(status: number): boolean {
   return RETRYABLE_HTTP_STATUS.has(status) || (status >= 500 && status <= 599)
@@ -188,9 +232,13 @@ export async function streamHttpMessage(
   headers: Record<string, string>,
   body: string,
   onLine: (line: string) => void,
-  options: RequestOptions = {},
+  options: StreamRequestOptions = {},
 ): Promise<Result<string>> {
   const request = createRequestController(options)
+  const semanticIdleTimeoutMs =
+    Number.isFinite(options.semanticIdleTimeoutMs) && (options.semanticIdleTimeoutMs || 0) > 0
+      ? Math.floor(options.semanticIdleTimeoutMs as number)
+      : DEFAULT_SEMANTIC_IDLE_TIMEOUT_MS
   const maxRetries = options.retry === false ? 0 : STREAM_RETRY_DELAYS_MS.length
   if (options.streamId !== undefined) {
     activeStreams.get(options.streamId)?.abort()
@@ -209,7 +257,23 @@ export async function streamHttpMessage(
       let dispatchedLineCount = 0
       let emittedAnyLine = false
       let receivedAnyBytes = false
+      let semanticIdleTimedOut = false
+      let semanticIdleTimer: ReturnType<typeof setTimeout> | undefined
+      let activeSseEventType = ''
       let buffer = ''
+      const clearSemanticIdleTimer = (): void => {
+        if (semanticIdleTimer) {
+          clearTimeout(semanticIdleTimer)
+          semanticIdleTimer = undefined
+        }
+      }
+      const refreshSemanticIdleTimer = (): void => {
+        clearSemanticIdleTimer()
+        semanticIdleTimer = setTimeout(() => {
+          semanticIdleTimedOut = true
+          request.controller.abort()
+        }, semanticIdleTimeoutMs)
+      }
       const diagnosticChunks: string[] = []
       let diagnosticChars = 0
       const recordDiagnostic = (line: string): void => {
@@ -248,6 +312,7 @@ export async function streamHttpMessage(
         const reader = response.body?.getReader()
         if (!reader) return { success: false, error: 'No response body', receivedStreamData: false }
 
+        refreshSemanticIdleTimer()
         const decoder = new TextDecoder()
 
         while (true) {
@@ -267,6 +332,11 @@ export async function streamHttpMessage(
           const lines = buffer.split('\n')
           buffer = lines.pop() || ''
           for (const line of lines) {
+            const inspected = inspectSseSemanticLine(line, activeSseEventType)
+            activeSseEventType = inspected.nextEventType
+            if (inspected.isSemantic) {
+              refreshSemanticIdleTimer()
+            }
             if (line.trim()) {
               emittedAnyLine = true
               const dispatchStartedAt = traceEnabled ? performance.now() : 0
@@ -282,6 +352,7 @@ export async function streamHttpMessage(
             throw new Error(`SSE line exceeded ${MAX_STREAM_BUFFER_CHARS} characters without a newline`)
           }
         }
+        clearSemanticIdleTimer()
         if (buffer.trim()) {
           emittedAnyLine = true
           const dispatchStartedAt = traceEnabled ? performance.now() : 0
@@ -314,12 +385,15 @@ export async function streamHttpMessage(
         }
         return { success: true }
       } catch (error) {
+        clearSemanticIdleTimer()
         if (request.controller.signal.aborted || isAbortError(error)) {
           return {
             success: false,
-            error: request.timedOut() && !options.signal?.aborted
-              ? `Request timed out after ${request.timeoutMs}ms`
-              : 'Request aborted',
+            error: semanticIdleTimedOut && !options.signal?.aborted
+              ? `Stream idle timeout: no semantic SSE data received for ${semanticIdleTimeoutMs}ms`
+              : request.timedOut() && !options.signal?.aborted
+                ? `Request timed out after ${request.timeoutMs}ms`
+                : 'Request aborted',
             receivedStreamData: emittedAnyLine || receivedAnyBytes,
           }
         }

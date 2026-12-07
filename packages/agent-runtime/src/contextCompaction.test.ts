@@ -97,7 +97,7 @@ describe('context compaction compiler', () => {
     const summary = buildDeterministicContinuationSummary(facts)
     const anchors = buildContinuationSummaryAnchors(facts)
 
-    expect(anchors).toContain('u-new')
+    expect(anchors).not.toContain('u-new')
     expect(anchors).toContain('src/core/contextCompaction.ts')
     expect(validateContinuationSummary(summary, anchors).valid).toBe(true)
 

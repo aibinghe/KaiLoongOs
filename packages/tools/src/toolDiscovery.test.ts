@@ -8,8 +8,13 @@ const residentNames = [
   'apply_patch',
   'ask_user',
   'call_tool',
+  'code_navigation',
+  'delete_file',
   'edit_file',
+  'git_diff',
+  'git_status',
   'list_directory',
+  'multi_edit',
   'read_file',
   'read_terminal',
   'run_command',
@@ -19,6 +24,8 @@ const residentNames = [
   'tool_search',
   'use_skill',
   'wait_agents',
+  'web_fetch',
+  'web_search',
   'write_file',
 ]
 const wrapper = (args: unknown): ToolCall => ({ id: 'call-1', name: 'call_tool', arguments: args as Record<string, unknown> })
@@ -44,12 +51,33 @@ describe('resident request schemas', () => {
     expect(JSON.stringify(toolsToOpenAIFormat(planDefault))).toBe(JSON.stringify(toolsToOpenAIFormat(vibe)))
 
     const planFiltered = getResidentToolsForMode('plan', { filterByModeCapabilities: true })
-    expect(planFiltered.every(tool => tool.isReadOnly)).toBe(true)
+    expect(planFiltered.every(tool => tool.isReadOnly || tool.requiredMode?.includes('plan'))).toBe(true)
     expect(planFiltered.some(tool => tool.name === 'call_tool')).toBe(true)
     expect(planFiltered.some(tool => tool.name === 'read_terminal')).toBe(true)
     expect(planFiltered.some(tool => tool.name === 'wait_agents')).toBe(true)
+    expect(planFiltered.some(tool => tool.name === 'spawn_agent')).toBe(true)
+    expect(planFiltered.some(tool => tool.name === 'code_navigation')).toBe(true)
+    expect(planFiltered.some(tool => tool.name === 'git_status')).toBe(true)
+    expect(planFiltered.some(tool => tool.name === 'git_diff')).toBe(true)
+    expect(planFiltered.some(tool => tool.name === 'web_search')).toBe(true)
+    expect(planFiltered.some(tool => tool.name === 'web_fetch')).toBe(true)
     expect(planFiltered.some(tool => tool.name === 'write_file')).toBe(false)
-    expect(planFiltered.some(tool => tool.name === 'spawn_agent')).toBe(false)
+    expect(planFiltered.some(tool => tool.name === 'multi_edit')).toBe(false)
+    expect(planFiltered.some(tool => tool.name === 'delete_file')).toBe(false)
+
+    const planCatalogNames = new Set(getToolsForMode('plan').map(tool => tool.name))
+    expect(planCatalogNames.has('spawn_agent')).toBe(true)
+    expect(planCatalogNames.has('create_tasks')).toBe(true)
+    expect(planCatalogNames.has('update_task')).toBe(true)
+    expect(planCatalogNames.has('list_tasks')).toBe(true)
+
+    expect(getToolByName('read_tool_result')?.isConcurrencySafe).toBe(true)
+    expect(getToolByName('spawn_agent')?.isConcurrencySafe).toBe(true)
+    const readTerminal = getToolByName('read_terminal')
+    expect(readTerminal?.parameters.map(p => p.name)).toContain('tail_lines')
+    expect(readTerminal?.isConcurrencySafeFor?.({ terminal_id: 'term_1' })).toBe(true)
+    expect(readTerminal?.isConcurrencySafeFor?.({ terminal_id: 'term_1', chars: '' })).toBe(true)
+    expect(readTerminal?.isConcurrencySafeFor?.({ terminal_id: 'term_1', chars: 'y\n' })).toBe(false)
 
     expect(getResidentToolsForMode('vibe', { disabledTools: ['edit_file', 'git_commit'] })).toEqual(
       vibe.filter(tool => tool.name !== 'edit_file'),

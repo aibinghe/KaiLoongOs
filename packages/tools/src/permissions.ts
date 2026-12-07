@@ -36,7 +36,19 @@ export const PROTECTED_FILE_TOOL_PATH_RE =
   /(?:^|[\\/])(?:\.git|\.hg|\.svn|\.claude|\.codex|\.agents|\.husky|\.githooks|\.direnv|\.vscode|\.idea|\.ssh|\.gnupg|\.aws)(?:$|[\\/])|(?:^|[\\/])\.fluxagent[\\/](?:settings(?:\.local)?\.json|hooks\.json|hooks|rules|agents|skills|plugins)(?:$|[\\/])|(?:^|[\\/])(?:\.gitconfig|\.gitmodules|\.bashrc|\.bash_profile|\.bash_login|\.bash_aliases|\.zshrc|\.zprofile|\.zshenv|\.zlogin|\.zlogout|\.profile|\.envrc|\.npmrc|\.yarnrc\.yml|\.mcp\.json|connections\.secrets\.json)$/i
 
 const SENSITIVE_READ_TOOL_PATH_RE =
-  /(?:^|[\\/])(?:\.ssh|\.gnupg|\.aws|\.kube)(?:$|[\\/])|(?:^|[\\/])(?:connections\.secrets\.json|id_rsa|id_ed25519|\.netrc)$/i
+  /(?:^|[\\/])(?:\.ssh|\.gnupg|\.aws|\.kube)(?:$|[\\/])|(?:^|[\\/])(?:connections\.secrets\.json|id_rsa|id_ed25519|id_ecdsa|\.netrc|\.pypirc)$/i
+
+const APPLY_PATCH_TARGET_HEADER_RE = /^\s*\*\*\*\s+(?:(?:Update|Add|Delete)\s+File|Move\s+to):\s*(.+?)\s*$/gm
+
+export function extractPatchTargetPaths(patchText: string): string[] {
+  if (!patchText) return []
+  const targets: string[] = []
+  for (const match of patchText.matchAll(APPLY_PATCH_TARGET_HEADER_RE)) {
+    const rawPath = (match[1] || '').trim().replace(/^(['"])(.*)\1$/, '$2').trim()
+    if (rawPath) targets.push(rawPath)
+  }
+  return targets
+}
 
 function extractTargetPathFromArgs(args: Record<string, unknown>): string {
   for (const key of ['path', 'file_path', 'filePath', 'target_file', 'destination']) {
@@ -45,6 +57,18 @@ function extractTargetPathFromArgs(args: Record<string, unknown>): string {
     }
   }
   return ''
+}
+
+function extractTargetPathsForTool(toolName: string, args: Record<string, unknown>): string[] {
+  if (toolName === 'apply_patch' && typeof args.patch === 'string') {
+    return extractPatchTargetPaths(args.patch)
+  }
+  const single = extractTargetPathFromArgs(args)
+  return single ? [single] : []
+}
+
+function isMutatingReadTerminal(toolName: string, args: Record<string, unknown>): boolean {
+  return toolName === 'read_terminal' && typeof args.chars === 'string' && args.chars.length > 0
 }
 
 interface WatchedPolicyFileCache {
@@ -228,9 +252,23 @@ export class PermissionPipeline {
     const sandboxConfig = normalizeSandboxConfig(context.sandbox ?? DEFAULT_SANDBOX_CONFIG)
     const capabilityProfile: CapabilityProfile = context.capabilityProfile
       ?? (this.approvalPolicy === 'full' ? 'danger-full-access' : 'workspace-write')
+    const hasTerminalStdinChars = isMutatingReadTerminal(toolName, args)
+    const isPlanOrReadOnlyContext =
+      capabilityProfile === 'read-only'
+      || (context as ToolPermissionContext & { mode?: unknown }).mode === 'plan'
+
+    if ((toolName === 'write_terminal' || hasTerminalStdinChars) && isPlanOrReadOnlyContext) {
+      return decide({
+        verdict: 'deny',
+        reason: 'Writing stdin to a terminal session is prohibited in plan or read-only mode',
+        bypassImmune: true,
+      })
+    }
+
     const isCommandTool = toolName === 'run_command'
       || toolName === 'start_background_command'
       || toolName === 'write_terminal'
+      || hasTerminalStdinChars
 
     const cmdText = isCommandTool ? this.commandText(args) : ''
     const effectiveWorkspaceTrusted = context.workspaceTrusted ?? this.workspaceTrusted
@@ -265,31 +303,42 @@ export class PermissionPipeline {
     }
 
     // 3. Trusted host read-only tools (e.g. VPS read_file / list_directory)
-    if (context.trustedHostTool && context.isReadOnly === true) {
+    if (context.trustedHostTool && context.isReadOnly === true && !hasTerminalStdinChars) {
       return decide({ verdict: 'allow' })
     }
 
     // 5. Protected path & credential safety checks (bypass-immune to blanket group:file-write grants!)
-    const targetPath = extractTargetPathFromArgs(args)
-    if (targetPath) {
-      const isReadTool = toolName === 'read_file'
-      if (isReadTool && SENSITIVE_READ_TOOL_PATH_RE.test(targetPath)) {
+    const isReadTool = toolName === 'read_file' || toolName === 'search_content' || toolName === 'search_files'
+    if (isReadTool) {
+      const readCandidates = [
+        extractTargetPathFromArgs(args),
+        ...(toolName === 'search_files' && typeof args.pattern === 'string' ? [args.pattern.trim()] : []),
+        ...(toolName === 'search_content'
+          ? [args.glob, args.file_pattern, args.include].filter((v): v is string => typeof v === 'string').map(v => v.trim())
+          : []),
+      ].filter(Boolean)
+      const sensitiveReadTarget = readCandidates.find(candidate => SENSITIVE_READ_TOOL_PATH_RE.test(candidate))
+      if (sensitiveReadTarget) {
         return decide({
           verdict: 'deny',
-          reason: `Sensitive credential path "${targetPath}" is protected by kernel safety policy`,
+          reason: `Sensitive credential path "${sensitiveReadTarget}" is protected by kernel safety policy`,
           bypassImmune: true,
-          protectedTarget: targetPath,
+          protectedTarget: sensitiveReadTarget,
         })
       }
+    }
 
-      const isWriteOrDeleteTool = SESSION_GRANT_GROUPS.has(toolName) || toolName === 'delete_file'
-      if (isWriteOrDeleteTool && PROTECTED_FILE_TOOL_PATH_RE.test(targetPath)) {
+    const isWriteOrDeleteTool = SESSION_GRANT_GROUPS.has(toolName) || toolName === 'delete_file'
+    if (isWriteOrDeleteTool) {
+      const writeTargets = extractTargetPathsForTool(toolName, args)
+      const protectedWriteTarget = writeTargets.find(candidate => PROTECTED_FILE_TOOL_PATH_RE.test(candidate))
+      if (protectedWriteTarget) {
         if (!this.hasExactGrant(toolName, args, context)) {
           return decide({
             verdict: 'ask',
-            reason: `Protected configuration or VCS path "${targetPath}" requires explicit confirmation`,
+            reason: `Protected configuration or VCS path "${protectedWriteTarget}" requires explicit confirmation`,
             bypassImmune: true,
-            protectedTarget: targetPath,
+            protectedTarget: protectedWriteTarget,
           })
         }
       }
@@ -422,7 +471,7 @@ export class PermissionPipeline {
     }
 
     // 10. Mode-Based Decision (Sandbox-Aware!)
-    if (this.approvalPolicy === 'ask' && this.requiresApproval(toolName)) {
+    if (this.approvalPolicy === 'ask' && this.requiresApproval(toolName, args)) {
       return decide({ verdict: 'ask', reason: 'Request approval mode: confirm file changes, commands, and external actions' })
     }
 
@@ -462,8 +511,8 @@ export class PermissionPipeline {
   }
 
   grantSession(toolName: string, args: Record<string, unknown>, context: ToolPermissionContext = {}): void {
-    const targetPath = extractTargetPathFromArgs(args)
-    const isProtectedTarget = Boolean(targetPath && PROTECTED_FILE_TOOL_PATH_RE.test(targetPath))
+    const targetPaths = extractTargetPathsForTool(toolName, args)
+    const isProtectedTarget = targetPaths.some(target => PROTECTED_FILE_TOOL_PATH_RE.test(target))
     const group = isProtectedTarget ? undefined : permissionGrantGroup(toolName)
     if (group) {
       this.sessionGrants.set(`group:${group}`, Date.now())
@@ -473,8 +522,8 @@ export class PermissionPipeline {
   }
 
   grantRun(toolName: string, args: Record<string, unknown>, context: ToolPermissionContext = {}): void {
-    const targetPath = extractTargetPathFromArgs(args)
-    const isProtectedTarget = Boolean(targetPath && PROTECTED_FILE_TOOL_PATH_RE.test(targetPath))
+    const targetPaths = extractTargetPathsForTool(toolName, args)
+    const isProtectedTarget = targetPaths.some(target => PROTECTED_FILE_TOOL_PATH_RE.test(target))
     const group = isProtectedTarget ? undefined : permissionGrantGroup(toolName)
     if (group) {
       this.runGrants.set(`group:${group}`, Date.now())
@@ -500,8 +549,9 @@ export class PermissionPipeline {
     this.runGrants.clear()
   }
 
-  private requiresApproval(toolName: string): boolean {
+  private requiresApproval(toolName: string, args: Record<string, unknown> = {}): boolean {
     if (toolName.includes('__')) return true
+    if (isMutatingReadTerminal(toolName, args)) return true
     return [
       'write_file',
       'edit_file',
@@ -573,7 +623,9 @@ export class PermissionPipeline {
       ? args.command
       : typeof args.data === 'string'
         ? args.data
-        : ''
+        : typeof args.chars === 'string'
+          ? args.chars
+          : ''
     return value.trim()
   }
 

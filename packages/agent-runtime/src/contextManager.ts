@@ -20,11 +20,64 @@ interface RenderedContextSegments {
   handoffSummaryIndex: number
 }
 
+interface TurnMessageMemoEntry {
+  provider: 'openai' | 'anthropic'
+  visionKey: string
+  contentRef: string
+  runtimeCtxRef: string | undefined
+  toolStamp: string
+  messages: Array<Record<string, unknown>>
+}
+
+function buildTurnMutationStamp(turn: AgentTurn): string {
+  const parts: string[] = []
+  if (turn.toolCalls?.length) {
+    for (const tc of turn.toolCalls) {
+      parts.push(`c:${tc.id}:${tc.name}`)
+    }
+  }
+  if (turn.toolResults?.length) {
+    for (const tr of turn.toolResults) {
+      const out = tr.output ?? ''
+      parts.push(`r:${tr.toolCallId}:${tr.isError ? 1 : 0}:${out.length}:${out.slice(0, 16)}:${out.slice(-16)}:${tr.attachments?.length ?? 0}`)
+    }
+  }
+  if (turn.metadata?.attachments?.length) {
+    parts.push(`a:${turn.metadata.attachments.map(att => att.id).join(',')}`)
+  }
+  return parts.join('|')
+}
+
 export class ContextManager {
   private currentContextUsage: TokenUsage | null = null
+  private readonly turnRenderMemo = new WeakMap<AgentTurn, TurnMessageMemoEntry>()
 
   private renderTurns(turns: AgentTurn[], provider: 'openai' | 'anthropic', visionAttachmentIds: ReadonlySet<string>) {
-    return turns.map(turn => turnToModelMessages(turn, provider, visionAttachmentIds))
+    const visionKey = visionAttachmentIds.size > 0 ? [...visionAttachmentIds].sort().join(',') : ''
+    return turns.map(turn => {
+      const toolStamp = buildTurnMutationStamp(turn)
+      const hit = this.turnRenderMemo.get(turn)
+      if (
+        hit
+        && hit.provider === provider
+        && hit.visionKey === visionKey
+        && hit.contentRef === turn.content
+        && hit.runtimeCtxRef === turn.metadata?.runtimeContext
+        && hit.toolStamp === toolStamp
+      ) {
+        return hit.messages
+      }
+      const rendered = turnToModelMessages(turn, provider, visionAttachmentIds)
+      this.turnRenderMemo.set(turn, {
+        provider,
+        visionKey,
+        contentRef: turn.content,
+        runtimeCtxRef: turn.metadata?.runtimeContext,
+        toolStamp,
+        messages: rendered,
+      })
+      return rendered
+    })
   }
 
   buildHandoffContext(handoff?: ContextHandoff | null): string {
@@ -256,6 +309,9 @@ export class ContextManager {
         index > 0 && typeof message.content === 'string' && String(message.content).includes('<compressed_conversation_history>')
       )
       if (removableIndex > 0) {
+        if (removableIndex === 1 && messages[2]?.role === 'assistant') {
+          break
+        }
         messages.splice(removableIndex, 1)
         totalTokens -= costs.splice(removableIndex, 1)[0]!
         continue
@@ -264,8 +320,24 @@ export class ContextManager {
         index > 0 && typeof message.content === 'string' && String(message.content).includes('<windowed_history_summary>')
       )
       if (firstSummary <= 0) break
+      if (firstSummary === 1 && messages[2]?.role === 'assistant') {
+        break
+      }
       messages.splice(firstSummary, 1)
       totalTokens -= costs.splice(firstSummary, 1)[0]!
+    }
+
+    if (messages[1]?.role === 'assistant') {
+      const continuityAnchor = this.contextMessage([
+        '<windowed_history_summary>',
+        'Earlier conversation turns were omitted to fit the active model context window.',
+        '</windowed_history_summary>',
+      ].join('\n'))
+      const [anchorCost] = await countContextMessageTokens([continuityAnchor], signal)
+      signal?.throwIfAborted()
+      messages.splice(1, 0, continuityAnchor)
+      costs.splice(1, 0, anchorCost!)
+      totalTokens += anchorCost!
     }
 
     return totalTokens > inputBudget

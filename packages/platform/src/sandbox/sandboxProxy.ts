@@ -11,6 +11,7 @@ export const DEFAULT_INNER_SOCKS_PROXY_PORT = 41080
 export const MAX_SOCKS5_HANDSHAKE_BYTES = 512
 export const SOCKS5_HANDSHAKE_TIMEOUT_MS = 5_000
 export const MAX_ACTIVE_PROXY_SOCKETS = 256
+export const UPSTREAM_SOCKET_IDLE_TIMEOUT_MS = 120_000
 
 function stripBracketsAndZone(raw: string): string {
   let clean = raw.trim().toLowerCase()
@@ -96,7 +97,7 @@ function isIpv6LoopbackHextets(h: readonly number[]): boolean {
   )
 }
 
-function isLoopbackHost(rawHost: string): boolean {
+export function isLoopbackHost(rawHost: string): boolean {
   const clean = stripBracketsAndZone(rawHost)
   if (clean === 'localhost' || clean === '127.0.0.1' || clean === '::1') return true
   const ipv4 = parseIpv4Octets(clean)
@@ -254,14 +255,24 @@ async function resolveAndValidateTargetIp(
     return { ok: false, reason: 'Empty target host' }
   }
   const ipv6Hextets = parseIpv6ToHextets(cleanHost)
-  const isLoopbackLiteral = cleanHost === 'localhost'
-    || cleanHost === '127.0.0.1'
-    || cleanHost === '::1'
-    || (ipv6Hextets !== null && isIpv6LoopbackHextets(ipv6Hextets))
-  if (isLoopbackLiteral) {
-    return allowLocalBinding
-      ? { ok: true, ip: ipv6Hextets ? '::1' : '127.0.0.1' }
-      : { ok: false, reason: 'Loopback target blocked when allowLocalBinding is false' }
+  if (isLoopbackHost(cleanHost)) {
+    if (!allowLocalBinding) {
+      return { ok: false, reason: 'Loopback target blocked when allowLocalBinding is false' }
+    }
+    if (cleanHost === 'localhost') {
+      return { ok: true, ip: '127.0.0.1' }
+    }
+    if (parseIpv4Octets(cleanHost)) {
+      return { ok: true, ip: cleanHost }
+    }
+    if (ipv6Hextets !== null) {
+      if (isIpv6LoopbackHextets(ipv6Hextets)) {
+        return { ok: true, ip: '::1' }
+      }
+      // IPv4-mapped loopback ::ffff:127.x.y.z -> dial the mapped 127.x.y.z IPv4 loopback address
+      return { ok: true, ip: hextetsToIpv4(ipv6Hextets[6]!, ipv6Hextets[7]!) }
+    }
+    return { ok: true, ip: '127.0.0.1' }
   }
   if (isIPv4(cleanHost) || isIPv6(cleanHost) || ipv6Hextets !== null) {
     if (isNonPublicIpAddress(cleanHost)) {
@@ -449,11 +460,7 @@ export class SandboxNetworkProxy {
     }
 
     const cleanHost = stripBracketsAndZone(host)
-    const ipv6Hextets = parseIpv6ToHextets(cleanHost)
-    const isLoopback = cleanHost === 'localhost'
-      || cleanHost === '127.0.0.1'
-      || cleanHost === '::1'
-      || (ipv6Hextets !== null && isIpv6LoopbackHextets(ipv6Hextets))
+    const isLoopback = isLoopbackHost(cleanHost)
 
     // Never allow connecting back to the proxy's own listening ports (prevents recursive self-proxy DoS)
     if (isLoopbackHost(cleanHost) && this.isOwnProxyPort(port)) {
@@ -508,14 +515,18 @@ export class SandboxNetworkProxy {
         upstream.destroy()
         resolveDial({ ok: false, reason: err.message })
       }
-      upstream.once('error', onError)
-      upstream.once('timeout', () => {
+      const onConnectTimeout = () => {
         upstream.destroy()
         resolveDial({ ok: false, reason: 'Upstream connection timed out' })
-      })
+      }
+      upstream.once('error', onError)
+      upstream.once('timeout', onConnectTimeout)
       upstream.once('connect', () => {
         upstream.removeListener('error', onError)
-        upstream.setTimeout(0)
+        upstream.removeListener('timeout', onConnectTimeout)
+        upstream.setTimeout(UPSTREAM_SOCKET_IDLE_TIMEOUT_MS, () => {
+          upstream.destroy()
+        })
         resolveDial({ ok: true, socket: upstream })
       })
     })

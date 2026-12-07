@@ -74,6 +74,7 @@ export interface SwarmExecutionHostDeps {
   getSwarmTaskBoard(): SwarmTaskBoard
   getObservedSwarmRecipients(): Set<string>
   canSpawn(): boolean
+  onSharedWorkspaceFilesChanged?(changedFiles: readonly string[], workspaceRoot: string): void
   spawnChildAgent(options: {
     name: unknown
     agentType: string
@@ -449,6 +450,9 @@ export class SwarmExecutionHost {
           })
           if (integrated.integrated) {
             integratedWavePatches.push(entry.patch)
+            if (integrated.changedFiles.length > 0) {
+              this.deps.onSharedWorkspaceFilesChanged?.(integrated.changedFiles, entry.repoRoot)
+            }
             await removeWorktreeDirectory({
               worktreePath: entry.item.worktreePath,
               repoRoot: entry.repoRoot,

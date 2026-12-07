@@ -94,7 +94,6 @@ export class GitController {
     } else {
       this.gitDetected = false
       this.updateGitState({ enabled: true, phase: 'detecting', snapshot: null, error: undefined })
-      void this.host.initializeGit(true)
     }
     this.host.invalidateStaticPromptCache()
   }
@@ -126,6 +125,10 @@ export class GitController {
     const workspacePath = this.host.getConfig().workspacePath
     if (!this.gitState.enabled || !workspacePath) return
     if (this.gitState.phase === 'unavailable' || this.gitState.phase === 'disabled') return
+    if (!this.gitDetected) {
+      await this.host.initializeGit(false)
+      return
+    }
     const snapshot = await fetchGitSnapshot(workspacePath, this.host.getToolExecutor()).catch(() => null)
     if (expectedGeneration !== this.gitGeneration || !this.gitState.enabled) return
     this.cachedGitStatus = snapshot ? formatGitSnapshotForPrompt(snapshot) : null

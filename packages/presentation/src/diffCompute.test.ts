@@ -35,9 +35,9 @@ describe('diffCompute', () => {
   })
 
   describe('computeHunks', () => {
-    it('returns no hunks for identical inputs', () => {
-      const hunks = computeHunks('a\nb\nc\n', 'a\nb\nc\n')
-      expect(hunks).toEqual([])
+    it('returns no hunks for identical inputs including CRLF vs LF normalization', () => {
+      expect(computeHunks('a\nb\nc\n', 'a\nb\nc\n')).toEqual([])
+      expect(computeHunks('a\r\nb\r\nc\r\n', 'a\nb\nc\n')).toEqual([])
     })
 
     it('captures pure additions with line-numbered metadata', () => {

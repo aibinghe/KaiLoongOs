@@ -7,6 +7,8 @@ import {
   appendBoundedString,
   extractResponsesReasoningEventDelta,
   extractResponsesReasoningSummary,
+  isContextWindowFinishReason,
+  isRefusalFinishReason,
   normalizeCompletedToolArgumentsJson,
   type CompletedStreamToolCall,
 } from '../modelStream'
@@ -15,6 +17,7 @@ export interface OpenAIResponsesStreamToolCall {
   id: string
   name: string
   argumentsJson: string
+  closed?: boolean
 }
 
 export interface OpenAIResponsesStreamSnapshot {
@@ -25,6 +28,7 @@ export interface OpenAIResponsesStreamSnapshot {
   outputTokens: number
   reasoningTokens: number
   cacheReadTokens: number
+  cacheCreationTokens?: number
   rawResponsesReasoningItems?: OpenAIResponsesReasoningItem[]
   sawTerminalEvent: boolean
   streamFailure: string
@@ -43,13 +47,16 @@ export interface OpenAIResponsesStreamCallbacks {
 export class OpenAIResponsesStreamParser {
   private textContent = ''
   private reasoningContent = ''
+  private refusalContent = ''
   private usage: TokenUsage = { source: 'unknown' }
   private inputTokens = 0
   private outputTokens = 0
   private reasoningTokens = 0
   private cacheReadTokens = 0
+  private cacheCreationTokens = 0
   private sawTerminalEvent = false
   private streamFailure = ''
+  private refusalReason = ''
   private pendingSseEventType = ''
   private receivedData = false
   private readonly toolCallMap = new Map<string, OpenAIResponsesStreamToolCall>()
@@ -62,6 +69,7 @@ export class OpenAIResponsesStreamParser {
   private nextToolEmitOrdinal = 0
   private readonly reasoningItemMap = new Map<string, OpenAIResponsesReasoningItem>()
   private readonly reasoningKeyByOutputIndex = new Map<number, string>()
+  private readonly toolCallIdByOutputIndex = new Map<number, string>()
 
   constructor(private readonly callbacks: OpenAIResponsesStreamCallbacks = {}, private readonly customToolInputs: ResponsesCustomToolInputs = {}) {}
 
@@ -98,6 +106,12 @@ export class OpenAIResponsesStreamParser {
 
   snapshot(): OpenAIResponsesStreamSnapshot {
     const incompleteCustom = [...this.customInputs.values()].some(input => !input.complete)
+    const refusalText = this.refusalContent.trim()
+    const refusalFailure = refusalText
+      ? `Model refused the request: ${refusalText}`
+      : this.refusalReason
+        ? `Model refused or filtered the request (reason: ${this.refusalReason})`
+        : ''
     return {
       text: this.textContent,
       reasoning: this.reasoningContent,
@@ -106,6 +120,7 @@ export class OpenAIResponsesStreamParser {
       outputTokens: this.outputTokens,
       reasoningTokens: this.reasoningTokens,
       cacheReadTokens: this.cacheReadTokens,
+      ...(this.cacheCreationTokens > 0 ? { cacheCreationTokens: this.cacheCreationTokens } : {}),
       ...(this.reasoningItemMap.size > 0
         ? { rawResponsesReasoningItems: [...this.reasoningItemMap.values()].map(item => ({
             ...item,
@@ -113,7 +128,7 @@ export class OpenAIResponsesStreamParser {
           })) }
         : {}),
       sawTerminalEvent: this.sawTerminalEvent,
-      streamFailure: this.streamFailure || (incompleteCustom ? 'Responses custom tool input is incomplete' : ''),
+      streamFailure: this.streamFailure || refusalFailure || (incompleteCustom ? 'Responses custom tool input is incomplete' : ''),
       receivedData: this.receivedData,
     }
   }
@@ -133,7 +148,7 @@ export class OpenAIResponsesStreamParser {
       return
     }
 
-    if (eventType === 'response.output_text.delta' || eventType === 'response.refusal.delta') {
+    if (eventType === 'response.output_text.delta') {
       if (typeof event.delta === 'string' && event.delta) {
         const accepted = appendBoundedString(
           '',
@@ -146,15 +161,45 @@ export class OpenAIResponsesStreamParser {
       return
     }
 
+    if (eventType === 'response.refusal.delta') {
+      if (typeof event.delta === 'string' && event.delta) {
+        this.refusalContent = appendBoundedString(this.refusalContent, event.delta, MAX_STREAM_TEXT_CHARS)
+      }
+      return
+    }
+
+    if (eventType === 'response.refusal.done') {
+      if (!this.refusalContent && typeof event.refusal === 'string' && event.refusal) {
+        this.refusalContent = event.refusal.slice(0, MAX_STREAM_TEXT_CHARS)
+      }
+      return
+    }
+
+    if (eventType === 'response.content_part.added' || eventType === 'response.content_part.done') {
+      if (event.part?.type === 'refusal' && typeof event.part.refusal === 'string' && event.part.refusal && !this.refusalContent) {
+        this.refusalContent = event.part.refusal.slice(0, MAX_STREAM_TEXT_CHARS)
+      }
+      return
+    }
+
     if (eventType === 'response.output_item.added' || eventType === 'response.output_item.done') {
       if (event.item?.type === 'function_call' || event.item?.type === 'custom_tool_call') {
         const isDone = eventType === 'response.output_item.done'
         const entry = this.ensureToolCall(event.item, event.output_index, isDone)
+        if (typeof event.output_index === 'number') {
+          this.toolCallIdByOutputIndex.set(event.output_index, entry.id)
+        }
         if (isDone) {
           this.markToolEntryReady(entry)
         }
       } else if (event.item?.type === 'reasoning') {
         this.captureReasoningItem(event.item, event.output_index)
+      } else if (event.item?.type === 'message' && Array.isArray(event.item.content)) {
+        for (const part of event.item.content) {
+          if (part?.type === 'refusal' && typeof part.refusal === 'string' && part.refusal && !this.refusalContent) {
+            this.refusalContent = part.refusal.slice(0, MAX_STREAM_TEXT_CHARS)
+          }
+        }
       }
       return
     }
@@ -178,9 +223,21 @@ export class OpenAIResponsesStreamParser {
     if (eventType === 'response.incomplete' || eventType === 'response.failed') {
       this.sawTerminalEvent = true
       this.harvestCompletedOutput(event.response, false)
-      this.streamFailure = event.response?.error?.message
-        || event.response?.incomplete_details?.reason
-        || `${eventType}: provider did not complete the response`
+      const incompleteReason = typeof event.response?.incomplete_details?.reason === 'string'
+        ? event.response.incomplete_details.reason.trim()
+        : ''
+      if (incompleteReason && isContextWindowFinishReason(incompleteReason)) {
+        this.streamFailure = `Model context window exceeded (context_length_exceeded: ${incompleteReason})`
+      } else if (incompleteReason && isRefusalFinishReason(incompleteReason)) {
+        this.refusalReason = incompleteReason
+        this.streamFailure = this.refusalContent.trim()
+          ? `Model refused the request: ${this.refusalContent.trim()}`
+          : `Model refused or filtered the request (reason: ${incompleteReason})`
+      } else {
+        this.streamFailure = event.response?.error?.message
+          || incompleteReason
+          || `${eventType}: provider did not complete the response`
+      }
       return
     }
 
@@ -241,7 +298,16 @@ export class OpenAIResponsesStreamParser {
     }
     if (typeof item.id === 'string') this.toolCallAliases.set(item.id, id)
     if (typeof item.call_id === 'string') this.toolCallAliases.set(item.call_id, id)
-    if (typeof outputIndex === 'number') this.toolCallAliases.set(`idx-${outputIndex}`, id)
+    if (typeof outputIndex === 'number') {
+      this.toolCallAliases.set(`idx-${outputIndex}`, id)
+      this.toolCallIdByOutputIndex.set(outputIndex, id)
+    }
+    if (complete) {
+      if (!entry.argumentsJson.trim() && !this.customInputs.has(id)) {
+        entry.argumentsJson = '{}'
+      }
+      entry.closed = true
+    }
     return entry
   }
 
@@ -295,7 +361,7 @@ export class OpenAIResponsesStreamParser {
     const cached = usage.input_tokens_details?.cached_tokens
     if (numeric(cached)) this.usage.cached = this.cacheReadTokens = cached
     const written = usage.input_tokens_details?.cache_write_tokens
-    if (numeric(written)) this.usage.cacheWrite = written
+    if (numeric(written)) this.usage.cacheWrite = this.cacheCreationTokens = written
     if (this.usage.input === undefined && this.usage.output === undefined) return
     this.usage.source = 'provider'
     if (this.usage.input !== undefined && this.usage.output !== undefined) this.usage.total = this.usage.input + this.usage.output
@@ -354,13 +420,23 @@ export class OpenAIResponsesStreamParser {
         continue
       }
       if (item.type === 'function_call' || item.type === 'custom_tool_call') {
-        const entry = this.ensureToolCall(item, undefined, true)
+        const entry = this.ensureToolCall(item, outputIndex, true)
         if (markCompletedToolsReady) {
           this.markToolEntryReady(entry)
         }
         continue
       }
-      if (item.type !== 'message' || this.textContent) continue
+      if (item.type !== 'message') continue
+      if (Array.isArray(item.content)) {
+        const completedRefusal = item.content
+          .filter((part: any) => part?.type === 'refusal' && typeof part.refusal === 'string' && part.refusal)
+          .map((part: any) => part.refusal)
+          .join('')
+        if (completedRefusal && !this.refusalContent) {
+          this.refusalContent = completedRefusal.slice(0, MAX_STREAM_TEXT_CHARS)
+        }
+      }
+      if (this.textContent) continue
       const completedText = Array.isArray(item.content)
         ? item.content
             .filter((part: any) => part?.type === 'output_text' && typeof part.text === 'string')
@@ -401,12 +477,23 @@ export class OpenAIResponsesStreamParser {
     if (typeof outputIndex === 'number') {
       this.reasoningKeyByOutputIndex.set(outputIndex, key)
     }
+    let precedingCallId: string | undefined = prior?.after_call_id
+    if (!precedingCallId && typeof outputIndex === 'number' && outputIndex > 0) {
+      let bestIndex = -1
+      for (const [toolIdx, callId] of this.toolCallIdByOutputIndex) {
+        if (toolIdx < outputIndex && toolIdx > bestIndex) {
+          bestIndex = toolIdx
+          precedingCallId = callId
+        }
+      }
+    }
     if (mergedSummary.length === 0 && !mergedEncrypted) return
     this.reasoningItemMap.set(key, {
       type: 'reasoning',
       ...(explicitId ? { id: explicitId } : prior?.id ? { id: prior.id } : {}),
       summary: mergedSummary,
       ...(mergedEncrypted ? { encrypted_content: mergedEncrypted } : {}),
+      ...(precedingCallId ? { after_call_id: precedingCallId } : {}),
     })
   }
 }

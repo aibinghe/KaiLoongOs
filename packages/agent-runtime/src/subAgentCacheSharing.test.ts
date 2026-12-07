@@ -428,16 +428,16 @@ describe('SYSTEM_STATIC_BOUNDARY, Zero-Break Subagent Prefix Forking & Cache-Awa
     const searchOptIn = await optInInternal.executeSingleTool({
       id: 'ts-optin',
       name: 'tool_search',
-      arguments: { query: 'select:git_commit,code_navigation' },
+      arguments: { query: 'select:git_commit,list_memories' },
     })
     expect(searchOptIn.isError).toBe(false)
-    expect(optInEngine.getPromotedToolNames()).toEqual(['git_commit', 'code_navigation'])
+    expect(optInEngine.getPromotedToolNames()).toEqual(['git_commit', 'list_memories'])
 
     await optInInternal.callModel()
     const afterOptIn = bodies[3]!
     const afterOptInNames = afterOptIn.tools.map(t => t.function!.name)
     expect(afterOptInNames.slice(0, beforeNames.length)).toEqual(beforeNames)
-    expect(afterOptInNames.slice(beforeNames.length)).toEqual(['git_commit', 'code_navigation'])
+    expect(afterOptInNames.slice(beforeNames.length)).toEqual(['git_commit', 'list_memories'])
     expect(afterOptIn.prompt_cache_key).toBe(beforeOptIn.prompt_cache_key)
   })
 })

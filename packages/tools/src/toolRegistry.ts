@@ -60,12 +60,15 @@ const INTERNAL_TOLERATED_PARAMETERS: Record<string, ToolParameter[]> = {
     { name: 'unsandboxed', type: 'boolean', description: 'Request host execution outside OS sandbox.', required: false, default: false },
   ],
   read_terminal: [
-    { name: 'tail_lines', type: 'number', description: 'Trailing lines to return (default 200).', required: false, default: 200 },
     { name: 'since_seq', type: 'number', description: 'Return chunks with seq > since_seq.', required: false },
   ],
 }
 
-const definitions: Omit<EnhancedToolDef, 'access'>[] = [
+type ToolRegistryDefinition = Omit<EnhancedToolDef, 'access'> & {
+  isConcurrencySafeFor?: (args: Record<string, unknown>) => boolean
+}
+
+const definitions: ToolRegistryDefinition[] = [
   {
     name: 'read_file',
     description: 'Read a file with L1: line numbers (default 2000 lines / 50 KiB).',
@@ -91,7 +94,7 @@ const definitions: Omit<EnhancedToolDef, 'access'>[] = [
     ],
     isReadOnly: true,
     isDestructive: false,
-    isConcurrencySafe: false,
+    isConcurrencySafe: true,
     maxResultSizeChars: 20_000,
   },
   {
@@ -575,11 +578,13 @@ const definitions: Omit<EnhancedToolDef, 'access'>[] = [
     parameters: [
       { name: 'terminal_id', type: 'string', description: 'Background terminal ID.', required: true, schema: NON_EMPTY_STRING_SCHEMA },
       { name: 'wait_ms', type: 'number', description: 'Max wait in ms (0..30000) for exit or new output.', required: false, default: 0, schema: { type: 'integer', minimum: 0, maximum: 30000 } },
+      { name: 'tail_lines', type: 'number', description: 'Trailing lines to return (default 200).', required: false, default: 200, schema: { type: 'integer', minimum: 1, maximum: 100000 } },
       { name: 'chars', type: 'string', description: 'Optional stdin text written before reading.', required: false },
     ],
     isReadOnly: true,
     isDestructive: false,
     isConcurrencySafe: true,
+    isConcurrencySafeFor: args => !(typeof args.chars === 'string' && args.chars.length > 0),
     requiredMode: ['vibe', 'plan'],
   },
   {
@@ -626,15 +631,15 @@ const definitions: Omit<EnhancedToolDef, 'access'>[] = [
       {
         name: 'tasks',
         type: 'array',
-        description: 'Array of task definitions: { title, description, priority ("major"|"medium"|"minor"), ref?, parent_id?, dependencies?, order?, metadata? }.',
+        description: 'Array of task definitions: { title, description, priority ("major"|"medium"|"minor"|"high"|"low"), ref?, parent_id?, dependencies?, order?, metadata? }.',
         required: true,
-        schema: { type: 'array', minItems: 1, items: { type: 'object', properties: { title: { type: 'string', minLength: 1 }, description: { type: 'string' }, priority: { type: 'string', enum: ['major', 'medium', 'minor'] }, ref: { type: ['string', 'null'], minLength: 1 }, parent_id: { type: ['string', 'null'], minLength: 1 }, dependencies: { anyOf: [{ type: 'array', items: { type: 'string' } }, { type: 'null' }] }, order: { type: ['number', 'null'] }, metadata: { anyOf: [{ type: 'object', properties: { estimatedDuration: { type: ['number', 'null'] }, relatedFiles: { anyOf: [{ type: 'array', items: { type: 'string' } }, { type: 'null' }] }, relatedIssue: { type: ['string', 'null'] } }, required: ['estimatedDuration', 'relatedFiles', 'relatedIssue'], additionalProperties: false }, { type: 'null' }] } }, required: ['title', 'description', 'priority', 'ref', 'parent_id', 'dependencies', 'order', 'metadata'], additionalProperties: false } },
+        schema: { type: 'array', minItems: 1, items: { type: 'object', properties: { title: { type: 'string', minLength: 1 }, description: { type: 'string' }, priority: { type: 'string', enum: ['major', 'medium', 'minor', 'high', 'low'] }, ref: { type: ['string', 'null'], minLength: 1 }, parent_id: { type: ['string', 'null'], minLength: 1 }, dependencies: { anyOf: [{ type: 'array', items: { type: 'string' } }, { type: 'null' }] }, order: { type: ['number', 'null'] }, metadata: { anyOf: [{ type: 'object', properties: { estimatedDuration: { type: ['number', 'null'] }, relatedFiles: { anyOf: [{ type: 'array', items: { type: 'string' } }, { type: 'null' }] }, relatedIssue: { type: ['string', 'null'] } }, required: ['estimatedDuration', 'relatedFiles', 'relatedIssue'], additionalProperties: false }, { type: 'null' }] } }, required: ['title', 'description', 'priority', 'ref', 'parent_id', 'dependencies', 'order', 'metadata'], additionalProperties: false } },
       },
     ],
     isReadOnly: false,
     isDestructive: false,
     isConcurrencySafe: false,
-    requiredMode: ['vibe'],
+    requiredMode: ['vibe', 'plan'],
   },
   {
     name: 'update_task',
@@ -649,7 +654,7 @@ const definitions: Omit<EnhancedToolDef, 'access'>[] = [
     isReadOnly: false,
     isDestructive: false,
     isConcurrencySafe: false,
-    requiredMode: ['vibe'],
+    requiredMode: ['vibe', 'plan'],
   },
   {
     name: 'add_task_dependency',
@@ -662,7 +667,7 @@ const definitions: Omit<EnhancedToolDef, 'access'>[] = [
     isReadOnly: false,
     isDestructive: false,
     isConcurrencySafe: false,
-    requiredMode: ['vibe'],
+    requiredMode: ['vibe', 'plan'],
   },
   {
     name: 'remove_task_dependency',
@@ -675,7 +680,7 @@ const definitions: Omit<EnhancedToolDef, 'access'>[] = [
     isReadOnly: false,
     isDestructive: false,
     isConcurrencySafe: false,
-    requiredMode: ['vibe'],
+    requiredMode: ['vibe', 'plan'],
   },
   {
     name: 'list_tasks',
@@ -688,6 +693,7 @@ const definitions: Omit<EnhancedToolDef, 'access'>[] = [
     isReadOnly: true,
     isDestructive: false,
     isConcurrencySafe: true,
+    requiredMode: ['vibe', 'plan'],
   },
   {
     name: 'ask_user',
@@ -768,8 +774,8 @@ const definitions: Omit<EnhancedToolDef, 'access'>[] = [
     ],
     isReadOnly: false,
     isDestructive: false,
-    isConcurrencySafe: false,
-    requiredMode: ['vibe'],
+    isConcurrencySafe: true,
+    requiredMode: ['vibe', 'plan'],
   },
   ...['send_agent_message', 'followup_agent', 'close_agent'].map(name => ({
     name,
@@ -980,21 +986,25 @@ const definitions: Omit<EnhancedToolDef, 'access'>[] = [
   },
 ]
 
-const tools: EnhancedToolDef[] = definitions.map(tool => ({ ...tool, access: builtInToolAccess(tool.name) }))
+export type RegisteredToolDef = EnhancedToolDef & {
+  isConcurrencySafeFor?: (args: Record<string, unknown>) => boolean
+}
+
+const tools: RegisteredToolDef[] = definitions.map(tool => ({ ...tool, access: builtInToolAccess(tool.name) }))
 
 function compareUtf16(left: string, right: string): number {
   return left < right ? -1 : left > right ? 1 : 0
 }
 
-export function getAllTools(): EnhancedToolDef[] {
+export function getAllTools(): RegisteredToolDef[] {
   return tools
 }
 
-export function getToolsForMode(mode: AgentMode, options?: { disabledTools?: string[] }): EnhancedToolDef[] {
+export function getToolsForMode(mode: AgentMode, options?: { disabledTools?: string[] }): RegisteredToolDef[] {
   const disabledTools = new Set(options?.disabledTools || [])
   return tools.filter(tool => {
     if (disabledTools.has(tool.name)) return false
-    if (mode === 'plan' && !tool.isReadOnly) return false
+    if (mode === 'plan' && !tool.isReadOnly && !tool.requiredMode?.includes('plan')) return false
     if (!tool.requiredMode) return true
     return tool.requiredMode.includes(mode)
   })
@@ -1022,7 +1032,7 @@ export function getResidentToolsForMode(mode: AgentMode, options?: ResidentTools
     .sort((a, b) => compareUtf16(a.name, b.name))
 }
 
-export function getToolByName(name: string): EnhancedToolDef | undefined {
+export function getToolByName(name: string): RegisteredToolDef | undefined {
   return tools.find(t => t.name === name)
 }
 

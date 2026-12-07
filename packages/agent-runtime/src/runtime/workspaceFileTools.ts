@@ -1,4 +1,4 @@
-import { existsSync, statSync } from 'node:fs'
+import { existsSync, statSync, type Stats } from 'node:fs'
 import { readFile as fsReadFile, readdir as fsReaddir, stat as fsStat } from 'node:fs/promises'
 import { join } from 'node:path'
 import type {
@@ -178,7 +178,21 @@ export class WorkspaceFileTools {
     }
   }
 
+  private isPostWriteDiagnosticsEnabled(): boolean {
+    return (this.host.getConfig() as { postWriteDiagnostics?: boolean }).postWriteDiagnostics === true
+  }
+
+  private async statFileSafe(filePath: string): Promise<{ mtimeMs: number; size: number } | undefined> {
+    try {
+      const st = await fsStat(filePath)
+      return st.isFile() ? { mtimeMs: st.mtimeMs, size: st.size } : undefined
+    } catch {
+      return undefined
+    }
+  }
+
   async collectPostWriteDiagnosticsBlock(displayPath: string, absPath: string, content: string): Promise<string> {
+    if (!this.isPostWriteDiagnosticsEnabled()) return ''
     const executor = this.host.getToolExecutor()
     const [syntactic, semantic] = await Promise.all([
       diagnoseEditedFiles([{ path: displayPath, content }]),
@@ -379,15 +393,44 @@ export class WorkspaceFileTools {
       if (signal?.aborted) break
       if (isFluxOsSpillPath(entry.canonicalPath)) continue
       try {
-        if (existsSync(basePath) && !existsSync(entry.canonicalPath)) {
-          observedFiles.recordDeleted(entry.canonicalPath, basePath)
+        let st: Stats | undefined
+        try {
+          st = await fsStat(entry.canonicalPath)
+        } catch (statErr) {
+          const code = (statErr as NodeJS.ErrnoException)?.code
+          if (code === 'ENOENT' || code === 'ENOTDIR') {
+            if (existsSync(basePath)) {
+              observedFiles.recordDeleted(entry.canonicalPath, basePath)
+            }
+            continue
+          }
+        }
+        if (
+          st
+          && entry.observedMtimeMs !== undefined
+          && entry.observedSize !== undefined
+          && st.mtimeMs === entry.observedMtimeMs
+          && st.size === entry.observedSize
+        ) {
           continue
         }
         const readRes = await executor.readFile(entry.canonicalPath, { maxBytes: 8 * 1024 * 1024 })
         if (!readRes.success || typeof readRes.data !== 'string') continue
         const diskSha = hashText(readRes.data)
         if (entry.observedSha256 && diskSha.toLowerCase() !== entry.observedSha256.toLowerCase()) {
-          observedFiles.recordMutation(entry.canonicalPath, diskSha, { workspaceRoot: basePath })
+          observedFiles.invalidate(entry.canonicalPath, basePath)
+          updatedPaths.push(toWorkspaceRelative(basePath, entry.canonicalPath))
+        } else if (st && entry.observedSha256) {
+          observedFiles.updateStat(entry.canonicalPath, { mtimeMs: st.mtimeMs, size: st.size }, basePath)
+        } else if (
+          !entry.observedSha256
+          && st
+          && (
+            (entry.observedMtimeMs !== undefined && st.mtimeMs !== entry.observedMtimeMs)
+            || (entry.observedSize !== undefined && st.size !== entry.observedSize)
+          )
+        ) {
+          observedFiles.invalidate(entry.canonicalPath, basePath)
           updatedPaths.push(toWorkspaceRelative(basePath, entry.canonicalPath))
         }
       } catch {
@@ -485,11 +528,15 @@ export class WorkspaceFileTools {
             return toolFailure(result.error || 'Unable to read byte range', result.errorKind ?? 'environment', 'none')
           }
           const { content, ...byteRange } = result.data
+          const isFullByteRead = byteRange.offset === 0 && byteRange.nextOffset === undefined
+          const byteReadStat = await this.statFileSafe(filePath)
           observedFiles.recordRead(
             filePath,
             {
-              sha256: byteRange.version,
-              fullFileRead: byteRange.offset === 0 && byteRange.nextOffset === undefined,
+              ...(isFullByteRead ? { sha256: hashText(content) } : {}),
+              mtimeMs: byteReadStat?.mtimeMs,
+              size: byteReadStat?.size,
+              fullFileRead: isFullByteRead,
             },
             basePath,
           )
@@ -609,10 +656,13 @@ export class WorkspaceFileTools {
           : undefined
 
         if (!readingSpillFile) {
+          const readStat = await this.statFileSafe(filePath)
           observedFiles.recordRead(
             filePath,
             {
               sha256: sourceVersion,
+              mtimeMs: readStat?.mtimeMs,
+              size: readStat?.size,
               fullFileRead: start === 0 && !truncated && !partialLine,
               startLine,
               endLine: effectiveEndLine,
@@ -721,7 +771,12 @@ export class WorkspaceFileTools {
           label: 'AI write_file',
         })
         if (!result.success) return fileMutationOutput(result, '')
-        observedFiles.recordMutation(filePath, hashText(content), { workspaceRoot: basePath })
+        const writeStat = await this.statFileSafe(filePath)
+        observedFiles.recordMutation(filePath, hashText(content), {
+          workspaceRoot: basePath,
+          mtimeMs: writeStat?.mtimeMs,
+          size: writeStat?.size,
+        })
         await this.emitFileChangedHook(filePath, 'write_file', basePath, operationSignal)
         const diagBlock = await this.collectPostWriteDiagnosticsBlock(String(args.path), filePath, content)
         return `File written: ${args.path} (File state is current in context — no need to re-read.)${diagBlock ? `\n${diagBlock}` : ''}`
@@ -798,7 +853,12 @@ export class WorkspaceFileTools {
           expectedHash: beforeVersion,
         })
         if (!written.success) return fileMutationOutput(written, '')
-        observedFiles.recordMutation(filePath, afterVersion, { workspaceRoot: basePath })
+        const editStat = await this.statFileSafe(filePath)
+        observedFiles.recordMutation(filePath, afterVersion, {
+          workspaceRoot: basePath,
+          mtimeMs: editStat?.mtimeMs,
+          size: editStat?.size,
+        })
         await this.emitFileChangedHook(filePath, name, basePath, operationSignal)
         const diagBlock = await this.collectPostWriteDiagnosticsBlock(path, filePath, after)
         return {
@@ -857,6 +917,7 @@ export class WorkspaceFileTools {
           {
             sourceVersions: (args.source_versions ?? undefined) as Parameters<typeof executePatch>[4]['sourceVersions'],
             implicitSourceVersions: resolvedSourcePath => observedFiles.getObservedSha256(resolvedSourcePath, basePath),
+            postWriteDiagnostics: this.isPostWriteDiagnosticsEnabled(),
             signal: operationSignal,
           },
         )
@@ -864,7 +925,12 @@ export class WorkspaceFileTools {
           if (eff.action === 'delete') {
             observedFiles.recordDeleted(eff.path, basePath)
           } else if (eff.action === 'write') {
-            observedFiles.recordMutation(eff.path, eff.afterVersion, { workspaceRoot: basePath })
+            const patchStat = await this.statFileSafe(eff.path)
+            observedFiles.recordMutation(eff.path, eff.afterVersion, {
+              workspaceRoot: basePath,
+              mtimeMs: patchStat?.mtimeMs,
+              size: patchStat?.size,
+            })
           }
           await this.emitFileChangedHook(eff.path, 'apply_patch', basePath, operationSignal)
         }

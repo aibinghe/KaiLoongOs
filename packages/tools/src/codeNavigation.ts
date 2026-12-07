@@ -80,6 +80,7 @@ export interface PostEditLspDiagnosticsReport {
 
 export interface CodeNavigationServiceOptions {
   timeoutMs?: number
+  maxQueueSize?: number
   lspManager?: PolyglotLspManager
   lspOptions?: PolyglotLspManagerOptions
   /**
@@ -227,16 +228,22 @@ export function validateNavigation(request: ExtendedCodeNavigationRequest): stri
  */
 export class CodeNavigationService {
   private static readonly MAX_CONCURRENCY = 2
+  private static readonly DEFAULT_MAX_QUEUE_SIZE = 16
   private static readonly IDLE_TTL_MS = 30_000
   private active = 0
   private sequence = 0
   private shuttingDown = false
   private shutdownEpoch = 0
   private readonly timeoutMs: number
+  private readonly maxQueueSize: number
   private readonly structuralFallback: boolean
   readonly lspManager: PolyglotLspManager
   private readonly ownsLspManager: boolean
   private readonly warmingLspSessions = new Map<string, Promise<void>>()
+  private readonly waitQueue: Array<{
+    grant: () => void
+    rejectWith: (result: Result<ExtendedCodeNavigationResult>) => void
+  }> = []
 
   private readonly idlePool: Array<{
     worker: Worker
@@ -247,11 +254,13 @@ export class CodeNavigationService {
   constructor(timeoutMsOrOptions: number | CodeNavigationServiceOptions = 10_000) {
     if (typeof timeoutMsOrOptions === 'number') {
       this.timeoutMs = timeoutMsOrOptions
+      this.maxQueueSize = CodeNavigationService.DEFAULT_MAX_QUEUE_SIZE
       this.structuralFallback = true
       this.lspManager = new PolyglotLspManager()
       this.ownsLspManager = true
     } else {
       this.timeoutMs = timeoutMsOrOptions.timeoutMs ?? 10_000
+      this.maxQueueSize = Math.max(0, Math.floor(timeoutMsOrOptions.maxQueueSize ?? CodeNavigationService.DEFAULT_MAX_QUEUE_SIZE))
       this.structuralFallback = timeoutMsOrOptions.structuralFallback ?? true
       if (timeoutMsOrOptions.lspManager) {
         this.lspManager = timeoutMsOrOptions.lspManager
@@ -505,24 +514,119 @@ export class CodeNavigationService {
     }
   }
 
+  private acquireConcurrencySlot(
+    signal?: AbortSignal,
+    waitBudgetMs?: number,
+  ): Promise<Result<ExtendedCodeNavigationResult> | null> {
+    if (signal?.aborted) {
+      return Promise.resolve({
+        success: false,
+        errorKind: 'abort',
+        error: 'Code navigation cancelled',
+      })
+    }
+    if (this.active < CodeNavigationService.MAX_CONCURRENCY) {
+      this.active += 1
+      return Promise.resolve(null)
+    }
+    if (this.waitQueue.length >= this.maxQueueSize) {
+      return Promise.resolve({
+        success: false,
+        errorKind: 'environment',
+        error: `Code navigation queue limit (${this.maxQueueSize}) reached; retry after active queries complete`,
+      })
+    }
+    const queueTimeoutMs = Number.isFinite(waitBudgetMs)
+      ? Math.max(1, Math.min(10_000, waitBudgetMs as number))
+      : 10_000
+    return new Promise(resolveSlot => {
+      let settled = false
+      const removeFromQueue = () => {
+        const idx = this.waitQueue.indexOf(entry)
+        if (idx >= 0) this.waitQueue.splice(idx, 1)
+      }
+      const cleanup = () => {
+        clearTimeout(queueTimer)
+        signal?.removeEventListener('abort', onAbort)
+      }
+      const onAbort = () => {
+        if (settled) return
+        settled = true
+        removeFromQueue()
+        cleanup()
+        resolveSlot({
+          success: false,
+          errorKind: 'abort',
+          error: 'Code navigation cancelled',
+        })
+      }
+      const queueTimer = setTimeout(() => {
+        if (settled) return
+        settled = true
+        removeFromQueue()
+        cleanup()
+        resolveSlot({
+          success: false,
+          errorKind: 'environment',
+          error: `Code navigation waited ${queueTimeoutMs} ms for an available compiler worker. Narrow the project or retry.`,
+        })
+      }, queueTimeoutMs)
+      queueTimer.unref?.()
+
+      const entry = {
+        grant: () => {
+          if (settled) return
+          settled = true
+          cleanup()
+          this.active += 1
+          resolveSlot(null)
+        },
+        rejectWith: (result: Result<ExtendedCodeNavigationResult>) => {
+          if (settled) return
+          settled = true
+          cleanup()
+          resolveSlot(result)
+        },
+      }
+      this.waitQueue.push(entry)
+      signal?.addEventListener('abort', onAbort, { once: true })
+    })
+  }
+
+  private releaseConcurrencySlot(): void {
+    this.active = Math.max(0, this.active - 1)
+    while (this.active < CodeNavigationService.MAX_CONCURRENCY && this.waitQueue.length > 0) {
+      const next = this.waitQueue.shift()!
+      next.grant()
+    }
+  }
+
   private async runWorkerQuery(
     workspace: string,
     request: ExtendedCodeNavigationRequest,
   ): Promise<Result<ExtendedCodeNavigationResult>> {
-    if (this.active >= CodeNavigationService.MAX_CONCURRENCY) {
-      return {
-        success: false,
-        errorKind: 'environment',
-        error: 'Two compiler queries are already running; retry after one completes',
-      }
+    const effectiveTimeoutMs = Number.isFinite(this.timeoutMs)
+      ? Math.max(1, Math.min(10_000, this.timeoutMs))
+      : 10_000
+    const startedWaitAt = Date.now()
+    const slotError = await this.acquireConcurrencySlot(request.signal, effectiveTimeoutMs)
+    if (slotError) {
+      return slotError
     }
-    this.active++
     let worker: Worker | undefined
     try {
       const { signal, ...input } = request
+      if (signal?.aborted) {
+        return {
+          success: false,
+          errorKind: 'abort',
+          error: 'Code navigation cancelled',
+        }
+      }
       worker = this.acquireWorker()
       const activeWorker = worker
       const queryId = ++this.sequence
+      const remainingTimeoutMs = Math.max(1, effectiveTimeoutMs - (Date.now() - startedWaitAt))
       return await new Promise<Result<ExtendedCodeNavigationResult>>(resolveResult => {
         let settled = false
         const cleanupListeners = () => {
@@ -584,16 +688,13 @@ export class CodeNavigationService {
             error: 'Code navigation cancelled; compiler worker terminated',
           })
         }
-        const timeoutMs = Number.isFinite(this.timeoutMs)
-          ? Math.max(1, Math.min(10_000, this.timeoutMs))
-          : 10_000
         const timer = setTimeout(() => {
           void finishTerminate({
             success: false,
             errorKind: 'environment',
-            error: `Code navigation exceeded ${timeoutMs} ms; compiler worker terminated. Narrow the project.`,
+            error: `Code navigation exceeded ${effectiveTimeoutMs} ms; compiler worker terminated. Narrow the project.`,
           })
-        }, timeoutMs)
+        }, remainingTimeoutMs)
         activeWorker.on('message', onMessage)
         activeWorker.once('error', onError)
         activeWorker.once('exit', onExit)
@@ -612,7 +713,7 @@ export class CodeNavigationService {
         error: error instanceof Error ? error.message : String(error),
       }
     } finally {
-      this.active--
+      this.releaseConcurrencySlot()
     }
   }
 
@@ -724,18 +825,22 @@ export class CodeNavigationService {
       if (remaining <= 0) break
 
       if (TS_JS_EXTENSIONS.has(target.ext)) {
-        // Race non-destructive worker query against soft budget; let cold worker finish warming in background if slow.
+        // Race worker query against soft budget and abort/clean up on timeout so slots never leak.
         let timedOutSoft = false
         let softTimer: ReturnType<typeof setTimeout> | undefined
+        const diagAbort = new AbortController()
         const workerPromise = this.runWorkerQuery(workspaceRoot, {
           operation: 'diagnostics',
           path: target.absPath,
+          signal: diagAbort.signal,
         })
+        void workerPromise.catch(() => undefined)
         const softRace = await Promise.race([
           workerPromise,
           new Promise<null>(resolveNull => {
             softTimer = setTimeout(() => {
               timedOutSoft = true
+              diagAbort.abort()
               resolveNull(null)
             }, remaining)
             softTimer.unref?.()
@@ -819,13 +924,20 @@ export class CodeNavigationService {
         } else if (Date.now() < deadline) {
           // Fast structural syntax check fallback when external LSP is not active
           let softTimer: ReturnType<typeof setTimeout> | undefined
+          const structAbort = new AbortController()
+          const structPromise = this.runWorkerQuery(workspaceRoot, {
+            operation: 'diagnostics',
+            path: target.absPath,
+            signal: structAbort.signal,
+          })
+          void structPromise.catch(() => undefined)
           const structRes = await Promise.race([
-            this.runWorkerQuery(workspaceRoot, {
-              operation: 'diagnostics',
-              path: target.absPath,
-            }),
+            structPromise,
             new Promise<null>(resolveNull => {
-              softTimer = setTimeout(() => resolveNull(null), Math.max(20, deadline - Date.now()))
+              softTimer = setTimeout(() => {
+                structAbort.abort()
+                resolveNull(null)
+              }, Math.max(20, deadline - Date.now()))
               softTimer.unref?.()
             }),
           ])
@@ -926,6 +1038,14 @@ export class CodeNavigationService {
     this.shuttingDown = true
     this.shutdownEpoch += 1
     try {
+      while (this.waitQueue.length > 0) {
+        const waiter = this.waitQueue.shift()!
+        waiter.rejectWith({
+          success: false,
+          errorKind: 'abort',
+          error: 'Code navigation service shut down',
+        })
+      }
       while (this.idlePool.length > 0) {
         const entry = this.idlePool.pop()!
         clearTimeout(entry.timer)

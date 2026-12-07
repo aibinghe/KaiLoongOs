@@ -229,19 +229,21 @@ export function detectWindowsSandboxSupport(options: DetectWindowsSandboxOptions
       }
     }
 
-    if (caps.appContainer && caps.jobObject) {
+    // Default workspace commands to Restricted Token + Job Object because Win32 AppContainer
+    // cannot traverse non-inheriting user workspace trees without recursive host DACL mutation.
+    if (caps.jobObject && caps.restrictedToken) {
       return {
         available: true,
-        backend: 'windows-appcontainer',
+        backend: 'windows-restricted',
         helperPath,
         capabilities: caps,
       }
     }
 
-    if (caps.jobObject && caps.restrictedToken) {
+    if (caps.appContainer && caps.jobObject) {
       return {
         available: true,
-        backend: 'windows-restricted',
+        backend: 'windows-appcontainer',
         helperPath,
         capabilities: caps,
       }
@@ -287,10 +289,10 @@ function selectWindowsSandboxMode(
     return { mode: 'restricted', backend: 'windows-restricted' }
   }
 
-  if (canAppContainer) {
-    return { mode: 'appcontainer', backend: 'windows-appcontainer' }
+  if (canRestricted) {
+    return { mode: 'restricted', backend: 'windows-restricted' }
   }
-  return { mode: 'restricted', backend: 'windows-restricted' }
+  return { mode: 'appcontainer', backend: 'windows-appcontainer' }
 }
 
 /**
@@ -324,7 +326,11 @@ export function prepareWindowsSandbox(
     allowGitConfig: input.config.filesystem.allowGitConfig,
     platform: 'win32',
   })
-  const dotfileGuardPlan = prepareProtectedDotfileGuardPlan(carveouts)
+  const dotfileGuardPlan = prepareProtectedDotfileGuardPlan(carveouts, [], {
+    snapshotExisting: true,
+    writableRoots: userWriteRoots,
+    allowGitConfig: input.config.filesystem.allowGitConfig,
+  })
   const deniedWritePaths = [...new Set(carveouts.map(c => c.resolvedPath))]
   const deniedReadPaths = [
     ...new Set([

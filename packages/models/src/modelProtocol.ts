@@ -141,9 +141,11 @@ function planUnfilteredModelProtocols(
   model: string,
   baseUrl?: string,
 ): ModelProtocol[] {
+  const effectiveProvider = baseUrl?.trim()
+    ? inferProviderFromBaseUrl(baseUrl, provider)
+    : provider
   if (isAnthropicEndpointUrl(baseUrl)) {
-    const effectiveProvider = provider === 'custom' ? inferProviderFromBaseUrl(baseUrl || '', 'custom') : provider
-    if ((effectiveProvider === 'deepseek' || looksLikeDeepSeekModel(model)) && looksLikeDeepSeekProModel(model)) {
+    if (effectiveProvider === 'deepseek' || looksLikeDeepSeekModel(model)) {
       return ['anthropic_messages', 'openai_chat']
     }
     return ['anthropic_messages', 'openai_chat', 'openai_responses']
@@ -151,21 +153,21 @@ function planUnfilteredModelProtocols(
   // Custom endpoints are generally OpenAI-compatible gateways even when the
   // model id contains "claude" or "gpt". Provider configuration outranks
   // the model marketing name for third-party protocol selection.
-  if (provider === 'custom' || provider === 'openrouter') {
+  if (effectiveProvider === 'custom' || effectiveProvider === 'openrouter') {
+    if (looksLikeDeepSeekModel(model)) {
+      return looksLikeDeepSeekProModel(model)
+        ? ['openai_chat', 'anthropic_messages']
+        : ['openai_chat', 'anthropic_messages', 'openai_responses']
+    }
     return ['openai_chat', 'openai_responses', 'anthropic_messages']
   }
-  if (provider === 'anthropic' || looksLikeClaudeModel(model)) {
+  if (effectiveProvider === 'anthropic' || looksLikeClaudeModel(model)) {
     return ['anthropic_messages', 'openai_chat', 'openai_responses']
   }
-  if (provider === 'deepseek' || looksLikeDeepSeekModel(model)) {
-    if (looksLikeDeepSeekProModel(model)) {
-      return ['openai_chat', 'anthropic_messages']
-    }
-    if (looksLikeDeepSeekFlashModel(model)) {
-      return ['openai_chat', 'openai_responses', 'anthropic_messages']
-    }
+  if (effectiveProvider === 'deepseek' || looksLikeDeepSeekModel(model)) {
+    return ['openai_chat', 'anthropic_messages']
   }
-  if (provider === 'openai' || looksLikeResponsesPreferredModel(model)) {
+  if (effectiveProvider === 'openai' || looksLikeResponsesPreferredModel(model)) {
     return ['openai_responses', 'openai_chat', 'anthropic_messages']
   }
   return ['openai_chat', 'openai_responses', 'anthropic_messages']
@@ -207,8 +209,8 @@ export function looksLikeDeepSeekFlashModel(model: string): boolean {
 }
 
 export function shouldFallbackProtocol(error: ModelProtocolRequestError): boolean {
-  if (error.kind === 'response_shape') return true
   if (error.receivedStreamData) return false
+  if (error.kind === 'response_shape') return true
   if (error.status === undefined) return false
   if (NEVER_CROSS_PROTOCOL_STATUSES.has(error.status) || error.status >= 500) return false
   if (DIRECT_FALLBACK_STATUSES.has(error.status)) return true
@@ -284,13 +286,28 @@ export function toResponsesTools(tools: unknown[], customInputs: ResponsesCustom
   return converted
 }
 
-export function toResponsesInput(messages: Array<Record<string, unknown>>, customInputs: ResponsesCustomToolInputs = {}): Array<Record<string, unknown>> {
+export interface ToResponsesInputOptions {
+  /** When true (default for `store: false`), omit `reasoning` items that lack `encrypted_content`. */
+  stateless?: boolean
+  /** When false, strip `responses_reasoning_items` and standalone `reasoning` items. */
+  reasoningEnabled?: boolean
+}
+
+export function toResponsesInput(
+  messages: Array<Record<string, unknown>>,
+  customInputs: ResponsesCustomToolInputs = {},
+  options?: ToResponsesInputOptions,
+): Array<Record<string, unknown>> {
+  const stateless = options?.stateless !== false
+  const reasoningEnabled = options?.reasoningEnabled !== false
   const input: Array<Record<string, unknown>> = []
   const customCallIds = new Set<string>()
   for (const message of messages) {
     const role = typeof message.role === 'string' ? message.role : ''
     if (!role && message.type === 'reasoning') {
-      appendResponsesReasoningItems(input, [message])
+      if (reasoningEnabled) {
+        appendResponsesReasoningItems(input, [message], stateless)
+      }
       continue
     }
     if (role === 'system' || role === 'developer') continue
@@ -307,10 +324,26 @@ export function toResponsesInput(messages: Array<Record<string, unknown>>, custo
     }
 
     if (role === 'assistant' && Array.isArray(message.tool_calls)) {
-      appendResponsesReasoningItems(input, message.responses_reasoning_items)
-      if (hasResponseContent(message.content)) {
-        input.push({ role: 'assistant', content: convertResponseMessageContent(message.content) })
+      const rawReasoningItems = reasoningEnabled && Array.isArray(message.responses_reasoning_items)
+        ? message.responses_reasoning_items
+        : []
+      const preToolReasoning: unknown[] = []
+      const reasoningAfterCallId = new Map<string, unknown[]>()
+      for (const item of rawReasoningItems) {
+        if (item && typeof item === 'object' && typeof (item as { after_call_id?: unknown }).after_call_id === 'string' && (item as { after_call_id: string }).after_call_id) {
+          const anchorId = (item as { after_call_id: string }).after_call_id
+          const list = reasoningAfterCallId.get(anchorId) ?? []
+          list.push(item)
+          reasoningAfterCallId.set(anchorId, list)
+        } else {
+          preToolReasoning.push(item)
+        }
       }
+      appendResponsesReasoningItems(input, preToolReasoning, stateless)
+      if (hasResponseContent(message.content)) {
+        input.push({ role: 'assistant', content: convertResponseMessageContent(message.content, 'assistant') })
+      }
+      const emittedAnchors = new Set<string>()
       for (const toolCall of message.tool_calls) {
         if (!toolCall || typeof toolCall !== 'object') continue
         const record = toolCall as Record<string, unknown>
@@ -319,6 +352,7 @@ export function toResponsesInput(messages: Array<Record<string, unknown>>, custo
           : null
         if (!fn || typeof fn.name !== 'string') continue
         const callId = typeof record.id === 'string' && record.id ? record.id : `call_${input.length}`
+        let emittedCall = false
         if (Object.prototype.hasOwnProperty.call(customInputs, fn.name)) {
           let args: unknown = fn.arguments
           try { if (typeof args === 'string') args = JSON.parse(args) } catch { /* Preserve malformed history in its function envelope. */ }
@@ -328,29 +362,43 @@ export function toResponsesInput(messages: Array<Record<string, unknown>>, custo
             && typeof (args as Record<string, unknown>)[key] === 'string') {
             customCallIds.add(callId)
             input.push({ type: 'custom_tool_call', call_id: callId, name: fn.name, input: (args as Record<string, unknown>)[key] })
-            continue
+            emittedCall = true
           }
         }
-        customCallIds.delete(callId)
-        input.push({
-          type: 'function_call',
-          call_id: callId,
-          name: fn.name,
-          arguments: typeof fn.arguments === 'string' ? fn.arguments : JSON.stringify(fn.arguments || {}),
-        })
+        if (!emittedCall) {
+          customCallIds.delete(callId)
+          input.push({
+            type: 'function_call',
+            call_id: callId,
+            name: fn.name,
+            arguments: typeof fn.arguments === 'string' ? fn.arguments : JSON.stringify(fn.arguments || {}),
+          })
+        }
+        const trailingReasoning = reasoningAfterCallId.get(callId)
+        if (trailingReasoning?.length) {
+          emittedAnchors.add(callId)
+          appendResponsesReasoningItems(input, trailingReasoning, stateless)
+        }
+      }
+      for (const [anchorId, remaining] of reasoningAfterCallId) {
+        if (!emittedAnchors.has(anchorId)) {
+          appendResponsesReasoningItems(input, remaining, stateless)
+        }
       }
       continue
     }
 
     if (role === 'user' || role === 'assistant') {
-      if (role === 'assistant') appendResponsesReasoningItems(input, message.responses_reasoning_items)
-      input.push({ role, content: convertResponseMessageContent(message.content) })
+      if (role === 'assistant' && reasoningEnabled) {
+        appendResponsesReasoningItems(input, message.responses_reasoning_items, stateless)
+      }
+      input.push({ role, content: convertResponseMessageContent(message.content, role) })
     }
   }
   return input
 }
 
-function appendResponsesReasoningItems(input: Array<Record<string, unknown>>, rawItems: unknown): void {
+function appendResponsesReasoningItems(input: Array<Record<string, unknown>>, rawItems: unknown, stateless = true): void {
   if (!Array.isArray(rawItems)) return
   for (const item of rawItems) {
     if (!item || typeof item !== 'object') continue
@@ -365,6 +413,7 @@ function appendResponsesReasoningItems(input: Array<Record<string, unknown>>, ra
     const encryptedContent = typeof record.encrypted_content === 'string' && record.encrypted_content
       ? record.encrypted_content
       : undefined
+    if (stateless && !encryptedContent) continue
     if (summary.length === 0 && !encryptedContent) continue
     input.push({
       type: 'reasoning',
@@ -390,18 +439,27 @@ function stringifyResponseContent(content: unknown): string {
   }
 }
 
-function convertResponseMessageContent(content: unknown): unknown {
+function convertResponseMessageContent(content: unknown, role: 'user' | 'assistant' = 'user'): unknown {
   if (!Array.isArray(content)) return typeof content === 'string' ? content : stringifyResponseContent(content)
-  return content.map(block => {
-    if (!block || typeof block !== 'object') return { type: 'input_text', text: String(block) }
+  const textType = role === 'assistant' ? 'output_text' : 'input_text'
+  return content.flatMap(block => {
+    if (!block || typeof block !== 'object') return [{ type: textType, text: String(block) }]
     const record = block as Record<string, unknown>
-    if (record.type === 'text') return { type: 'input_text', text: typeof record.text === 'string' ? record.text : '' }
+    if (record.type === 'text' || record.type === 'input_text' || record.type === 'output_text') {
+      return [{ type: textType, text: typeof record.text === 'string' ? record.text : '' }]
+    }
+    if (role === 'assistant') {
+      if (record.type === 'refusal' && typeof record.refusal === 'string') {
+        return [{ type: 'refusal', refusal: record.refusal }]
+      }
+      return []
+    }
     if (record.type === 'image_url') {
       const imageUrl = record.image_url && typeof record.image_url === 'object'
         ? (record.image_url as Record<string, unknown>).url
         : record.image_url
-      return { type: 'input_image', image_url: imageUrl }
+      return [{ type: 'input_image', image_url: imageUrl }]
     }
-    return record
+    return [record]
   })
 }

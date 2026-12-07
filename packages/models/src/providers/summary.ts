@@ -236,10 +236,12 @@ export function prepareSummary(protocol: ModelProtocol, input: ModelSummaryInput
             for (let i = priorBlocks.length - 1; i >= 0; i -= 1) {
               const block = priorBlocks[i]
               if (!block || typeof block !== 'object') continue
-              const type = (block as Record<string, unknown>).type
+              const record = block as Record<string, unknown>
+              const type = record.type
               if (type === 'thinking' || type === 'redacted_thinking') continue
+              if (type === 'text' && (typeof record.text !== 'string' || record.text.length === 0)) continue
               priorBlocks[i] = {
-                ...(block as Record<string, unknown>),
+                ...record,
                 cache_control: { ...marker },
               }
               break
@@ -286,7 +288,12 @@ export function prepareSummary(protocol: ModelProtocol, input: ModelSummaryInput
               body.max_tokens = Math.min(desiredMaxTokens, effectiveCeiling)
             } else {
               body.max_tokens = effectiveCeiling
-              thinking.budget_tokens = fitThinkingBudget(budgetTokens, effectiveCeiling)
+              const fitted = fitThinkingBudget(budgetTokens, effectiveCeiling)
+              if (fitted >= 1_024) {
+                thinking.budget_tokens = fitted
+              } else {
+                delete body.thinking
+              }
             }
           }
         }

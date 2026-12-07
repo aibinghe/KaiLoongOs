@@ -1,7 +1,7 @@
 export interface SkillPromptTarget {
   setAppendSystemPrompt(prompt: string | undefined): void
 }
-import type { LoadedSkill } from './loader'
+import type { LoadedSkill, LoadSkillsOptions } from './loader'
 import { loadAllSkills } from './loader'
 
 /** Skill 统一来源：全部注册到系统级别 */
@@ -11,18 +11,50 @@ export class SkillRuntime {
   private skills: LoadedSkill[] = []
   private readonly registered = new Map<string, LoadedSkill>()
   private activeSkillId: string | null = null
+  private readonly userSkillsRoot?: string
+  private workspaceTrusted?: boolean
 
-  constructor(private workspacePath: string, private userSkillsRoot?: string) {
+  constructor(
+    private workspacePath: string,
+    userSkillsRootOrOptions?: string | LoadSkillsOptions,
+    options?: { workspaceTrusted?: boolean },
+  ) {
+    if (typeof userSkillsRootOrOptions === 'string') {
+      this.userSkillsRoot = userSkillsRootOrOptions
+      this.workspaceTrusted = options?.workspaceTrusted
+    } else if (userSkillsRootOrOptions && typeof userSkillsRootOrOptions === 'object') {
+      this.userSkillsRoot = userSkillsRootOrOptions.userSkillsRoot
+      this.workspaceTrusted = userSkillsRootOrOptions.workspaceTrusted
+    } else {
+      this.workspaceTrusted = options?.workspaceTrusted
+    }
     this.reload()
   }
 
+  setWorkspaceTrusted(trusted: boolean): void {
+    const next = Boolean(trusted)
+    if (this.workspaceTrusted === next) return
+    this.workspaceTrusted = next
+    this.reload()
+  }
+
+  isWorkspaceTrusted(): boolean {
+    return this.workspaceTrusted !== false
+  }
+
   reload(): void {
-    const diskSkills = loadAllSkills(this.workspacePath, this.userSkillsRoot)
+    const diskSkills = loadAllSkills(this.workspacePath, {
+      userSkillsRoot: this.userSkillsRoot,
+      workspaceTrusted: this.workspaceTrusted,
+    })
     const byId = new Map<string, LoadedSkill>(diskSkills.map(skill => [skill.id, skill]))
     for (const [id, skill] of this.registered) {
       if (!byId.has(id)) byId.set(id, skill)
     }
     this.skills = [...byId.values()]
+    if (this.activeSkillId && !byId.has(this.activeSkillId)) {
+      this.activeSkillId = null
+    }
   }
 
   /**
@@ -66,9 +98,7 @@ export class SkillRuntime {
     if (!skill) return false
 
     this.activeSkillId = skillId
-    if (skill.systemPrompt) {
-      engine.setAppendSystemPrompt(skill.systemPrompt)
-    }
+    engine.setAppendSystemPrompt(skill.systemPrompt || undefined)
     return true
   }
 

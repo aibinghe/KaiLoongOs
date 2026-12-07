@@ -220,7 +220,8 @@ static BOOL load_userenv_appcontainer(
     return TRUE;
 }
 
-/* Grants or revokes ONLY the ephemeral AppContainer SID (never modifies host user ACEs). */
+/* Grants or revokes ONLY the ephemeral AppContainer SID without recursive DACL propagation
+ * (never uses SUB_CONTAINERS_AND_OBJECTS_INHERIT, which stalls on node_modules and mutates repo file ACEs). */
 static BOOL update_ephemeral_sid_acl(const wchar_t *path, PSID ac_sid, DWORD access_mask, BOOL revoke) {
     PACL old_dacl = NULL, new_dacl = NULL;
     PSECURITY_DESCRIPTOR sd = NULL;
@@ -233,7 +234,7 @@ static BOOL update_ephemeral_sid_acl(const wchar_t *path, PSID ac_sid, DWORD acc
     ZeroMemory(&ea, sizeof(ea));
     ea.grfAccessPermissions = access_mask;
     ea.grfAccessMode = revoke ? REVOKE_ACCESS : GRANT_ACCESS;
-    ea.grfInheritance = SUB_CONTAINERS_AND_OBJECTS_INHERIT;
+    ea.grfInheritance = NO_INHERITANCE;
     ea.Trustee.TrusteeForm = TRUSTEE_IS_SID;
     ea.Trustee.TrusteeType = TRUSTEE_IS_UNKNOWN;
     ea.Trustee.ptstrName = (LPWSTR)ac_sid;
@@ -481,7 +482,7 @@ int main(void) {
         return 2;
     }
 
-    const wchar_t *mode = L"appcontainer";
+    const wchar_t *mode = L"restricted";
     const wchar_t *cwd = NULL;
     BOOL deny_net = FALSE;
     BOOL allow_local_net = FALSE;

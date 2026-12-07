@@ -1,6 +1,7 @@
 import { parseTextToolCalls, stripTextToolCallMarkup } from '@fluxos/contracts/toolCallMarkup'
 import { ModelProtocolRequestError } from '../modelProtocol'
 import { hasCompleteToolPayloads, isOutputLimitFinishReason, normalizeCompletedToolArgumentsJson } from '../modelStream'
+import { estimateFastTextTokens } from '../tokenCounter'
 import type { ModelCompletion, ModelExchange, ModelStreamCallbacks } from './providerAdapter'
 
 /** Normalize wire results while preserving each protocol's terminal-event contract. */
@@ -14,16 +15,32 @@ export function completeModelExchange(
   const responses = protocol === 'openai_responses'
   const { inputTokens, outputTokens, cacheReadTokens } = stream
   const totalInput = inputTokens + (anthropic ? cacheReadTokens + (stream.cacheCreationTokens ?? 0) : 0)
+  const cacheWriteTokens = typeof stream.cacheCreationTokens === 'number' && stream.cacheCreationTokens > 0
+    ? stream.cacheCreationTokens
+    : undefined
+  const providerReasoningTokens = typeof stream.reasoningTokens === 'number' && stream.reasoningTokens > 0
+    ? stream.reasoningTokens
+    : undefined
+  const reasoningTokenCount = providerReasoningTokens
+    ?? (stream.reasoning.length > 0 ? estimateFastTextTokens(stream.reasoning) : 0)
   const completion: ModelCompletion = {
     text: stream.text, reasoning: stream.reasoning, toolCalls: [],
-    tokens: { input: totalInput, output: outputTokens, cached: cacheReadTokens, total: totalInput + outputTokens, source: 'provider' },
+    tokens: {
+      input: totalInput,
+      output: outputTokens,
+      cached: cacheReadTokens,
+      ...(cacheWriteTokens !== undefined ? { cacheWrite: cacheWriteTokens } : {}),
+      ...(providerReasoningTokens !== undefined ? { reasoning: providerReasoningTokens } : {}),
+      total: totalInput + outputTokens,
+      source: 'provider',
+    },
     usage: { inputTokens: anthropic ? Math.max(0, inputTokens + (stream.cacheCreationTokens ?? 0))
       : stream.cacheMissTokens ?? Math.max(0, inputTokens - cacheReadTokens),
       outputTokens, cached: cacheReadTokens, totalInputTokens: totalInput },
-    shouldRecordUsage: inputTokens > 0 || outputTokens > 0,
+    shouldRecordUsage: totalInput > 0 || outputTokens > 0,
     cache: { inputTokens: totalInput, cacheReadTokens, ...(anthropic ? { cacheCreationTokens: stream.cacheCreationTokens ?? 0 } : {}) },
     interrupted: !responses && stream.interrupted === true,
-    reasoningTokenCount: stream.reasoningTokens || Math.max(1, Math.ceil(stream.reasoning.length / 4)),
+    reasoningTokenCount,
     rawReasoningPayload: anthropic
       ? (stream.rawReasoningBlocks?.length ? { provider: 'anthropic', blocks: stream.rawReasoningBlocks } : undefined)
       : responses && stream.rawResponsesReasoningItems?.length
@@ -48,20 +65,25 @@ export function completeModelExchange(
       || (anthropic ? 'Anthropic request failed' : responses ? 'Responses request failed' : 'Model request failed')
     return fail(message, result.status ? 'http' : 'network')
   }
-  const hasCompleteInterruptedTools = (calls: Array<{ name: string; argumentsJson: string }>): boolean =>
-    calls.length > 0 && calls.every(call =>
-      Boolean(call.name.trim())
-      && call.argumentsJson.trim().length > 0
-      && normalizeCompletedToolArgumentsJson(call.argumentsJson) !== null,
-    )
+  const isCompleteInterruptedToolCall = (call: { name: string; argumentsJson: string; closed?: boolean }): boolean =>
+    Boolean(call.name.trim())
+    && (call.closed === true || call.argumentsJson.trim().length > 0)
+    && normalizeCompletedToolArgumentsJson(call.argumentsJson) !== null
+  const hasCompleteInterruptedTools = (calls: Array<{ name: string; argumentsJson: string; closed?: boolean }>): boolean =>
+    calls.length > 0 && calls.every(isCompleteInterruptedToolCall)
   const streamFailure = stream.streamFailure || (anthropic && !stream.sawTerminalEvent ? 'Anthropic stream ended before a terminal event' : '')
-  if (streamFailure) {
-    if (responses && isOutputLimitFinishReason(streamFailure) && stream.toolCalls.length > 0 && !hasCompleteInterruptedTools(stream.toolCalls)) {
-      completion.truncatedToolCalls = stream.toolCalls
-        .filter(call => Boolean(call.name.trim()))
+  const responsesOutputLimit = Boolean(responses && streamFailure && isOutputLimitFinishReason(streamFailure))
+  if (responsesOutputLimit) {
+    completion.interrupted = true
+  }
+  if (streamFailure && !responsesOutputLimit) {
+    if (stream.toolCalls.length > 0 && !hasCompleteInterruptedTools(stream.toolCalls)) {
+      const truncated = stream.toolCalls
+        .filter(call => Boolean(call.name.trim()) && !isCompleteInterruptedToolCall(call))
         .map(call => ({ id: call.id, name: call.name }))
+      if (truncated.length > 0) completion.truncatedToolCalls = truncated
     }
-    return fail(streamFailure, 'stream', !(responses && isOutputLimitFinishReason(streamFailure)))
+    return fail(streamFailure, 'stream', true)
   }
 
   let entries = stream.toolCalls
@@ -78,10 +100,17 @@ export function completeModelExchange(
     }
   }
   if (completion.interrupted && entries.length > 0 && !hasCompleteInterruptedTools(entries)) {
-    completion.truncatedToolCalls = entries
-      .filter(call => Boolean(call.name.trim()))
+    const closedComplete = entries.filter(call => call.closed === true && isCompleteInterruptedToolCall(call))
+    const truncated = entries
+      .filter(call => Boolean(call.name.trim()) && !(call.closed === true && isCompleteInterruptedToolCall(call)))
       .map(call => ({ id: call.id, name: call.name }))
-    entries = []
+    if (truncated.length > 0) {
+      completion.truncatedToolCalls = truncated
+    }
+    entries = closedComplete
+  }
+  if (responsesOutputLimit && entries.length === 0) {
+    return fail(streamFailure, 'stream', false)
   }
   completion.toolCalls = entries.map(entry => {
     const raw = (entry.argumentsJson || '').trim()
@@ -98,7 +127,12 @@ export function completeModelExchange(
         args = { __invalid_arguments_json__: raw.slice(0, 200) }
       }
     }
-    return { id: entry.id, name: entry.name, arguments: args }
+    return {
+      id: entry.id,
+      name: entry.name,
+      arguments: args,
+      ...(entry.extraContent ? { extraContent: entry.extraContent } : {}),
+    }
   })
   if (!anthropic) {
     const textTools = parseTextToolCalls(completion.text)
@@ -126,10 +160,11 @@ export function completeModelExchange(
         : JSON.stringify(toolCall.arguments)
       onToolCallReady({
         index,
-        id: toolCall.id,
-        name: toolCall.name,
-        argumentsJson,
-      })
+              id: toolCall.id,
+              name: toolCall.name,
+              argumentsJson,
+              ...(toolCall.extraContent ? { extraContent: toolCall.extraContent } : {}),
+            })
     }
   }
   return completion

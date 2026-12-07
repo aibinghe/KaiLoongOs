@@ -68,6 +68,8 @@ export function applyFailurePolicy(
   return {}
 }
 
+export const HOOK_CLOSE_FALLBACK_TIMEOUT_MS = 1_500
+
 export async function runCommandHook(
   context: HookHandlerRunnerContext,
   handler: CommandHookHandlerConfig,
@@ -89,19 +91,22 @@ export async function runCommandHook(
     ? resolve(pluginRoot ?? context.workspacePath ?? process.cwd(), rawCwd)
     : baseCwd
 
-  const substitutedCommand = substituteHookTemplateVars(handler.command, templateVars)
   const isDirectArgvMode = Array.isArray(handler.args)
 
   let initialExecutable: string
   let initialArgs: string[]
   if (isDirectArgvMode) {
-    initialExecutable = substitutedCommand
+    initialExecutable = substituteHookTemplateVars(handler.command, templateVars)
     initialArgs = handler.args!.map(arg => substituteHookTemplateVars(arg, templateVars))
   } else {
+    const isWinCmd = process.platform === 'win32' && !handler.shell
     const shellExecutable = handler.shell
       || (process.platform === 'win32' ? (context.baseEnv.COMSPEC || 'cmd.exe') : '/bin/sh')
+    const substitutedCommand = substituteHookTemplateVars(handler.command, templateVars, {
+      shell: isWinCmd ? 'cmd' : 'posix',
+    })
     initialExecutable = shellExecutable
-    initialArgs = process.platform === 'win32' && !handler.shell
+    initialArgs = isWinCmd
       ? ['/d', '/s', '/c', substitutedCommand]
       : ['-c', substitutedCommand]
   }
@@ -115,8 +120,9 @@ export async function runCommandHook(
   const hookExtraEnv: Record<string, string> = {
     ...interpolatedEnvOverrides,
     FLUXAGENT_HOOK_EVENT: payload.event,
-    ...(workspaceRoot ? { FLUXAGENT_PROJECT_DIR: workspaceRoot, FLUX_WORKSPACE_DIR: workspaceRoot } : {}),
-    ...(pluginRoot ? { FLUX_PLUGIN_ROOT: pluginRoot } : {}),
+    FLUXAGENT_PROJECT_DIR: workspaceRoot ?? '',
+    FLUX_WORKSPACE_DIR: workspaceRoot ?? '',
+    FLUX_PLUGIN_ROOT: pluginRoot ?? '',
   }
 
   const sanitizedEnv = buildSanitizedChildEnv({
@@ -159,8 +165,9 @@ export async function runCommandHook(
       spawnEnv = {
         ...prepared.env,
         FLUXAGENT_HOOK_EVENT: payload.event,
-        ...(workspaceRoot ? { FLUXAGENT_PROJECT_DIR: workspaceRoot, FLUX_WORKSPACE_DIR: workspaceRoot } : {}),
-        ...(pluginRoot ? { FLUX_PLUGIN_ROOT: pluginRoot } : {}),
+        FLUXAGENT_PROJECT_DIR: workspaceRoot ?? '',
+        FLUX_WORKSPACE_DIR: workspaceRoot ?? '',
+        FLUX_PLUGIN_ROOT: pluginRoot ?? '',
       }
       finalizeSandbox = prepared.finalize
     } catch (error) {
@@ -197,6 +204,7 @@ export async function runCommandHook(
     let aborted = false
     let settled = false
     let terminationPromise: Promise<unknown> | undefined
+    let closeFallbackTimer: ReturnType<typeof setTimeout> | undefined
 
     const child = spawn(executable, args, {
       cwd,
@@ -206,6 +214,17 @@ export async function runCommandHook(
       windowsHide: true,
       detached: process.platform !== 'win32',
     })
+
+    const armCloseFallbackTimer = () => {
+      if (closeFallbackTimer || settled) return
+      closeFallbackTimer = setTimeout(() => {
+        if (settled) return
+        try { child.stdout?.destroy() } catch {}
+        try { child.stderr?.destroy() } catch {}
+        try { child.stdin?.destroy() } catch {}
+        void finish(child.exitCode, child.signalCode)
+      }, HOOK_CLOSE_FALLBACK_TIMEOUT_MS)
+    }
 
     const terminateChildTree = () => {
       if (!terminationPromise) {
@@ -217,16 +236,24 @@ export async function runCommandHook(
           try { child.kill('SIGKILL') } catch {}
         })
       }
+      armCloseFallbackTimer()
     }
 
     const finish = async (exitCode: number | null, exitSignal: NodeJS.Signals | null, spawnError?: Error) => {
       if (settled) return
       settled = true
       clearTimeout(timer)
+      if (closeFallbackTimer) {
+        clearTimeout(closeFallbackTimer)
+        closeFallbackTimer = undefined
+      }
       signal?.removeEventListener('abort', onAbort)
 
       if (terminationPromise) {
-        await terminationPromise.catch(() => {})
+        await Promise.race([
+          terminationPromise.catch(() => {}),
+          new Promise<void>(resolveWait => setTimeout(resolveWait, HOOK_CLOSE_FALLBACK_TIMEOUT_MS)),
+        ])
       }
 
       const stdout = Buffer.concat(stdoutChunks).toString('utf8')
@@ -314,12 +341,16 @@ export async function runCommandHook(
       aborted = true
       terminateChildTree()
     }
-    signal?.addEventListener('abort', onAbort, { once: true })
-
     const timer = setTimeout(() => {
       timedOut = true
       terminateChildTree()
     }, timeoutMs)
+
+    if (signal?.aborted) {
+      onAbort()
+    } else {
+      signal?.addEventListener('abort', onAbort, { once: true })
+    }
 
     child.stdout?.on('data', (chunk: Buffer | string) => {
       const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, 'utf8')

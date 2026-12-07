@@ -1,7 +1,10 @@
+import { randomUUID } from 'node:crypto'
+import { statSync } from 'node:fs'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { isAbsolute, join, relative, resolve } from 'node:path'
 import { tmpdir } from 'node:os'
 import type { ToolExecutor } from '@fluxos/contracts/toolExecutor'
+import { resolveGitdirFromDotGitFile } from '@fluxos/platform/sandbox'
 
 const DEFAULT_OUTPUT_LIMIT = 60_000
 const MAX_PATHS_PER_OPERATION = 200
@@ -406,6 +409,26 @@ async function commitCurrentIndex(
   return { ok: true, hash: hash.ok ? hash.stdout.trim() : undefined, output: truncateOutput(commit.stdout.trimEnd()) }
 }
 
+function resolveWorkspaceGitDirectory(workspacePath: string): string | null {
+  const dotGit = join(workspacePath, '.git')
+  try {
+    const stat = statSync(dotGit)
+    if (stat.isDirectory()) return dotGit
+    if (stat.isFile()) {
+      for (const candidate of resolveGitdirFromDotGitFile(dotGit)) {
+        try {
+          if (statSync(candidate).isDirectory()) return candidate
+        } catch {
+          continue
+        }
+      }
+    }
+  } catch {
+    // Fall back to os.tmpdir() when .git does not exist locally (e.g. unit-test mocks or parent repo)
+  }
+  return null
+}
+
 export async function gitCommitPaths(
   workspacePath: string,
   message: string,
@@ -413,6 +436,7 @@ export async function gitCommitPaths(
   executor: ToolExecutor,
 ): Promise<GitOperationResult> {
   let temporaryDirectory: string | null = null
+  let temporaryIndexFile: string | null = null
   try {
     const paths = normalizeWorkspacePaths(workspacePath, filePaths)
     const safeMessage = validateCommitMessage(message)
@@ -427,8 +451,15 @@ export async function gitCommitPaths(
     const indexBefore = await runGit(workspacePath, ['ls-files', '-s', '-z', '--', ...paths], executor)
     if (!indexBefore.ok) return { ok: false, error: commandError(indexBefore, 'Unable to snapshot the real Git index') }
 
-    temporaryDirectory = await mkdtemp(join(tmpdir(), 'fluxagent-git-index-'))
-    const indexPath = join(temporaryDirectory, 'index')
+    const gitDir = resolveWorkspaceGitDirectory(workspacePath)
+    let indexPath: string
+    if (gitDir) {
+      temporaryIndexFile = join(gitDir, `fluxagent-git-index-${randomUUID()}`)
+      indexPath = temporaryIndexFile
+    } else {
+      temporaryDirectory = await mkdtemp(join(tmpdir(), 'fluxagent-git-index-'))
+      indexPath = join(temporaryDirectory, 'index')
+    }
     const env = { GIT_INDEX_FILE: indexPath }
     const readTree = await runGit(workspacePath, head.ok ? ['read-tree', 'HEAD'] : ['read-tree', '--empty'], executor, { env })
     if (!readTree.ok) return { ok: false, error: commandError(readTree, 'Unable to initialize isolated Git index') }
@@ -464,6 +495,10 @@ export async function gitCommitPaths(
   } catch (error) {
     return { ok: false, error: error instanceof Error ? error.message : String(error) }
   } finally {
+    if (temporaryIndexFile) {
+      await rm(temporaryIndexFile, { force: true }).catch(() => {})
+      await rm(`${temporaryIndexFile}.lock`, { force: true }).catch(() => {})
+    }
     if (temporaryDirectory) await rm(temporaryDirectory, { recursive: true, force: true }).catch(() => {})
   }
 }

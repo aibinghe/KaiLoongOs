@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, rmSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -66,5 +66,112 @@ describe('canonical persistence hot path', () => {
     expect(reader.selectProjection('conversation-performance', projection => projection.conversation?.title)).toBe('Original')
     first.rename('conversation-performance', 'Other writer', 'custom', 102)
     expect(reader.selectProjection('conversation-performance', projection => projection.conversation?.title)).toBe('Other writer')
+  })
+
+  it('coalesces catalog.json rewrites across sub-second intermediate delta events while keeping list() and structural commits exact', () => {
+    const directory = root()
+    let clock = 10_000
+    const repo = new ConversationRepositoryV2(directory, () => clock)
+    const catalogPath = join(directory, 'catalog.json')
+
+    repo.append([
+      {
+        eventId: 'c1-created',
+        profileId: 'profile-1',
+        conversationId: 'c1',
+        workspaceId: 'workspace-1',
+        source: 'user',
+        provenance: 'live',
+        type: 'conversation.created',
+        at: clock,
+        payload: {
+          record: {
+            schemaVersion: 2,
+            id: 'c1',
+            profileId: 'profile-1',
+            workspaceId: 'workspace-1',
+            title: 'Streaming Conv',
+            titleSource: 'custom',
+            mode: 'vibe',
+            provider: 'openai',
+            model: 'gpt-test',
+            status: 'active',
+            createdAt: clock,
+            updatedAt: clock,
+            lastEventSeq: 0,
+            turnCount: 0,
+            runCount: 0,
+            tags: [],
+          },
+        },
+      },
+      {
+        eventId: 'c1-turn-start',
+        profileId: 'profile-1',
+        conversationId: 'c1',
+        workspaceId: 'workspace-1',
+        turnId: 'turn-1',
+        source: 'agent',
+        provenance: 'live',
+        type: 'turn.started',
+        at: clock,
+        payload: {
+          turn: { id: 'turn-1', conversationId: 'c1', role: 'assistant', status: 'started', createdAt: clock },
+        },
+      },
+      {
+        eventId: 'c1-msg-init',
+        profileId: 'profile-1',
+        conversationId: 'c1',
+        workspaceId: 'workspace-1',
+        turnId: 'turn-1',
+        itemId: 'msg-1',
+        source: 'agent',
+        provenance: 'live',
+        type: 'item.created',
+        at: clock,
+        payload: {
+          item: {
+            schemaVersion: 1,
+            id: 'msg-1',
+            conversationId: 'c1',
+            turnId: 'turn-1',
+            kind: 'assistant_message',
+            status: 'running',
+            createdAt: clock,
+            updatedAt: clock,
+            payload: { text: 'Hello' },
+          },
+        },
+      },
+    ])
+
+    const catalogInodeBeforeDeltas = statSync(catalogPath, { bigint: true }).ino
+    for (let i = 1; i <= 25; i += 1) {
+      clock += 10 // 10ms per token (<1s coalescing window)
+      repo.append([
+        {
+          eventId: `delta-${i}`,
+          profileId: 'profile-1',
+          conversationId: 'c1',
+          workspaceId: 'workspace-1',
+          turnId: 'turn-1',
+          itemId: 'msg-1',
+          source: 'agent',
+          provenance: 'live',
+          type: 'item.text_appended',
+          at: clock,
+          payload: { text: ` tok${i}` },
+        },
+      ])
+    }
+    // catalog.json was NOT rewritten on any of the 25 sub-second delta appends!
+    expect(statSync(catalogPath, { bigint: true }).ino).toBe(catalogInodeBeforeDeltas)
+
+    // Calling list() flushes deferred catalog metadata so callers always observe exact lastEventSeq & updatedAt
+    const listed = repo.list().conversations[0]
+    expect(listed?.lastEventSeq).toBe(28)
+    expect(listed?.updatedAt).toBe(10_250)
+    repo.flush('c1')
   })
 })

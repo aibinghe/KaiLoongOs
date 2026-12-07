@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util'
 import { isTokenUsage } from '@fluxos/contracts/modelUsage'
 import type { ModelRequestRecord } from '@fluxos/contracts/agentTypes'
 import type { AgentTurn, ToolCall, ToolResult } from '@fluxos/contracts/agentTypes'
@@ -550,12 +551,14 @@ export class ConversationRuntimeRepositoryV2 {
       provenance: 'live',
     })
     this.repository.append(plan.events)
+    const previousItemsById = new Map(previousProjection.items.map(item => [item.id, item]))
     const updates = plan.events.flatMap(event => {
       if (event.type !== 'item.created') return []
-      const previous = previousProjection.items.find(item => item.id === event.payload.item.id)
-      if (!previous || (previous.status === event.payload.item.status && JSON.stringify(previous.payload) === JSON.stringify(event.payload.item.payload))) return []
+      const previous = previousItemsById.get(event.payload.item.id)
+      if (!previous || (previous.status === event.payload.item.status && isDeepStrictEqual(previous.payload, event.payload.item.payload))) return []
+      const serializedPayload = JSON.stringify(event.payload.item.payload)
       return [{
-        eventId: eventId('item-update', conversation.id, event.payload.item.id, event.payload.item.status, JSON.stringify(event.payload.item.payload)),
+        eventId: eventId('item-update', conversation.id, event.payload.item.id, event.payload.item.status, serializedPayload),
         profileId: this.profileId,
         conversationId: conversation.id,
         workspaceId: this.workspaceId,
@@ -799,11 +802,40 @@ export class ConversationRuntimeRepositoryV2 {
       at: event.at,
     }
     const inputs: AnyAppendConversationEventV2Input[] = []
+    let itemsById: Map<string, ConversationItemV2> | undefined
+    let runsById: Map<string, ConversationRunV2> | undefined
+    let turnsById: Map<string, ConversationTurnV2> | undefined
+    let toolCallsByCallId: Map<string, Extract<ConversationItemV2, { kind: 'tool_call' }>> | undefined
+
+    const ensureItemsById = (): Map<string, ConversationItemV2> => {
+      if (!itemsById) itemsById = new Map(projection.items.map(item => [item.id, item]))
+      return itemsById
+    }
+    const ensureRunsById = (): Map<string, ConversationRunV2> => {
+      if (!runsById) runsById = new Map(projection.runs.map(run => [run.id, run]))
+      return runsById
+    }
+    const ensureTurnsById = (): Map<string, ConversationTurnV2> => {
+      if (!turnsById) turnsById = new Map(projection.turns.map(turn => [turn.id, turn]))
+      return turnsById
+    }
+    const ensureToolCallsByCallId = (): Map<string, Extract<ConversationItemV2, { kind: 'tool_call' }>> => {
+      if (!toolCallsByCallId) {
+        toolCallsByCallId = new Map()
+        for (const candidate of projection.items) {
+          if (candidate.kind === 'tool_call' && !toolCallsByCallId.has(candidate.payload.toolCallId)) {
+            toolCallsByCallId.set(candidate.payload.toolCallId, candidate)
+          }
+        }
+      }
+      return toolCallsByCallId
+    }
+
     const upsertItem = (item: ConversationItemV2, suffix: string): void => {
-      const previous = projection.items.find(candidate => candidate.id === item.id)
+      const map = ensureItemsById()
+      const previous = map.get(item.id)
       if (previous) {
-        if (previous.status === item.status
-          && JSON.stringify(previous.payload) === JSON.stringify(item.payload)) return
+        if (previous.status === item.status && isDeepStrictEqual(previous.payload, item.payload)) return
         inputs.push({
           ...common,
           eventId: canonicalEventId(event, `${suffix}-updated`),
@@ -824,22 +856,25 @@ export class ConversationRuntimeRepositoryV2 {
           payload: { item },
         })
       }
+      map.set(item.id, item)
     }
     const projectExecution = (snapshot: Record<string, unknown> | null | undefined): void => {
       const runs = Array.isArray(snapshot?.runs) ? snapshot.runs : []
+      const existingRunsMap = ensureRunsById()
       for (const candidate of runs) {
         const workRun = record(candidate)
         const sourceRunId = stringValue(workRun?.id)
         if (!workRun || !sourceRunId) continue
         const runId = portableId('run', sourceRunId)
         if (event.type === 'execution.updated' && event.runId && sourceRunId !== event.runId
-          && projection.runs.some(run => run.id === runId)) continue
+          && existingRunsMap.has(runId)) continue
         const status = workRun.phase === 'aborting' ? 'stopping' : terminalRunStatus(workRun.status)
         const timing = {
           responseMode: workRun.responseMode as WorkRun['responseMode'],
           executionSegments: workRun.executionSegments as WorkRun['executionSegments'],
         }
-        if (!projection.runs.some(run => run.id === runId)) {
+        const previous = existingRunsMap.get(runId)
+        if (!previous) {
           const run: ConversationRunV2 = {
             ...timing,
             id: runId,
@@ -855,12 +890,12 @@ export class ConversationRuntimeRepositoryV2 {
             outcome: stringValue(workRun.outcome) ?? stringValue(workRun.error),
           }
           inputs.push({ ...common, eventId: canonicalEventId(event, `work-run-${runId}-started`), runId, type: 'run.started', payload: { run } })
+          existingRunsMap.set(runId, run)
         } else if (['completed', 'partial', 'failed', 'cancelled'].includes(status)) {
           inputs.push({ ...common, eventId: canonicalEventId(event, `work-run-${runId}-completed`), runId, type: 'run.completed', payload: { ...timing, status: status as Extract<ConversationV2RunStatus, 'completed' | 'partial' | 'failed' | 'cancelled'>, completedAt: numberValue(workRun.completedAt) ?? event.at, outcome: stringValue(workRun.outcome) ?? stringValue(workRun.error) } })
         } else {
-          const previous = projection.runs.find(run => run.id === runId)!
           if (previous.status !== status || previous.responseMode !== timing.responseMode
-            || JSON.stringify(previous.executionSegments) !== JSON.stringify(timing.executionSegments)
+            || !isDeepStrictEqual(previous.executionSegments, timing.executionSegments)
             || previous.outcome !== (stringValue(workRun.outcome) ?? stringValue(workRun.error))) {
             inputs.push({ ...common, eventId: canonicalEventId(event, `work-run-${runId}-updated`), runId, type: 'run.state_changed', payload: { ...timing, status, updatedAt: numberValue(workRun.updatedAt) ?? event.at, outcome: stringValue(workRun.outcome) ?? stringValue(workRun.error) } })
           }
@@ -884,8 +919,8 @@ export class ConversationRuntimeRepositoryV2 {
           const sourceActivityId = stringValue(activity?.id)
           const kind = stringValue(activity?.kind)
           if (!activity || !sourceActivityId || !kind) continue
-        // Tool calls/results already have their own durable records.
-        if (['tool', 'browser', 'computer'].includes(kind)) continue
+          // Tool calls/results already have their own durable records.
+          if (['tool', 'browser', 'computer'].includes(kind)) continue
           const activityId = portableId('activity', sourceActivityId)
           const activityStatus = terminalItemStatus(activity.status)
           const activityBase = {
@@ -898,15 +933,16 @@ export class ConversationRuntimeRepositoryV2 {
             updatedAt: numberValue(activity.updatedAt) ?? event.at,
           }
           let item: ConversationItemV2
-          if (kind === 'browser') item = { ...activityBase, kind: 'browser_activity', payload: { action: stringValue(activity.title) ?? 'browser', result: stringValue(activity.result) ?? stringValue(activity.error) } }
-          else if (kind === 'computer') item = { ...activityBase, kind: 'computer_activity', payload: { action: stringValue(activity.title) ?? 'computer', result: stringValue(activity.result) ?? stringValue(activity.error) } }
-          else if (kind === 'subagent') item = { ...activityBase, kind: 'subagent', payload: { agentId: activityId, task: stringValue(activity.title) ?? 'Subagent task', result: stringValue(activity.result) ?? stringValue(activity.error) } }
-          else if (kind === 'artifact') {
+          if (kind === 'subagent') {
+            item = { ...activityBase, kind: 'subagent', payload: { agentId: activityId, task: stringValue(activity.title) ?? 'Subagent task', result: stringValue(activity.result) ?? stringValue(activity.error) } }
+          } else if (kind === 'artifact') {
             const artifactId = portableId('artifact', stringValue(record(activity.metadata)?.artifactId) ?? activityId)
             const path = portablePathRefsForToolValue(this.workspacePath, this.workspaceId, { path: activity.path })[0]
             item = { ...activityBase, kind: 'artifact', payload: { artifactId, name: stringValue(activity.title) ?? artifactId, path } }
             inputs.push({ ...common, eventId: canonicalEventId(event, `work-artifact-${artifactId}-registered`), runId, itemId: item.id, type: 'artifact.registered', payload: { artifactId, itemId: item.id } })
-          } else item = { ...activityBase, kind: 'notification', payload: { level: activityStatus === 'failed' ? 'error' : activityStatus === 'completed' ? 'success' : 'info', message: [stringValue(activity.title), stringValue(activity.detail), stringValue(activity.result) ?? stringValue(activity.error)].filter(Boolean).join(' · ') } }
+          } else {
+            item = { ...activityBase, kind: 'notification', payload: { level: activityStatus === 'failed' ? 'error' : activityStatus === 'completed' ? 'success' : 'info', message: [stringValue(activity.title), stringValue(activity.detail), stringValue(activity.result) ?? stringValue(activity.error)].filter(Boolean).join(' · ') } }
+          }
           upsertItem(item, `work-activity-${activityId}`)
         }
       }
@@ -963,10 +999,11 @@ export class ConversationRuntimeRepositoryV2 {
       case 'turn.completed': {
         const turn = event.payload.turn
         const turnId = portableId('turn', turn.id)
-        if (!projection.turns.some(candidate => candidate.id === turnId)) {
+        if (!ensureTurnsById().has(turnId)) {
           inputs.push({ ...common, eventId: canonicalEventId(event, 'started'), turnId, type: 'turn.started', payload: { turn: { id: turnId, conversationId: conversation.id, runId: common.runId, role: turn.role === 'tool_result' ? 'system' : turn.role, status: 'started', createdAt: turn.timestamp } } })
         }
-        if (turn.role === 'assistant' && (turn.content || projection.items.some(item => item.turnId === turnId && item.kind === 'assistant_message' && item.status === 'running'))) {
+        const assistantMessageItem = ensureItemsById().get(scopedId('message', turn.id))
+        if (turn.role === 'assistant' && (turn.content || (assistantMessageItem?.turnId === turnId && assistantMessageItem.kind === 'assistant_message' && assistantMessageItem.status === 'running'))) {
           const item: ConversationItemV2 = { schemaVersion: 1, id: scopedId('message', turn.id), conversationId: conversation.id, runId: common.runId, turnId, kind: 'assistant_message', status: itemStatus(turn.metadata?.interrupted), createdAt: turn.timestamp, updatedAt: turn.timestamp, payload: { text: turn.content } }
           inputs.push({ ...common, eventId: canonicalEventId(event, 'message'), turnId, itemId: item.id, type: 'item.created', payload: { item } })
         }
@@ -1010,7 +1047,7 @@ export class ConversationRuntimeRepositoryV2 {
         const id = scopedId('tool-result', itemKey)
         const item: ConversationItemV2 = { schemaVersion: 1, id, conversationId: conversation.id, runId: common.runId, turnId: common.turnId, kind: 'tool_result', status: toolResultCallStatus(result), createdAt: event.at, updatedAt: event.at, payload: { toolCallId, toolName: result.name, output: result.output, isError: result.isError, pathRefs: portablePathRefsForToolValue(this.workspacePath, this.workspaceId, result), ...copyToolResultDetails(result) } }
         inputs.push({ ...common, eventId: canonicalEventId(event), itemId: id, type: 'item.created', payload: { item } })
-        const call = projection.items.find(candidate => candidate.kind === 'tool_call' && candidate.payload.toolCallId === toolCallId)
+        const call = ensureToolCallsByCallId().get(toolCallId)
         if (call) inputs.push({ ...common, eventId: canonicalEventId(event, 'call-completed'), itemId: call.id,
           type: 'item.completed', payload: { status: toolResultCallStatus(result), completedAt: event.at } })
         const args = call?.kind === 'tool_call' ? { ...call.payload.arguments } : {}
@@ -1098,7 +1135,7 @@ export class ConversationRuntimeRepositoryV2 {
           inputs.push({ ...common, eventId: canonicalEventId(event), itemId: id, type: 'item.created', payload: { item } })
         } else if (kind === 'subagent:end' && payload) {
           const id = scopedId('subagent', String(payload.agentId))
-          const previous = projection.items.find(candidate => candidate.id === id)
+          const previous = ensureItemsById().get(id)
           if (previous?.kind === 'subagent') {
             const updated: ConversationItemV2 = {
               ...previous,
@@ -1111,7 +1148,7 @@ export class ConversationRuntimeRepositoryV2 {
         } else if (kind === 'subagent:progress' && payload) {
           const id = scopedId('subagent', String(payload.agentId))
           const progress = record(payload.event)
-          const previous = projection.items.find(candidate => candidate.id === id)
+          const previous = ensureItemsById().get(id)
           if (previous?.kind === 'subagent' && progress) {
             const detail = stringValue(progress.summary) ?? stringValue(progress.text) ?? stringValue(progress.type)
             if (detail) upsertItem({ ...previous, updatedAt: event.at, payload: { ...previous.payload, result: detail } }, 'subagent-progress')

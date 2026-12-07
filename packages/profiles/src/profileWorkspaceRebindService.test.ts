@@ -97,4 +97,50 @@ describe('ProfileWorkspaceRebindService', () => {
     expect(readFileSync(join(layout.conversationsV2Root, 'events', 'conversation-v2.jsonl'), 'utf8')).not.toContain(localPath)
     expect(new ProfileWorkspaceRebindService(layout, () => 30).rebind({ workspaceId, localPath }).updated.conversations).toBe(0)
   })
+
+  it('rebinds >200 V2 conversations across pagination without skipping records when updatedAt advances', () => {
+    const { root, layout, workspaceId } = fixture()
+    const repository = new ConversationRepositoryV2(layout.conversationsV2Root, () => 15)
+    for (let idx = 0; idx < 210; idx += 1) {
+      const cid = `conv-bulk-${String(idx).padStart(3, '0')}`
+      repository.append([
+        {
+          eventId: `created-${cid}`,
+          profileId: layout.profileId,
+          conversationId: cid,
+          workspaceId,
+          source: 'user',
+          provenance: 'imported',
+          type: 'conversation.created',
+          at: 10 + idx,
+          payload: {
+            record: {
+              schemaVersion: 2,
+              id: cid,
+              profileId: layout.profileId,
+              workspaceId,
+              title: `Imported ${idx}`,
+              titleSource: 'custom',
+              mode: 'vibe',
+              provider: 'custom',
+              model: 'model-a',
+              status: 'needs_workspace',
+              createdAt: 10 + idx,
+              updatedAt: 10 + idx,
+              lastEventSeq: 0,
+              turnCount: 0,
+              runCount: 0,
+              tags: [],
+            },
+          },
+        },
+      ])
+    }
+
+    const localPath = join(root, 'expected-workspace')
+    mkdirSync(localPath)
+    let tick = 1_000
+    const result = new ProfileWorkspaceRebindService(layout, () => ++tick).rebind({ workspaceId, localPath })
+    expect(result.updated.conversations).toBe(210)
+  })
 })

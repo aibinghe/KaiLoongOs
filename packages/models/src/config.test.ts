@@ -131,4 +131,16 @@ describe('API config profiles', () => {
     expect(switched.model).toBe('qwen-local')
     expect(switched.apiConfigs).toHaveLength(2)
   })
+
+  it('preserves user reasoning configuration across setConfigValue(config, "model", ...)', () => {
+    const withReasoning: FluxAgentConfig = {
+      ...baseConfig,
+      provider: 'anthropic',
+      model: 'claude-sonnet-4-6',
+      reasoning: { enabled: true, effort: 'high' },
+    }
+    const switchedModel = setConfigValue(withReasoning, 'model', 'claude-opus-4-6')
+    expect(switchedModel.model).toBe('claude-opus-4-6')
+    expect(switchedModel.reasoning).toEqual({ enabled: true, effort: 'high' })
+  })
 })

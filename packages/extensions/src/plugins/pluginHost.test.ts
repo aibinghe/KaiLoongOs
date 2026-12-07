@@ -35,6 +35,25 @@ describe('plugin code host availability', () => {
       allowedNodeEnvironmentFlags: { has: () => false },
     })).toContain('cannot enforce plugin filesystem permissions')
     expect(codePluginHostUnavailableReason({ platform: 'darwin', sandboxExecAvailable: true, allowedNodeEnvironmentFlags: allFlags })).toBeUndefined()
+    // Network-denied code plugins must NOT silently run under Node --permission fallback on Linux/Windows
+    expect(
+      codePluginHostUnavailableReason({
+        platform: 'linux',
+        sandboxExecAvailable: false,
+        allowedNodeEnvironmentFlags: allFlags,
+        allowNodePermissionFallback: true,
+        networkIsolationRequired: true,
+      }),
+    ).toContain('network isolation')
+    expect(
+      codePluginHostUnavailableReason({
+        platform: 'linux',
+        sandboxExecAvailable: false,
+        allowedNodeEnvironmentFlags: allFlags,
+        allowNodePermissionFallback: true,
+        networkIsolationRequired: false,
+      }),
+    ).toBeUndefined()
   })
 })
 
@@ -110,7 +129,7 @@ describe.skipIf(process.platform !== 'darwin')('PluginHostProcess', () => {
     try {
       const pid = await host.invoke('pid', {}) as number
       const suspended = new Promise<void>((resolveSuspended, rejectSuspended) => {
-        const timer = setTimeout(() => rejectSuspended(new Error('No in-progress temporary write observed')), 2_000)
+        const timer = setTimeout(() => rejectSuspended(new Error('No in-progress temporary write observed')), 4_000)
         watcher = watch(storagePath, (_, filename) => {
           if (!filename?.startsWith('.storage-')) return
           watcher?.close()
@@ -119,6 +138,8 @@ describe.skipIf(process.platform !== 'darwin')('PluginHostProcess', () => {
           resolveSuspended()
         })
       })
+      // Allow macOS FSEvents runloop stream registration to settle before triggering the write
+      await new Promise(resolve => setTimeout(resolve, 40))
       const result = host.invoke('write', {}).then(() => 'success', error => String(error))
       await suspended
       await host.stop()

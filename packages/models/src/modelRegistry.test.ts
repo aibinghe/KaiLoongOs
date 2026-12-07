@@ -45,7 +45,7 @@ describe('modelRegistry', () => {
     }
 
     expect(getModelReasoningCapabilities('vendor/new-model', 'custom', discovered)?.efforts).toEqual(['low', 'high'])
-    expect(normalizeNativeReasoningConfig('vendor/new-model', { effort: 'max' }, 'custom', discovered)?.effort).toBe('low')
+    expect(normalizeNativeReasoningConfig('vendor/new-model', { effort: 'max' }, 'custom', discovered)?.effort).toBe('high')
   })
 
   it('treats an explicit OpenAI reasoning declaration as effort control without effort metadata', () => {
@@ -134,17 +134,23 @@ describe('modelRegistry', () => {
     expect(resolveNativeReasoningRequest('vendor/model', { enabled: false }, 'custom', discovered)).toMatchObject({ enabled: false })
   })
 
-  it('plans adaptive thinking without a token budget or sampling temperature', () => {
+  it('plans adaptive thinking without a token budget or sampling temperature on Claude 4.6+', () => {
     const discovered: ModelCapabilities = {
       reasoning: true,
       supportedParameters: ['adaptive_thinking'],
     }
 
-    const capabilities = getModelReasoningCapabilities('claude-sonnet-4-5', 'custom', discovered)
-    expect(capabilities).toMatchObject({ control: 'adaptive', omitTemperature: true })
+    const capabilities = getModelReasoningCapabilities('claude-sonnet-4-6', 'custom', discovered)
+    expect(capabilities).toMatchObject({
+      control: 'adaptive',
+      efforts: ['low', 'medium', 'high', 'max'],
+      defaultEnabled: true,
+      defaultEffort: 'high',
+      omitTemperature: true,
+    })
 
-    const request = resolveNativeReasoningRequest('claude-sonnet-4-5', { enabled: true }, 'custom', discovered)
-    expect(request).toMatchObject({ enabled: true, omitTemperature: true, thinking: { type: 'adaptive' } })
+    const request = resolveNativeReasoningRequest('claude-sonnet-4-6', { enabled: true }, 'custom', discovered)
+    expect(request).toMatchObject({ enabled: true, omitTemperature: true, thinking: { type: 'adaptive' }, outputConfig: { effort: 'high' } })
     expect(request?.thinking).not.toHaveProperty('budget_tokens')
   })
 
@@ -153,18 +159,40 @@ describe('modelRegistry', () => {
       reasoning: true,
       supportedParameters: ['adaptive_thinking'],
     }
-    const request = resolveNativeReasoningRequest('claude-sonnet-4-5', { enabled: false }, 'custom', discovered)
+    const request = resolveNativeReasoningRequest('claude-sonnet-4-6', { enabled: false }, 'custom', discovered)
     expect(request).toMatchObject({ enabled: false, omitTemperature: false })
     expect(request?.thinking).toBeUndefined()
   })
 
   it('maps explicit reasoning metadata to provider wire controls across Anthropic, GLM, DeepSeek, Kimi, and custom gateways', () => {
-    expect(getModelReasoningCapabilities('claude-sonnet-4-5', 'anthropic', { reasoning: true, reasoningToggle: true })).toMatchObject({
+    // Pre-4.6 Claude thinking models MUST use token-budget thinking (`control: 'budget'`)
+    for (const pre46 of ['claude-3-7-sonnet', 'claude-sonnet-4', 'claude-opus-4-1', 'claude-sonnet-4-5']) {
+      expect(getModelReasoningCapabilities(pre46, 'anthropic', { reasoning: true, reasoningToggle: true }), pre46).toMatchObject({
+        control: 'budget',
+        defaultEnabled: true,
+        defaultBudgetTokens: 8_192,
+        omitTemperature: true,
+      })
+    }
+
+    // Claude 4.6 uses adaptive thinking without invalid 'xhigh'
+    expect(getModelReasoningCapabilities('claude-sonnet-4-6', 'anthropic', { reasoning: true, reasoningToggle: true })).toMatchObject({
       control: 'adaptive',
-      efforts: ['low', 'medium', 'high', 'xhigh', 'max'],
+      efforts: ['low', 'medium', 'high', 'max'],
+      defaultEnabled: true,
       defaultEffort: 'high',
       omitTemperature: true,
     })
+
+    // Claude 4.7+ and 5+ allow 'xhigh'
+    expect(getModelReasoningCapabilities('claude-opus-4-7', 'anthropic', { reasoning: true, reasoningToggle: true })).toMatchObject({
+      control: 'adaptive',
+      efforts: ['low', 'medium', 'high', 'xhigh', 'max'],
+      defaultEnabled: true,
+      defaultEffort: 'high',
+      omitTemperature: true,
+    })
+
     expect(getModelReasoningCapabilities('acme-messages-next', 'custom', {
       reasoning: true,
       supportedEndpoints: ['messages'],
@@ -177,17 +205,20 @@ describe('modelRegistry', () => {
       family: 'glm',
       control: 'toggle-effort',
       efforts: ['low', 'high', 'max'],
+      defaultEffort: 'high',
       preservesReasoningContent: true,
     })
     expect(getModelReasoningCapabilities('deepseek-reasoner', 'deepseek', { reasoning: true })).toMatchObject({
       family: 'deepseek',
       control: 'toggle-effort',
       efforts: ['low', 'high', 'max'],
+      defaultEffort: 'high',
     })
     expect(getModelReasoningCapabilities('kimi-k2', 'kimi', { reasoning: true })).toMatchObject({
       family: 'kimi',
       control: 'effort',
       efforts: ['low', 'high', 'max'],
+      defaultEffort: 'high',
       preservesReasoningContent: true,
     })
     expect(getModelReasoningCapabilities('custom-reasoner', 'custom', {

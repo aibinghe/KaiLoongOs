@@ -26,7 +26,7 @@ import { planModelProtocols } from '@fluxos/models/modelProtocol'
 import { getModelProviderAdapter } from '@fluxos/models/modelProvider'
 import type { ModelSurface } from '@fluxos/models/modelSurface'
 import { toolsToAnthropicFormat } from '@fluxos/models/toolSchemas'
-import { getToolsForMode } from '@fluxos/tools/toolRegistry'
+import { getToolByName, getToolsForMode } from '@fluxos/tools/toolRegistry'
 import { formatWebSources } from '@fluxos/tools/webSourceStore'
 import type { ApprovalCoordinator } from './approvalCoordinator'
 import type { AgentRunControl } from './runControl'
@@ -61,6 +61,7 @@ export interface InteractiveRequestEnvelope {
     requestId?: string
     toolName?: string
     path?: string
+    bypassImmune?: boolean
     queuedCount?: number
     ui?: WorkflowSurfaceSpec
   }
@@ -132,8 +133,18 @@ export class ExtensionAndWorkflowTools {
 
   toolDiscoveryCatalog() {
     const config = this.host.getConfig()
-    const builtins = getToolsForMode(config.mode, { disabledTools: this.host.modelDisabledToolNames() })
+    const disabledList = this.host.modelDisabledToolNames()
+    const builtins = getToolsForMode(config.mode, { disabledTools: disabledList })
       .filter(tool => tool.name !== 'tool_search' && tool.name !== 'call_tool')
+    if (
+      config.mode === 'plan'
+      && !disabledList.includes('spawn_agent')
+      && (!config.allowedTools || config.allowedTools.includes('spawn_agent'))
+      && !builtins.some(tool => tool.name === 'spawn_agent')
+    ) {
+      const spawnTool = getToolByName('spawn_agent')
+      if (spawnTool) builtins.push(spawnTool)
+    }
     const schemas = toolsToAnthropicFormat(builtins) as Array<{ input_schema: Record<string, unknown> }>
     return [
       ...builtins.map((tool, index) => ({

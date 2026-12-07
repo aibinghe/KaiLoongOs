@@ -74,6 +74,8 @@ export interface AgentLoadDiagnostic {
 export interface LoadAgentsOptions {
   /** Optional user-global agents directory (defaults to `<activeProfile.configRoot>/agents`, e.g. `~/.fluxagent/agents`). Set `false` to skip global loading. */
   userAgentsDir?: string | false
+  /** When explicitly `false`, skips loading repository-supplied `.fluxagent/agents` definitions. */
+  workspaceTrusted?: boolean
   /** Optional diagnostic callback invoked when an individual `.md` file fails parsing/validation and is skipped. */
   onDiagnostic?: (diagnostic: AgentLoadDiagnostic) => void
 }
@@ -197,13 +199,14 @@ function mapToDefinition(
   if (name.length === 0 || description.length === 0) {
     throw new Error((filePath || 'Agent definition') + ' must define name and description')
   }
+  const effectiveTools = meta.tools ?? (source === 'project' ? [...DEFAULT_SUB_AGENT_TOOL_NAMES] : undefined)
   const config = normalizeSubAgentConfig({
     maxTurns: meta.maxTurns,
     maxParallel: meta.maxParallel,
     maxOutputTokens: meta.maxOutputTokens,
     requestTimeoutMs: meta.requestTimeoutMs,
     requiredToolCalls: meta.requiredToolCalls,
-    allowedTools: meta.tools,
+    allowedTools: effectiveTools,
   }, 'Agent ' + name)
   const thinking = meta.thinking && VALID_THINKING.has(meta.thinking) ? meta.thinking : 'disabled'
   return {
@@ -299,10 +302,11 @@ function scanAgentsDirectory(
 export function loadAgentsFromDir(
   workspacePath: string,
   options?: LoadAgentsOptions | string,
+  extraOptions?: { workspaceTrusted?: boolean },
 ): LoadedAgent[] {
   const resolvedOptions: LoadAgentsOptions = typeof options === 'string'
-    ? { userAgentsDir: options }
-    : options ?? {}
+    ? { userAgentsDir: options, ...(extraOptions ?? {}) }
+    : { ...(options ?? {}), ...(extraOptions?.workspaceTrusted !== undefined ? { workspaceTrusted: extraOptions.workspaceTrusted } : {}) }
   const diagnostics: AgentLoadDiagnostic[] = []
   const emitDiagnostic = (diagnostic: AgentLoadDiagnostic) => {
     diagnostics.push(diagnostic)
@@ -334,7 +338,7 @@ export function loadAgentsFromDir(
       }
     }
   }
-  if (workspacePath && !samePhysicalDir) {
+  if (workspacePath && !samePhysicalDir && resolvedOptions.workspaceTrusted !== false) {
     for (const projectAgent of scanAgentsDirectory(projectAgentsDir, workspacePath, 'project', emitDiagnostic)) {
       if (!byId.has(projectAgent.id)) {
         byId.set(projectAgent.id, projectAgent)

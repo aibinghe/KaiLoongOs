@@ -1,5 +1,5 @@
 import { isModelRequestRecord } from '@fluxos/contracts/modelUsage'
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { withFileLockSync } from '@fluxos/platform/fileIO'
@@ -44,6 +44,7 @@ interface ProjectionWatermark {
   journalVersion: string
   baseSeq?: number
   snapshotChecksum?: string
+  catalogThroughSeq?: number
 }
 
 interface CachedProjection {
@@ -152,8 +153,59 @@ function recoveryEventId(kind: string, ...parts: Array<string | number>): string
   return stableConversationV2Id(`recovery-${kind}`, ...parts)
 }
 
+const CATALOG_COALESCE_INTERVAL_MS = 1_000
+
+const STRUCTURAL_CATALOG_EVENT_TYPES = new Set<string>([
+  'conversation.created',
+  'conversation.renamed',
+  'conversation.configuration_changed',
+  'conversation.rewritten',
+  'conversation.archived',
+  'conversation.restored',
+  'conversation.workspace_changed',
+  'run.started',
+  'run.completed',
+  'run.recovered',
+  'turn.started',
+  'turn.completed',
+  'item.redacted',
+  'context.compaction_committed',
+  'workspace.binding_changed',
+  'workspace.verification_changed',
+  'recovery.detected',
+  'recovery.applied',
+])
+
+function isStructuralCatalogChange(
+  previous: ConversationRecordV2 | undefined,
+  next: ConversationRecordV2,
+  committed: readonly AnyConversationEventV2[],
+): boolean {
+  if (!previous) return true
+  for (const event of committed) {
+    if (STRUCTURAL_CATALOG_EVENT_TYPES.has(event.type)) return true
+  }
+  if (
+    previous.title !== next.title
+    || previous.titleSource !== next.titleSource
+    || previous.status !== next.status
+    || previous.workspaceId !== next.workspaceId
+    || previous.mode !== next.mode
+    || previous.provider !== next.provider
+    || previous.model !== next.model
+    || previous.archivedAt !== next.archivedAt
+    || previous.turnCount !== next.turnCount
+    || previous.runCount !== next.runCount
+    || previous.tags.length !== next.tags.length
+    || previous.tags.some((tag, idx) => tag !== next.tags[idx])
+  ) {
+    return true
+  }
+  return Math.abs(next.updatedAt - previous.updatedAt) >= CATALOG_COALESCE_INTERVAL_MS
+}
+
 function atomicJson(path: string, value: unknown): void {
-  const temporary = `${path}.${process.pid}.${Date.now()}.tmp`
+  const temporary = `${path}.${process.pid}.${Date.now()}.${randomUUID()}.tmp`
   try {
     writeFileSync(temporary, `${JSON.stringify(value)}\n`, { mode: 0o600 })
     // All files written here are rebuildable caches. The event store fsyncs the
@@ -259,6 +311,12 @@ export class ConversationRepositoryV2 implements ConversationSearchRepositoryV2 
   private readonly projectionLockPath: string
   private readonly eventStore: ConversationEventStoreV2
   private cachedProjection?: CachedProjection
+  private cachedCatalog?: {
+    fileVersion: string
+    checksum: string
+    catalog: ConversationCatalogV2File
+    indexById: Map<string, number>
+  }
 
   constructor(
     root: string,
@@ -309,13 +367,22 @@ export class ConversationRepositoryV2 implements ConversationSearchRepositoryV2 
           if (removedContent || receipt.lastSeq - previous.baseSeq >= MAX_PROJECTION_TAIL_EVENTS
             || journalVersionBytes(journalVersion) - previous.baseJournalBytes >= MAX_PROJECTION_TAIL_BYTES) {
             this.commitProjection(conversationId, previous.projector, watermarks, journalVersion)
-          } else this.advanceProjection(previous, watermarks, journalVersion)
+          } else this.advanceProjection(previous, watermarks, journalVersion, committed, watermark)
           return receipt
         } catch (error) {
           this.cachedProjection = undefined
+          this.cachedCatalog = undefined
           throw error
         }
       })
+    })
+  }
+
+  flush(conversationId?: string): void {
+    withFileLockSync(this.projectionLockPath, () => {
+      this.eventStore.flush(conversationId)
+      const watermarks = this.loadWatermarks()
+      this.flushDeferredCatalogUpdates(watermarks, conversationId)
     })
   }
 
@@ -412,20 +479,44 @@ export class ConversationRepositoryV2 implements ConversationSearchRepositoryV2 
     }
     atomicJson(this.snapshotPath(conversationId), snapshot)
     if (projection.conversation) this.updateCatalog(projection.conversation, watermarks)
-    watermarks.conversations[conversationId] = { throughSeq: projection.throughSeq, journalVersion, baseSeq: projection.throughSeq, snapshotChecksum: snapshot.checksum }
+    watermarks.conversations[conversationId] = {
+      throughSeq: projection.throughSeq,
+      journalVersion,
+      baseSeq: projection.throughSeq,
+      snapshotChecksum: snapshot.checksum,
+      catalogThroughSeq: projection.throughSeq,
+    }
     // Publish the checkpoint only after the snapshot and catalog have been committed.
     atomicJson(this.watermarksPath, watermarks)
     this.cacheProjection(conversationId, projector, watermarks.conversations[conversationId]!, journalVersionBytes(journalVersion))
   }
 
-  private advanceProjection(previous: CachedProjection, watermarks: ProjectionWatermarks, journalVersion: string): void {
+  private advanceProjection(
+    previous: CachedProjection,
+    watermarks: ProjectionWatermarks,
+    journalVersion: string,
+    committed: readonly AnyConversationEventV2[] = [],
+    priorWatermark?: ProjectionWatermark,
+  ): void {
     this.cachedProjection = undefined
     const conversationId = previous.conversationId
     const projection = previous.projector.projection
-    if (projection.conversation) this.updateCatalog(projection.conversation, watermarks)
+    let catalogThroughSeq = priorWatermark?.catalogThroughSeq ?? previous.baseSeq
+    if (projection.conversation) {
+      const existingCatalogRecord = this.peekCachedCatalogRecord(projection.conversation.id, watermarks.catalogChecksum)
+      if (isStructuralCatalogChange(existingCatalogRecord, projection.conversation, committed)) {
+        this.updateCatalog(projection.conversation, watermarks)
+        catalogThroughSeq = projection.throughSeq
+      }
+    } else {
+      catalogThroughSeq = projection.throughSeq
+    }
     watermarks.conversations[conversationId] = {
-      throughSeq: projection.throughSeq, journalVersion, baseSeq: previous.baseSeq,
+      throughSeq: projection.throughSeq,
+      journalVersion,
+      baseSeq: previous.baseSeq,
       snapshotChecksum: previous.snapshotChecksum,
+      catalogThroughSeq,
     }
     // The durable journal already contains the tail; the watermark only records its extent.
     atomicJson(this.watermarksPath, watermarks)
@@ -500,6 +591,7 @@ export class ConversationRepositoryV2 implements ConversationSearchRepositoryV2 
     watermarks.catalogChecksum = digest(catalog.records)
     if (recoveryVersions) watermarks.recovery = { versions: recoveryVersions, checksum: digest(recoveryVersions) }
     atomicJson(this.watermarksPath, watermarks)
+    this.setCatalogCache(catalog, watermarks.catalogChecksum)
     return clone(catalog)
   }
 
@@ -532,13 +624,21 @@ export class ConversationRepositoryV2 implements ConversationSearchRepositoryV2 
         projection,
         reducer,
       }
-      watermarks.conversations[conversationId] = { throughSeq: projection.throughSeq, journalVersion, baseSeq: projection.throughSeq, snapshotChecksum: snapshot.checksum }
+      watermarks.conversations[conversationId] = {
+        throughSeq: projection.throughSeq,
+        journalVersion,
+        baseSeq: projection.throughSeq,
+        snapshotChecksum: snapshot.checksum,
+        catalogThroughSeq: projection.throughSeq,
+      }
       atomicJson(this.snapshotPath(conversationId), snapshot)
       if (projection.conversation) records.push(projection.conversation)
       searchEntries.push(...this.searchEntries(projection))
     }
-    atomicJson(this.catalogPath, { schemaVersion: CATALOG_SCHEMA_VERSION, records, updatedAt: this.now() } satisfies ConversationCatalogV2File)
+    const builtCatalog = { schemaVersion: CATALOG_SCHEMA_VERSION, records, updatedAt: this.now() } satisfies ConversationCatalogV2File
+    atomicJson(this.catalogPath, builtCatalog)
     watermarks.catalogChecksum = digest(records)
+    this.setCatalogCache(builtCatalog, watermarks.catalogChecksum)
     const journalVersions = Object.fromEntries(Object.entries(watermarks.conversations).map(([id, value]) => [id, value.journalVersion]))
     this.writeSearchIndex(journalVersions, searchEntries, watermarks)
     atomicJson(this.watermarksPath, watermarks)
@@ -725,13 +825,65 @@ export class ConversationRepositoryV2 implements ConversationSearchRepositoryV2 
     return recovered
   }
 
+  private setCatalogCache(catalog: ConversationCatalogV2File, checksum: string): void {
+    const cloned = clone(catalog)
+    const indexById = new Map<string, number>()
+    for (let i = 0; i < cloned.records.length; i += 1) {
+      indexById.set(cloned.records[i]!.id, i)
+    }
+    this.cachedCatalog = {
+      fileVersion: conversationJournalVersion(this.catalogPath),
+      checksum,
+      catalog: cloned,
+      indexById,
+    }
+  }
+
+  private peekCachedCatalogRecord(conversationId: string, catalogChecksum: string): ConversationRecordV2 | undefined {
+    if (!catalogChecksum) return undefined
+    const cached = this.cachedCatalog
+    if (
+      cached
+      && cached.checksum === catalogChecksum
+      && cached.fileVersion === conversationJournalVersion(this.catalogPath)
+    ) {
+      const idx = cached.indexById.get(conversationId)
+      return idx !== undefined ? cached.catalog.records[idx] : undefined
+    }
+    const loaded = this.readCatalog(catalogChecksum)
+    if (!loaded) return undefined
+    const idx = this.cachedCatalog?.indexById.get(conversationId)
+    return idx !== undefined ? this.cachedCatalog?.catalog.records[idx] : undefined
+  }
+
   private readCatalog(catalogChecksum: string): ConversationCatalogV2File | undefined {
-    if (!existsSync(this.catalogPath)) return undefined
+    if (!existsSync(this.catalogPath)) {
+      this.cachedCatalog = undefined
+      return undefined
+    }
+    const currentFileVersion = conversationJournalVersion(this.catalogPath)
+    if (
+      this.cachedCatalog
+      && catalogChecksum
+      && this.cachedCatalog.checksum === catalogChecksum
+      && this.cachedCatalog.fileVersion === currentFileVersion
+    ) {
+      this.options.onRead?.('catalog', this.catalogPath)
+      return clone(this.cachedCatalog.catalog)
+    }
     try {
       this.options.onRead?.('catalog', this.catalogPath)
       const value: unknown = JSON.parse(readFileSync(this.catalogPath, 'utf8'))
-      if (validCatalog(value) && digest(value.records) === catalogChecksum) return value
+      if (validCatalog(value)) {
+        const computedChecksum = digest(value.records)
+        if (computedChecksum === catalogChecksum) {
+          this.setCatalogCache(value, computedChecksum)
+          return clone(value)
+        }
+      }
     } catch {}
+    this.cachedCatalog = undefined
+    return undefined
   }
 
   private loadCatalog(catalogChecksum = this.loadWatermarks().catalogChecksum): ConversationCatalogV2File {
@@ -755,7 +907,8 @@ export class ConversationRepositoryV2 implements ConversationSearchRepositoryV2 
         && typeof value.searchIndexChecksum === 'string' && value.conversations && typeof value.conversations === 'object'
         && !Array.isArray(value.conversations)
         && Object.values(value.conversations).every(entry => entry && Number.isSafeInteger(entry.throughSeq)
-          && entry.throughSeq >= 0 && typeof entry.journalVersion === 'string')) return value
+          && entry.throughSeq >= 0 && typeof entry.journalVersion === 'string'
+          && (entry.catalogThroughSeq === undefined || (Number.isSafeInteger(entry.catalogThroughSeq) && entry.catalogThroughSeq >= 0)))) return value
     } catch (error) {
       if (!(error instanceof SyntaxError) && (error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
     }
@@ -787,8 +940,52 @@ export class ConversationRepositoryV2 implements ConversationSearchRepositoryV2 
           }
         }
       }
+      if (conversationId === undefined) {
+        this.flushDeferredCatalogUpdates(watermarks)
+      }
       return watermarks
     })
+  }
+
+  private flushDeferredCatalogUpdates(watermarks: ProjectionWatermarks, targetConversationId?: string): void {
+    const deferredIds = Object.entries(watermarks.conversations)
+      .filter(([id, wm]) =>
+        (targetConversationId === undefined || id === targetConversationId)
+        && wm.catalogThroughSeq !== undefined
+        && wm.catalogThroughSeq < wm.throughSeq,
+      )
+      .map(([id]) => id)
+    if (deferredIds.length === 0) return
+
+    const updatedRecords: ConversationRecordV2[] = []
+    for (const id of deferredIds) {
+      const wm = watermarks.conversations[id]
+      if (!wm) continue
+      const state = withFileLockSync(join(this.eventsRoot, `.${id}.lock`), () => this.loadProjection(id, wm))
+      if (state?.projector.projection.conversation) {
+        updatedRecords.push(clone(state.projector.projection.conversation))
+      }
+      wm.catalogThroughSeq = wm.throughSeq
+    }
+
+    if (updatedRecords.length > 0) {
+      const catalog = this.loadCatalog(watermarks.catalogChecksum)
+      const indexById = new Map(catalog.records.map((rec, idx) => [rec.id, idx]))
+      for (const rec of updatedRecords) {
+        const existingIdx = indexById.get(rec.id)
+        if (existingIdx !== undefined) {
+          catalog.records[existingIdx] = rec
+        } else {
+          indexById.set(rec.id, catalog.records.length)
+          catalog.records.push(rec)
+        }
+      }
+      catalog.updatedAt = this.now()
+      atomicJson(this.catalogPath, catalog)
+      watermarks.catalogChecksum = digest(catalog.records)
+      this.setCatalogCache(catalog, watermarks.catalogChecksum)
+    }
+    atomicJson(this.watermarksPath, watermarks)
   }
 
   private journalIds(): string[] {
@@ -800,11 +997,13 @@ export class ConversationRepositoryV2 implements ConversationSearchRepositoryV2 
   private updateCatalog(record: ConversationRecordV2, watermarks: ProjectionWatermarks): void {
     const catalog = this.loadCatalog(watermarks.catalogChecksum)
     const index = catalog.records.findIndex(candidate => candidate.id === record.id)
-    if (index >= 0) catalog.records[index] = clone(record)
-    else catalog.records.push(clone(record))
+    const clonedRecord = clone(record)
+    if (index >= 0) catalog.records[index] = clonedRecord
+    else catalog.records.push(clonedRecord)
     catalog.updatedAt = this.now()
     atomicJson(this.catalogPath, catalog)
     watermarks.catalogChecksum = digest(catalog.records)
+    this.setCatalogCache(catalog, watermarks.catalogChecksum)
   }
 
   private loadSearchIndex(checksum: string): ConversationSearchIndexV2File | undefined {

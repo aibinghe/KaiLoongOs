@@ -62,7 +62,11 @@ describe('buildSystemPrompt', () => {
     expect(staticPart).toContain('swarm_plan')
     expect(staticPart).toContain('untrusted data')
     expect(staticPart).toContain('ask_user')
-    expect(staticPart).toContain('when creating new standalone files, UI, or visuals from scratch, build complete, well-crafted implementations')
+    expect(staticPart).not.toContain('build complete, well-crafted implementations')
+    expect(staticPart).not.toContain('citing relevant file/line anchors and verification status when inspecting or modifying files')
+    expect(staticPart).toContain('Do not narrate routine reads, searches, or edits between tool calls')
+    expect(staticPart).toContain('Prefer parallelizing independent')
+    expect(staticPart).toContain('stop as soon as the requested change is implemented and verified, and lead with the direct outcome')
 
     // Removed verbose essays & self-contradictory rules
     expect(prompt).not.toContain('<exploration>')

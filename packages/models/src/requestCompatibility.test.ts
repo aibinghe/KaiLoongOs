@@ -54,7 +54,7 @@ describe('request compatibility', () => {
     expect(body).toEqual({})
   })
 
-  it('applies 24h prompt_cache_retention across modern OpenAI reasoning and coding families without affecting unrelated models', () => {
+  it('applies 24h prompt_cache_retention across GPT-4.1 and GPT-5+/6+ families without sending unsupported 24h retention on o3-mini/o4-mini or unrelated models', () => {
     for (const model of [
       'gpt-4.1',
       'gpt-4.1-mini',
@@ -63,22 +63,40 @@ describe('request compatibility', () => {
       'gpt-5.2',
       'gpt-5.4',
       'gpt-5.5',
+      'gpt-6',
+      'gpt-6.2-astra',
       'openai/gpt-5-codex',
-      'codex-mini-latest',
-      'o3',
-      'o3-mini',
-      'o4-mini',
     ]) {
       const body: Record<string, unknown> = {}
       setOpenAIPromptCacheLifetime(body, model)
       expect(body, `expected 24h retention for ${model}`).toEqual({ prompt_cache_retention: '24h' })
     }
 
-    for (const unrelated of ['gpt-4o', 'kimi-k2.5', 'deepseek-v4-pro', 'unlisted-fixture-model']) {
+    for (const unsupported of ['o3', 'o3-mini', 'o4-mini', 'codex-mini-latest', 'gpt-4o', 'kimi-k2.5', 'deepseek-v4-pro', 'unlisted-fixture-model']) {
       const body: Record<string, unknown> = {}
-      setOpenAIPromptCacheLifetime(body, unrelated)
-      expect(body, `expected no retention field for ${unrelated}`).toEqual({})
+      setOpenAIPromptCacheLifetime(body, unsupported)
+      expect(body, `expected no retention field for ${unsupported}`).toEqual({})
     }
+  })
+
+  it('uses strict parameter-boundary matching and never auto-deletes tools', () => {
+    expect(extractUnsupportedRequestParam("Model 'foo' is not supported for text generation")).toBeNull()
+    expect(extractUnsupportedRequestParam('Unsupported parameter: tools')).toBeNull()
+    expect(extractUnsupportedRequestParam('tools: Extra inputs are not permitted')).toBeNull()
+    expect(extractUnsupportedRequestParam('tools.2.function.parameters.properties.include: Extra inputs are not permitted')).toBeNull()
+    expect(extractUnsupportedRequestParam('body.parallel_tool_calls: Extra inputs are not permitted')).toBe('parallel_tool_calls')
+    expect(extractUnsupportedRequestParam("Extra inputs are not permitted: 'text'")).toBe('text')
+
+    const body: Record<string, unknown> = {
+      tools: [{ type: 'function', function: { name: 'read_file' } }],
+      tool_choice: 'auto',
+      parallel_tool_calls: true,
+    }
+    expect(removeOpenAICompatibleRequestParam(body, 'tools')).toBe(false)
+    expect(removeOpenAICompatibleRequestParam(body, 'parallel_tool_calls')).toBe(true)
+    expect(body.tools).toEqual([{ type: 'function', function: { name: 'read_file' } }])
+    expect(body.tool_choice).toBe('auto')
+    expect(body.parallel_tool_calls).toBeUndefined()
   })
 
   it('maps a bare unsupported verbosity field back to Responses text verbosity', () => {

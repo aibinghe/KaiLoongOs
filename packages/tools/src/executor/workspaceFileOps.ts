@@ -28,7 +28,7 @@ import { findClosestWorkspaceFile } from '../editHelpers'
 import { FileByteRangeError, readFileByteRange } from '../fileByteRange'
 import { readTextLineRange } from '../fileLineRange'
 import { resolvePatchPathIdentities } from '../patchPaths'
-import { assertTextFile, decodeText, decodeTextStream, readBoundedTextSnapshot } from '../textFile'
+import { assertTextFile, decodeText, decodeTextStream, readBoundedTextSnapshot, splitUtf8Bom } from '../textFile'
 import { shouldSkipWorkspaceTraversalEntry } from '../workspacePathPolicy'
 
 export const DEFAULT_READ_RANGE_LINES = 2000
@@ -57,12 +57,27 @@ function countSnapshotLines(text: string): number {
   return count
 }
 
+function computeBytesSha256(bytes: Uint8Array): string {
+  return createHash('sha256').update(bytes).digest('hex')
+}
+
+function matchesExpectedFileVersion(rawBytes: Buffer, expectedHash: string): boolean {
+  if (computeBytesSha256(rawBytes) === expectedHash) return true
+  if (rawBytes.length >= 3 && rawBytes[0] === 0xef && rawBytes[1] === 0xbb && rawBytes[2] === 0xbf) {
+    return computeBytesSha256(rawBytes.subarray(3)) === expectedHash
+  }
+  return false
+}
+
 /**
  * Format a `FileRangeResult` with compact ASCII `L1: <line>` prefixes and
  * pagination continuation footer when truncated.
  */
 export function formatReadFileRange(range: FileRangeResult & { totalLines?: number }): string {
   const rawLines = range.content ? range.content.split('\n') : []
+  if (range.startLine === 1 && rawLines.length > 0 && rawLines[0]!.startsWith('\uFEFF')) {
+    rawLines[0] = rawLines[0]!.slice(1)
+  }
   const numbered = rawLines
     .map((lineText, idx) => `L${range.startLine + idx}: ${lineText}`)
     .join('\n')
@@ -163,9 +178,10 @@ export async function readWorkspaceFileRange(
     const bytes = Math.max(4096, Math.min(2 * 1024 * 1024, Math.floor(maxBytes)))
     const snapshot = await readBoundedTextSnapshot(() => ctx.resolvePath(path), MAX_READ_RANGE_SOURCE_VERSION_BYTES)
     if (snapshot !== undefined) {
-      const chunks = (async function* () { yield snapshot })()
+      const { body: cleanSnapshot } = splitUtf8Bom(snapshot)
+      const chunks = (async function* () { yield cleanSnapshot })()
       const result = await readTextLineRange(chunks, start, lines, bytes)
-      const totalLines = countSnapshotLines(snapshot)
+      const totalLines = countSnapshotLines(cleanSnapshot)
       const enriched = {
         ...result,
         totalLines,
@@ -181,7 +197,7 @@ export async function readWorkspaceFileRange(
     }
     await assertTextFile(safePath)
     stream = createReadStream(safePath, { highWaterMark: 16 * 1024 })
-    const result = await readTextLineRange(decodeTextStream(stream as AsyncIterable<Buffer>), start, lines, bytes)
+    const result = await readTextLineRange(decodeTextStream(stream as AsyncIterable<Buffer>, { stripBom: true }), start, lines, bytes)
     return {
       success: true,
       data: {
@@ -252,7 +268,7 @@ export async function writeWorkspaceFile(
         }
         if (typeof metadata?.expectedHash === 'string') {
           if (!existsSync(safePath)) throw new Error(`Write conflict: file was deleted: ${path}`)
-          if (createHash('sha256').update(readFileSync(safePath)).digest('hex') !== metadata.expectedHash) {
+          if (!matchesExpectedFileVersion(readFileSync(safePath), metadata.expectedHash)) {
             throw new Error(`Write conflict: file changed since it was read: ${path}`)
           }
         }
@@ -282,8 +298,7 @@ export async function deleteWorkspaceFile(
       if (!existsSync(safePath)) return { success: false, mutation, error: 'File not found' }
       const expectedHash = options?.expectedHash
       if (typeof expectedHash === 'string') {
-        const actualHash = hashText(readFileSync(safePath, 'utf-8'))
-        if (actualHash !== expectedHash) {
+        if (!matchesExpectedFileVersion(readFileSync(safePath), expectedHash)) {
           return { success: false, mutation, error: `Delete conflict: file changed since it was read: ${path}` }
         }
       }
@@ -324,16 +339,14 @@ export async function moveWorkspaceFile(
       if (!existsSync(safeSourcePath)) return { success: false, error: `File not found: ${sourcePath}` }
       if (statSync(safeSourcePath).isDirectory()) return { success: false, error: `Cannot move directory with moveFile: ${sourcePath}` }
       if (typeof options?.expectedHash === 'string') {
-        const actualHash = hashText(readFileSync(safeSourcePath, 'utf-8'))
-        if (actualHash !== options.expectedHash) {
+        if (!matchesExpectedFileVersion(readFileSync(safeSourcePath), options.expectedHash)) {
           return { success: false, error: `Move conflict: source changed since it was read: ${sourcePath}` }
         }
       }
       if (!sameUnderlyingFile && existsSync(safeDestinationPath)) {
         if (statSync(safeDestinationPath).isDirectory()) return { success: false, error: `Cannot overwrite directory: ${destinationPath}` }
         if (typeof options?.expectedDestinationHash === 'string') {
-          const actualHash = hashText(readFileSync(safeDestinationPath, 'utf-8'))
-          if (actualHash !== options.expectedDestinationHash) {
+          if (!matchesExpectedFileVersion(readFileSync(safeDestinationPath), options.expectedDestinationHash)) {
             return { success: false, error: `Move conflict: destination changed since it was read: ${destinationPath}` }
           }
         }

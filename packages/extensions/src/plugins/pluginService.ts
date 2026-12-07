@@ -326,9 +326,13 @@ export class PluginService {
       try {
         const manifest = validatePluginManifest(JSON.parse(readFileSync(join(stored.path, 'plugin.json'), 'utf8')) as unknown)
         const unsupported = manifest.main ? unsupportedCodePermissions(manifest.permissions) : []
-        const allowFallback = process.platform !== 'darwin'
+        const hasApprovedNetwork = stored.approvedPermissions.includes('network') && Boolean(manifest.permissions?.includes('network'))
+        const allowFallback = process.platform !== 'darwin' && hasApprovedNetwork
         const unavailableReason = manifest.main
-          ? codePluginHostUnavailableReason({ allowNodePermissionFallback: allowFallback })
+          ? codePluginHostUnavailableReason({
+              allowNodePermissionFallback: allowFallback,
+              networkIsolationRequired: !hasApprovedNetwork,
+            })
           : undefined
         const parsedHooks = parsePluginManifestHooks(manifest, stored.path)
         const error = stored.error
@@ -464,7 +468,10 @@ export class PluginService {
             createHash('sha256').update(context.conversationId).digest('hex').slice(0, 16),
           ),
           approvedPermissions: record.approvedPermissions,
-          allowNodePermissionFallback: process.platform !== 'darwin',
+          allowNodePermissionFallback:
+            process.platform !== 'darwin'
+            && record.approvedPermissions.includes('network')
+            && Boolean(manifest.permissions?.includes('network')),
           onCrash: message => { void this.handleHostCrash(id, client, host, message) },
         })
         try { await host.start() } catch (error) { await host.stop(); throw error }

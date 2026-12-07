@@ -81,9 +81,39 @@ function directoryAvailable(path: string): boolean {
   try { return existsSync(path) && statSync(path).isDirectory() } catch { return false }
 }
 
-function sanitizedGitRemotes(root: string): string[] {
+function resolveGitCommonDir(root: string): string | null {
+  const dotGitPath = join(root, '.git')
   try {
-    const config = readFileSync(join(root, '.git', 'config'), 'utf8')
+    if (!existsSync(dotGitPath)) return null
+    const st = statSync(dotGitPath)
+    let gitDir: string
+    if (st.isDirectory()) {
+      gitDir = dotGitPath
+    } else if (st.isFile()) {
+      const pointer = readFileSync(dotGitPath, 'utf8').trim()
+      const match = /^gitdir:\s*(.+)$/iu.exec(pointer)
+      if (!match?.[1]) return null
+      gitDir = resolve(root, match[1].trim())
+    } else {
+      return null
+    }
+    const commonDirFile = join(gitDir, 'commondir')
+    if (existsSync(commonDirFile)) {
+      const relCommon = readFileSync(commonDirFile, 'utf8').trim()
+      if (relCommon) {
+        return resolve(gitDir, relCommon)
+      }
+    }
+    return gitDir
+  } catch {
+    return null
+  }
+}
+
+function sanitizedGitRemotes(gitCommonDir: string | null): string[] {
+  if (!gitCommonDir) return []
+  try {
+    const config = readFileSync(join(gitCommonDir, 'config'), 'utf8')
     return [...config.matchAll(/^\s*url\s*=\s*(.+)$/gmu)].map(match => {
       const value = match[1]!.trim()
       try {
@@ -101,11 +131,16 @@ function sanitizedGitRemotes(root: string): string[] {
 }
 
 function workspaceFingerprint(root: string): { fingerprint: string; gitRemotes: string[] } {
-  const gitRemotes = sanitizedGitRemotes(root)
-  let head = ''
-  try { head = readFileSync(join(root, '.git', 'HEAD'), 'utf8').trim() } catch {}
+  const gitCommonDir = resolveGitCommonDir(root)
+  const gitRemotes = sanitizedGitRemotes(gitCommonDir)
+  // Never hash volatile `.git/HEAD` branch refs or commit SHAs into `projectFingerprint`
+  // so normal `git checkout` / `git commit` / `git rebase` operations never cause false `'mismatch'`.
   const fingerprint = createHash('sha256')
-    .update(JSON.stringify({ folderName: basename(root).toLocaleLowerCase(), gitRemotes, head }))
+    .update(JSON.stringify({
+      folderName: basename(root).toLocaleLowerCase(),
+      hasGit: gitCommonDir !== null,
+      gitRemotes,
+    }))
     .digest('base64url')
     .slice(0, 24)
   return { fingerprint, gitRemotes }
@@ -237,7 +272,7 @@ export class WorkspaceBindingService {
     const candidate = workspaceFingerprint(candidatePath)
     const reasons: string[] = []
     if (workspace.sourceHint?.folderName && workspace.sourceHint.folderName !== basename(candidatePath)) reasons.push('文件夹名称与来源工作区不同。')
-    if (workspace.sourceHint?.projectFingerprint && workspace.sourceHint.projectFingerprint !== candidate.fingerprint) reasons.push('Git 远端、HEAD 或工作区指纹与来源不同。')
+    if (workspace.sourceHint?.projectFingerprint && workspace.sourceHint.projectFingerprint !== candidate.fingerprint) reasons.push('Git 远端或工作区指纹与来源不同。')
     return {
       workspaceId,
       candidatePath,

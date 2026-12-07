@@ -9,6 +9,7 @@ import {
   findClosestWorkspaceFile,
   preserveQuoteStyle,
   stripLineNumberPrefix,
+  stripPairedLineNumberPrefixes,
 } from './editHelpers'
 import {
   diagnoseEditedFiles,
@@ -413,5 +414,66 @@ describe('postEditDiagnostics', () => {
       { path: 'config/app.json5', content: jsoncBody },
     ])
     expect(diags).toEqual([])
+  })
+
+  it('preserves UTF-8 BOM on line 1 across exact, line_trimmed, and indentation_flexible edits and strips asymmetric line-number prefixes', () => {
+    // 1. UTF-8 BOM + Stage 6 indentation_flexible on line 1 (with 4 leading spaces after BOM)
+    const bomIndentedSrc = '\uFEFF    if (ready) {\r\n      stepOne()\r\n    }\r\n'
+    const bomRes = applyEditWithStage(
+      bomIndentedSrc,
+      '  if (ready) {\n    stepOne()\n  }',
+      '  if (ready && active) {\n    stepOne()\n    stepTwo()\n  }',
+      false,
+      'bom.ts',
+    )
+    expect(bomRes).toEqual({
+      content: '\uFEFF    if (ready && active) {\r\n      stepOne()\r\n      stepTwo()\r\n    }\r\n',
+      replacements: 1,
+      stage: 'indentation_flexible',
+    })
+
+    // 2. CRLF in stripLineNumberPrefix
+    expect(stripLineNumberPrefix('L1: a\r\nL2:\r\nL3: b')).toBe('a\r\n\r\nb')
+
+    // 3. Asymmetric prefixes: unprefixed old_content + L1:/1→ prefixed new_content never writes literal prefixes
+    const cleanSrc = 'const a = 1\nconst b = 2\n'
+    const asym1 = applyEditWithStage(
+      cleanSrc,
+      'const a = 1\nconst b = 2',
+      'L1: const a = 10\r\n   2\u2192const b = 20',
+      false,
+      'asym.ts',
+    )
+    expect(asym1).toEqual({
+      content: 'const a = 10\nconst b = 20\n',
+      replacements: 1,
+      stage: 'line_number_prefix_stripped',
+    })
+
+    // 4. Partial prefix in new_content (copied context lines kept L1:/L2: while inserted middle line had no prefix)
+    const asym2 = applyEditWithStage(
+      cleanSrc,
+      'L1: const a = 1\nL2: const b = 2',
+      'L1: const a = 1\nconst inserted = 99\nL2: const b = 2',
+      false,
+      'partial.ts',
+    )
+    expect(asym2).toEqual({
+      content: 'const a = 1\nconst inserted = 99\nconst b = 2\n',
+      replacements: 1,
+      stage: 'line_number_prefix_stripped',
+    })
+
+    expect(
+      stripPairedLineNumberPrefixes(
+        'const a = 1\nconst b = 2',
+        'L10: const a = 1\nconst middle = 5\nL11: const b = 2',
+        cleanSrc,
+      ),
+    ).toEqual({
+      oldContent: 'const a = 1\nconst b = 2',
+      newContent: 'const a = 1\nconst middle = 5\nconst b = 2',
+      stripped: true,
+    })
   })
 })

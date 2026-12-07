@@ -14,8 +14,48 @@ import { formatCwdNotice } from '@fluxos/tools/shellSessionTracker'
 import type { ObservedFileRegistry } from './observedFileRegistry'
 import type { AgentRunControl } from './runControl'
 import { toolFailure, type ToolDispatchOutput, type ToolDispatchResult } from './toolDispatchResult'
-import { isFluxOsSpillPath } from './toolOutputStore'
+import { isFluxOsSpillPath, type ToolOutputStore } from './toolOutputStore'
 import type { WorkspaceCasStoreLike } from './workspaceCasStore'
+import { truncateHeadTailUtf16 } from '../tokenCompressor'
+
+const RUN_COMMAND_INLINE_STREAM_BUDGET = 27_500
+const RUN_COMMAND_STDERR_GUARANTEED_BUDGET = 10_000
+const RUN_COMMAND_STDOUT_GUARANTEED_BUDGET = RUN_COMMAND_INLINE_STREAM_BUDGET - RUN_COMMAND_STDERR_GUARANTEED_BUDGET
+
+function budgetCommandStreamsIndependently(
+  rawStdout: string,
+  rawStderr: string,
+): { stdout: string; stderr: string; omittedChars: number } {
+  if (rawStdout.length + rawStderr.length <= RUN_COMMAND_INLINE_STREAM_BUDGET) {
+    return { stdout: rawStdout, stderr: rawStderr, omittedChars: 0 }
+  }
+  let stdoutBudget: number
+  let stderrBudget: number
+  if (!rawStderr) {
+    stdoutBudget = RUN_COMMAND_INLINE_STREAM_BUDGET
+    stderrBudget = 0
+  } else if (!rawStdout) {
+    stdoutBudget = 0
+    stderrBudget = RUN_COMMAND_INLINE_STREAM_BUDGET
+  } else if (rawStderr.length <= RUN_COMMAND_STDERR_GUARANTEED_BUDGET) {
+    stderrBudget = rawStderr.length
+    stdoutBudget = RUN_COMMAND_INLINE_STREAM_BUDGET - stderrBudget
+  } else if (rawStdout.length <= RUN_COMMAND_STDOUT_GUARANTEED_BUDGET) {
+    stdoutBudget = rawStdout.length
+    stderrBudget = RUN_COMMAND_INLINE_STREAM_BUDGET - stdoutBudget
+  } else {
+    stdoutBudget = RUN_COMMAND_STDOUT_GUARANTEED_BUDGET
+    stderrBudget = RUN_COMMAND_STDERR_GUARANTEED_BUDGET
+  }
+
+  const outTrunc = stdoutBudget > 0 ? truncateHeadTailUtf16(rawStdout, stdoutBudget) : { text: '', omittedChars: rawStdout.length }
+  const errTrunc = stderrBudget > 0 ? truncateHeadTailUtf16(rawStderr, stderrBudget) : { text: '', omittedChars: rawStderr.length }
+  return {
+    stdout: outTrunc.text,
+    stderr: errTrunc.text,
+    omittedChars: outTrunc.omittedChars + errTrunc.omittedChars,
+  }
+}
 
 const COMMAND_TERMINAL_TOOL_NAMES = new Set([
   'run_command',
@@ -46,6 +86,8 @@ export interface CommandTerminalToolsHost {
   currentTurnIdForCas(): string
   syncObservedFilesAfterCommand(basePath: string, signal?: AbortSignal): Promise<string[]>
   emitTerminalSessionsEvent(sessions: TerminalSessionInfo[]): void
+  getToolOutputStore?(): ToolOutputStore
+  outputSourceScope?(): string
 }
 
 function normalizeLocalPreviewUrl(value: string): string | undefined {
@@ -124,6 +166,7 @@ export class CommandTerminalTools {
     args: Record<string, unknown>,
     basePath: string,
     operationSignal?: AbortSignal,
+    toolCallId?: string,
   ): Promise<ToolDispatchOutput> {
     const executor = this.host.getToolExecutor()
     const bgSessions = this.host.getAgentBackgroundSessions()
@@ -299,13 +342,18 @@ export class CommandTerminalTools {
             expectedExitCodes,
             truncated: commandOutput?.truncated,
           }
-          const outputSections: string[] = []
-          if (commandOutput?.stdout) outputSections.push(`stdout:\n${commandOutput.stdout}`)
-          if (commandOutput?.stderr) outputSections.push(`stderr:\n${commandOutput.stderr}`)
-          if (commandOutput?.truncated) outputSections.push('[command output truncated]')
-          if (commandOutput?.logPath) outputSections.push(`log: ${commandOutput.logPath}`)
-          if (!result.success && commandOutput?.sandbox?.violations?.length) {
-            outputSections.push(formatSandboxViolationsTag(commandOutput.sandbox.violations))
+          const rawStdout = commandOutput?.stdout || ''
+          const rawStderr = commandOutput?.stderr || ''
+          const buildSections = (stdoutText: string, stderrText: string): string[] => {
+            const sections: string[] = []
+            if (stdoutText) sections.push(`stdout:\n${stdoutText}`)
+            if (stderrText) sections.push(`stderr:\n${stderrText}`)
+            if (commandOutput?.truncated) sections.push('[command output truncated]')
+            if (commandOutput?.logPath) sections.push(`log: ${commandOutput.logPath}`)
+            if (!result.success && commandOutput?.sandbox?.violations?.length) {
+              sections.push(formatSandboxViolationsTag(commandOutput.sandbox.violations))
+            }
+            return sections
           }
           const updatedTrackedPaths = !operationSignal?.aborted
             ? await this.host.syncObservedFilesAfterCommand(basePath, operationSignal)
@@ -338,37 +386,87 @@ export class CommandTerminalTools {
               }
             }
           }
-          const formattedOutput = (outputSections.join('\n\n') || 'No output') + trackedSyncNote + cwdNoticeSuffix
           const statusDetails = [
             `code ${commandOutput?.exitCode ?? 'unknown'}`,
             commandOutput?.timedOut ? 'timed out' : '',
             commandOutput?.aborted ? 'aborted' : '',
           ].filter(Boolean).join(', ')
           const bgMovedSessionId = (commandOutput as { sessionId?: string } | undefined)?.sessionId
+
+          const streamBudgeted = budgetCommandStreamsIndependently(rawStdout, rawStderr)
+          const rawFormattedOutput = (buildSections(rawStdout, rawStderr).join('\n\n') || 'No output') + trackedSyncNote + cwdNoticeSuffix
+          let formattedOutput = streamBudgeted.omittedChars > 0
+            ? (buildSections(streamBudgeted.stdout, streamBudgeted.stderr).join('\n\n') || 'No output') + trackedSyncNote + cwdNoticeSuffix
+            : rawFormattedOutput
+
+          const finalizeCommandText = (headerLine: string): { output: string; outputSource?: ToolResult['outputSource'] } => {
+            if (streamBudgeted.omittedChars <= 0) {
+              return { output: `${headerLine}\n${formattedOutput}` }
+            }
+            const fullRawOutput = `${headerLine}\n${rawFormattedOutput}`
+            const outputStore = this.host.getToolOutputStore?.()
+            const scope = this.host.outputSourceScope?.()
+            const storedSource = outputStore && scope
+              ? outputStore.save(
+                  fullRawOutput,
+                  { id: toolCallId || 'run_command', name: 'run_command', arguments: args },
+                  scope,
+                )
+              : undefined
+            if (storedSource) {
+              storedSource.truncated = true
+              storedSource.endOffset = 0
+              storedSource.nextOffset = 0
+            }
+            const inlineBody = `${headerLine}\n${formattedOutput}`
+            const omittedTotal = Math.max(1, streamBudgeted.omittedChars)
+            const spillFooter = storedSource?.spillPath
+              ? `\n\n(Omitted ${omittedTotal} chars. Full output saved to: ${storedSource.spillPath}. Use search_content or read_file with offset/limit on this path to inspect.)`
+              : storedSource
+                ? `\n\n(Omitted ${omittedTotal} chars. Read the immutable original using read_tool_result(source_id="${storedSource.id}", offset=0).)`
+                : commandOutput?.logPath
+                  ? `\n\n(Omitted ${omittedTotal} chars. Full output saved to: ${commandOutput.logPath}.)`
+                  : `\n\n(Omitted ${omittedTotal} chars.)`
+            return {
+              output: `${inlineBody}${spillFooter}`,
+              ...(storedSource ? { outputSource: storedSource } : {}),
+            }
+          }
+
           if (commandOutput?.timedOut && bgMovedSessionId) {
             const elapsedYieldMs = yieldTimeMs ?? timeout ?? 60_000
             bgSessions.set(bgMovedSessionId, { command: foregroundCommand, startedAt: Date.now(), expectedExitCodes: [...expectedExitCodes] })
             await this.emitTerminalSessions()
+            const finalized = finalizeCommandText(`[still running after ${elapsedYieldMs}ms; moved to background terminal ${bgMovedSessionId}. Call read_terminal(terminal_id, wait_ms) to await completion.]`)
             return {
               data: { ...data, sessionId: bgMovedSessionId, process: { state: 'running' } },
               isError: false,
-              output: `[still running after ${elapsedYieldMs}ms; moved to background terminal ${bgMovedSessionId}. Call read_terminal(terminal_id, wait_ms) to await completion.]\n${formattedOutput}`,
+              output: finalized.output,
+              ...(finalized.outputSource ? { outputSource: finalized.outputSource } : {}),
             }
           }
           if (!result.success) {
+            const finalized = finalizeCommandText(`Error (${statusDetails})${result.error ? `: ${result.error}` : ''}`)
             return {
               data,
               isError: true,
               errorKind: commandOutput?.aborted ? 'abort' : commandOutput?.timedOut ? 'timeout' : result.errorKind ?? 'execution',
               ...(result.recovery ? { recovery: result.recovery } : {}),
-              output: `Error (${statusDetails})${result.error ? `: ${result.error}` : ''}\n${formattedOutput}`,
+              output: finalized.output,
+              ...(finalized.outputSource ? { outputSource: finalized.outputSource } : {}),
             }
           }
           const exitStatus = typeof commandOutput?.exitCode === 'number'
             ? `Process exited with code ${commandOutput.exitCode}`
             : commandOutput?.exitSignal ? `Process exited with signal ${commandOutput.exitSignal}`
             : 'Process finished without an exit code'
-          return { data, isError: false, output: `${exitStatus}\n${formattedOutput}` }
+          const finalized = finalizeCommandText(exitStatus)
+          return {
+            data,
+            isError: false,
+            output: finalized.output,
+            ...(finalized.outputSource ? { outputSource: finalized.outputSource } : {}),
+          }
         } catch (e) {
           return commandFailure(`Error executing command: ${e instanceof Error ? e.message : String(e)}`)
         }

@@ -90,9 +90,15 @@ function countLines(value: string): number {
  * `context` is the number of context lines surrounding each change (default 3,
  * matches `git diff` and is enough to read each hunk in isolation).
  */
+function normalizeLineEndings(value: string): string {
+  return value.includes('\r') ? value.replace(/\r\n/g, '\n') : value
+}
+
 export function computeHunks(before: string, after: string, context = DEFAULT_UNIFIED_DIFF_CONTEXT_LINES): DiffHunk[] {
-  if (before === after) return []
-  const patch = structuredPatch('a', 'b', before, after, '', '', { context })
+  const normBefore = normalizeLineEndings(before)
+  const normAfter = normalizeLineEndings(after)
+  if (normBefore === normAfter) return []
+  const patch = structuredPatch('a', 'b', normBefore, normAfter, '', '', { context })
   return patch.hunks.map(toHunk)
 }
 

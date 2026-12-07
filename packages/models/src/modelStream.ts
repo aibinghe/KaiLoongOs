@@ -7,6 +7,7 @@ export interface CompletedStreamToolCall {
   id: string
   name: string
   argumentsJson: string
+  extraContent?: Record<string, unknown>
 }
 
 export function normalizeCompletedToolArgumentsJson(raw: string): string | null {
@@ -28,7 +29,15 @@ export function isValidToolArgumentsObjectJson(raw: string): boolean {
 }
 
 export function isOutputLimitFinishReason(value: unknown): boolean {
-  return typeof value === 'string' && /^(?:length|max_tokens|max_output_tokens)$/i.test(value)
+  return typeof value === 'string' && /^(?:length|max_tokens|max_output_tokens)$/i.test(value.trim())
+}
+
+export function isContextWindowFinishReason(value: unknown): boolean {
+  return typeof value === 'string' && /^(?:model_context_window_exceeded|context_length_exceeded|context_window_exceeded)$/i.test(value.trim())
+}
+
+export function isPauseTurnFinishReason(value: unknown): boolean {
+  return typeof value === 'string' && /^pause_turn$/i.test(value.trim())
 }
 
 export function isRefusalFinishReason(value: unknown): boolean {

@@ -16,7 +16,7 @@ import { writeFileAtomicSync } from '@fluxos/platform/fileIO'
 import { isNonAgentUtility, looksLikeGlmModel, looksLikeKimiModel, stripCalendarDateStamps } from './modelFamily'
 import { normalizeNativeReasoningConfig } from './modelRegistry'
 import { defaultMaxTokensForModel } from './modelRequestBudget'
-import { inferProviderFromBaseUrl, normalizeBaseUrl } from './normalizeBaseUrl'
+import { inferProviderFromBaseUrl, inferVendorFromBaseUrl, normalizeBaseUrl } from './normalizeBaseUrl'
 import { createFluxAgentRequestHeaders } from './clientIdentity'
 
 const DISCOVERY_CACHE_VERSION = 4
@@ -492,9 +492,11 @@ function requestHeaders(config: FluxAgentConfig): Record<string, string> {
 }
 
 function modelsUrl(config: FluxAgentConfig): string {
-  const baseUrl = config.provider === 'anthropic'
-    ? config.baseUrl.replace(/\/+$/, '')
-    : normalizeBaseUrl(config.baseUrl)
+  const cleaned = config.baseUrl
+    .trim()
+    .replace(/\/+$/, '')
+    .replace(/\/messages$/i, '')
+  const baseUrl = normalizeBaseUrl(cleaned)
   return `${baseUrl}/models`
 }
 
@@ -615,10 +617,13 @@ async function loadModelsDev(): Promise<JsonRecord | undefined> {
 
 function providerScore(providerId: string, config: FluxAgentConfig): number {
   const id = providerId.toLowerCase()
-  const effective = config.provider === 'custom'
+  const vendor = inferVendorFromBaseUrl(config.baseUrl)
+  const effective = vendor ?? (config.provider === 'custom'
     ? inferProviderFromBaseUrl(config.baseUrl, 'custom')
-    : config.provider
+    : config.provider)
   if (id === effective) return 4
+  if (effective === 'google' && (id === 'google' || id === 'gemini' || id === 'google-vertex')) return 4
+  if (effective === 'dashscope' && (id === 'alibaba' || id === 'dashscope' || id === 'qwen')) return 4
   if (effective === 'glm' && (looksLikeGlmModel(id) || id.includes('zhipu'))) return 4
   if (effective === 'kimi' && (looksLikeKimiModel(id) || id.includes('moonshot') || id.includes('kimi'))) return 4
   if (id.includes(effective)) return 3

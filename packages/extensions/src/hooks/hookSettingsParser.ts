@@ -1,5 +1,5 @@
-import { existsSync, readFileSync } from 'node:fs'
-import { dirname, join, resolve } from 'node:path'
+import { existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs'
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import {
   HOOK_EVENT_NAMES,
   isHookEventName,
@@ -410,7 +410,49 @@ export function parsePluginHookSource(
 
   let parsedRules: HookMatcherRule[] = []
   if (typeof rawHooks === 'string' && rawHooks.trim()) {
-    const hooksFilePath = resolve(resolvedRoot, rawHooks.trim())
+    const trimmedHooksPath = rawHooks.trim()
+    const hooksFilePath = resolve(resolvedRoot, trimmedHooksPath)
+    const lexicalRel = relative(resolvedRoot, hooksFilePath)
+    if (
+      isAbsolute(trimmedHooksPath)
+      || !lexicalRel
+      || lexicalRel === '..'
+      || lexicalRel.startsWith(`..${sep}`)
+      || isAbsolute(lexicalRel)
+    ) {
+      onWarning({
+        code: 'INVALID_HOOK_CONFIG',
+        message: `Plugin hooks file path "${trimmedHooksPath}" escapes plugin root ${resolvedRoot}`,
+        sourcePath,
+      })
+      return []
+    }
+    if (existsSync(hooksFilePath)) {
+      try {
+        const rootReal = realpathSync(resolvedRoot)
+        const st = lstatSync(hooksFilePath)
+        if (st.isSymbolicLink() || !st.isFile()) {
+          onWarning({
+            code: 'INVALID_HOOK_CONFIG',
+            message: `Plugin hooks file "${trimmedHooksPath}" must be a regular file inside ${resolvedRoot}`,
+            sourcePath: hooksFilePath,
+          })
+          return []
+        }
+        const fileReal = realpathSync(hooksFilePath)
+        const realRel = relative(rootReal, fileReal)
+        if (!realRel || realRel === '..' || realRel.startsWith(`..${sep}`) || isAbsolute(realRel)) {
+          onWarning({
+            code: 'INVALID_HOOK_CONFIG',
+            message: `Plugin hooks file "${trimmedHooksPath}" resolves outside plugin root ${resolvedRoot}`,
+            sourcePath: hooksFilePath,
+          })
+          return []
+        }
+      } catch {
+        return []
+      }
+    }
     const fileDoc = loadHooksJsonFile(hooksFilePath, onWarning)
     if (fileDoc !== undefined) {
       parsedRules = parseHooksSettingsDocument(

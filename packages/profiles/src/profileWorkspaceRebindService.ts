@@ -72,28 +72,33 @@ export class ProfileWorkspaceRebindService {
     if (!existsSync(eventsRoot)) return null
     const repository = new ConversationRepositoryV2(this.layout.conversationsV2Root, this.now)
     repository.rebuildCatalog()
+    const targetConversationIds: string[] = []
     let cursor: string | undefined
-    let updated = 0
     do {
-      const page = repository.list({ workspaceId, cursor, limit: 200 })
+      const page = repository.list({ workspaceId, sort: 'created_asc', cursor, limit: 200 })
       for (const conversation of page.conversations) {
-        const projection = repository.projection(conversation.id)
-        if (projection.workspace?.bindingState === 'bound') continue
-        const at = this.now()
-        repository.append([{
-          profileId: this.layout.profileId,
-          conversationId: conversation.id,
-          workspaceId,
-          source: 'runtime',
-          provenance: 'live',
-          type: 'workspace.binding_changed',
-          at,
-          payload: { workspaceId, state: 'bound', at },
-        }])
-        updated += 1
+        targetConversationIds.push(conversation.id)
       }
       cursor = page.nextCursor ?? undefined
     } while (cursor)
+
+    let updated = 0
+    for (const conversationId of targetConversationIds) {
+      const projection = repository.projection(conversationId)
+      if (projection.workspace?.bindingState === 'bound') continue
+      const at = this.now()
+      repository.append([{
+        profileId: this.layout.profileId,
+        conversationId,
+        workspaceId,
+        source: 'runtime',
+        provenance: 'live',
+        type: 'workspace.binding_changed',
+        at,
+        payload: { workspaceId, state: 'bound', at },
+      }])
+      updated += 1
+    }
     return updated
   }
 

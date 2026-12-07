@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import { createEmptyConfig, setConfigValue } from './config'
 import {
+  isClaudeAdaptiveModel,
+  isClaudeLegacyBudgetModel,
   isDeepSeekFlashFamily,
   isDeepSeekFlashVariant,
   isDeepSeekProFamily,
@@ -10,8 +12,11 @@ import {
   looksLikeDeepSeekModel,
   looksLikeGlmModel,
   looksLikeKimiModel,
+  normalizeComparableModelSlug,
   resolveOpenAICacheLifetimeMode,
   stripCalendarDateStamps,
+  supportsClaudeXHighEffort,
+  supportsOpenAIVerbosityByDefault,
 } from './modelFamily'
 
 describe('modelFamily wire-protocol and explicit metadata helpers', () => {
@@ -42,10 +47,40 @@ describe('modelFamily wire-protocol and explicit metadata helpers', () => {
 
     expect(resolveOpenAICacheLifetimeMode('gpt-4.1')).toBe('retention_24h')
     expect(resolveOpenAICacheLifetimeMode('gpt-5')).toBe('retention_24h')
-    expect(resolveOpenAICacheLifetimeMode('o3')).toBe('retention_24h')
-    expect(resolveOpenAICacheLifetimeMode('codex-mini-latest')).toBe('retention_24h')
+    expect(resolveOpenAICacheLifetimeMode('gpt-6.2')).toBe('retention_24h')
+    expect(resolveOpenAICacheLifetimeMode('openai/gpt-5-codex')).toBe('retention_24h')
+    expect(resolveOpenAICacheLifetimeMode('o3')).toBe('none')
+    expect(resolveOpenAICacheLifetimeMode('o3-mini')).toBe('none')
+    expect(resolveOpenAICacheLifetimeMode('o4-mini')).toBe('none')
+    expect(resolveOpenAICacheLifetimeMode('codex-mini-latest')).toBe('none')
     expect(resolveOpenAICacheLifetimeMode('gpt-4o')).toBe('none')
     expect(resolveOpenAICacheLifetimeMode('custom-gateway-model')).toBe('none')
+  })
+
+  it('splits Claude 4.6+ adaptive vs legacy pre-4.6 budget models, Claude xhigh gating, and GPT-5.1+/6+ verbosity', () => {
+    for (const legacy of ['claude-3-7-sonnet-20250219', 'claude-sonnet-4', 'claude-opus-4-20250514', 'claude-opus-4-1', 'claude-sonnet-4-5', 'claude-haiku-4.5']) {
+      expect(isClaudeLegacyBudgetModel(legacy), legacy).toBe(true)
+      expect(isClaudeAdaptiveModel(legacy), legacy).toBe(false)
+      expect(supportsClaudeXHighEffort(legacy), legacy).toBe(false)
+    }
+    for (const adaptive46 of ['claude-sonnet-4-6', 'claude-opus-4.6', 'anthropic/claude-sonnet-4.6-20260217']) {
+      expect(isClaudeLegacyBudgetModel(adaptive46), adaptive46).toBe(false)
+      expect(isClaudeAdaptiveModel(adaptive46), adaptive46).toBe(true)
+      expect(supportsClaudeXHighEffort(adaptive46), adaptive46).toBe(false)
+    }
+    for (const adaptive47Plus of ['claude-opus-4-7', 'claude-sonnet-4.7', 'claude-sonnet-5', 'claude-opus-5-5']) {
+      expect(isClaudeLegacyBudgetModel(adaptive47Plus), adaptive47Plus).toBe(false)
+      expect(isClaudeAdaptiveModel(adaptive47Plus), adaptive47Plus).toBe(true)
+      expect(supportsClaudeXHighEffort(adaptive47Plus), adaptive47Plus).toBe(true)
+    }
+    expect(normalizeComparableModelSlug('Claude Sonnet 4.6')).toBe('claude-sonnet-4-6')
+    expect(normalizeComparableModelSlug('anthropic/claude-sonnet-4.6-20260217')).toBe('claude-sonnet-4-6')
+
+    expect(supportsOpenAIVerbosityByDefault('o4-mini')).toBe(false)
+    expect(supportsOpenAIVerbosityByDefault('gpt-5')).toBe(false)
+    expect(supportsOpenAIVerbosityByDefault('gpt-5.1')).toBe(true)
+    expect(supportsOpenAIVerbosityByDefault('gpt-5.2-codex')).toBe(true)
+    expect(supportsOpenAIVerbosityByDefault('gpt-6')).toBe(true)
   })
 
   it('supports configuring and clearing subAgentModels role and tier slots via setConfigValue', () => {

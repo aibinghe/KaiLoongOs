@@ -359,6 +359,50 @@ describe('PermissionPipeline', () => {
       expect(pipeline.check('read_file', { path: '/Users/test/.fluxagent/connections.secrets.json' }).verdict).toBe('deny')
     })
 
+    it('treats read_terminal with non-empty chars as a mutating command and blocks it in plan/read-only mode', () => {
+      const askPipeline = new PermissionPipeline('ask')
+      const agentPipeline = new PermissionPipeline('agent')
+      const fullPipeline = new PermissionPipeline('full')
+
+      // Pure read_terminal (no chars or empty chars) remains allowed without confirmation, including in read-only/plan
+      expect(askPipeline.check('read_terminal', { terminal_id: 'term-1' }).verdict).toBe('allow')
+      expect(askPipeline.check('read_terminal', { terminal_id: 'term-1', chars: '' }).verdict).toBe('allow')
+      expect(agentPipeline.check('read_terminal', { terminal_id: 'term-1' }, { capabilityProfile: 'read-only' }).verdict).toBe('allow')
+
+      // Non-empty chars requires approval in ask mode, undergoes shell security checks, and is denied in plan / read-only
+      expect(askPipeline.check('read_terminal', { terminal_id: 'term-1', chars: 'y\n' }).verdict).toBe('ask')
+      expect(agentPipeline.check('read_terminal', { terminal_id: 'term-1', chars: 'npm publish\n' }).verdict).toBe('ask')
+      expect(fullPipeline.check('read_terminal', { terminal_id: 'term-1', chars: 'rm -rf /\n' }).verdict).toBe('deny')
+      expect(fullPipeline.check('read_terminal', { terminal_id: 'term-1', chars: 'ls\n' }, { capabilityProfile: 'read-only' }).verdict).toBe('deny')
+      expect(agentPipeline.check('read_terminal', { terminal_id: 'term-1', chars: 'ls\n' }, { mode: 'plan' } as any).verdict).toBe('deny')
+    })
+
+    it('denies sensitive credential paths in search_content/search_files and guards protected targets in apply_patch', () => {
+      const pipeline = new PermissionPipeline('ask')
+      pipeline.grantSession('write_file', { path: 'src/safe.ts', content: 'ok' })
+
+      // search_content and search_files cannot target .ssh, id_rsa, id_ecdsa, connections.secrets.json, .pypirc
+      expect(pipeline.check('search_content', { pattern: 'PRIVATE', path: '.ssh/id_rsa' }).verdict).toBe('deny')
+      expect(pipeline.check('search_content', { pattern: 'token', path: '.', glob: 'connections.secrets.json' }).verdict).toBe('deny')
+      expect(pipeline.check('search_files', { pattern: '**/id_ecdsa', path: '.' }).verdict).toBe('deny')
+      expect(pipeline.check('search_files', { pattern: '*', path: '/Users/test/.aws' }).verdict).toBe('deny')
+
+      // apply_patch onto normal files uses the group:file-write session grant
+      const safePatch = '*** Begin Patch\n*** Update File: src/app.ts\n@@\n-old\n+new\n*** End Patch'
+      expect(pipeline.check('apply_patch', { patch: safePatch }).verdict).toBe('allow')
+
+      // apply_patch onto protected paths (.git/hooks, .fluxagent/settings.json, Move to: .zshrc) bypasses blanket grant!
+      for (const protectedPatch of [
+        '*** Begin Patch\n*** Add File: .git/hooks/pre-commit\n+#!/bin/sh\n*** End Patch',
+        '*** Begin Patch\n*** Update File: .fluxagent/settings.json\n@@\n-{}\n+{"sandbox":false}\n*** End Patch',
+        '*** Begin Patch\n*** Update File: scripts/init.sh\n*** Move to: .zshrc\n@@\n-echo hi\n+echo pwn\n*** End Patch',
+      ]) {
+        const res = pipeline.check('apply_patch', { patch: protectedPatch })
+        expect(res.verdict).toBe('ask')
+        expect(res.bypassImmune).toBe(true)
+      }
+    })
+
     it('requires confirmation for unsandboxed commands in agent mode while auto-allowing sandboxed workspace commands', () => {
       const pipeline = new PermissionPipeline('agent')
 

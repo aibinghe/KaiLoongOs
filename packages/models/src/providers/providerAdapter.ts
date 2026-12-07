@@ -34,7 +34,7 @@ export interface PreparedModelRequest {
 export interface ModelStreamSnapshot {
   text: string
   reasoning: string
-  toolCalls: Array<{ id: string; name: string; argumentsJson: string }>
+  toolCalls: Array<{ id: string; name: string; argumentsJson: string; extraContent?: Record<string, unknown>; closed?: boolean }>
   inputTokens: number
   outputTokens: number
   cacheReadTokens: number

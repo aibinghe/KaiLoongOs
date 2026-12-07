@@ -180,7 +180,7 @@ export type AgentEventType =
   | { type: 'stream:end'; interrupted?: boolean }
   | { type: 'stream:usage'; usage: TokenUsage; requestId?: string; attemptId?: string }
   | { type: 'model:request'; request: ModelRequestRecord }
-  | { type: 'ask:user'; question: string; options?: string[]; reason?: string; command?: string; requestId?: string; toolName?: string; path?: string; queuedCount?: number; ui?: WorkflowSurfaceSpec }
+  | { type: 'ask:user'; question: string; options?: string[]; reason?: string; command?: string; requestId?: string; toolName?: string; path?: string; bypassImmune?: boolean; queuedCount?: number; ui?: WorkflowSurfaceSpec }
   | { type: 'approval:state'; requestId: string; requestKind: 'permission' | 'input'; state: 'requested' | 'resolved' | 'cancelled'; decision?: string; question: string; options?: string[]; reason?: string; toolName?: string; path?: string; ui?: WorkflowSurfaceSpec }
   | { type: 'input:state'; inputId: string; intent: 'steer'; state: 'accepted' | 'committed' | 'rejected'; text: string; reason?: string }
   | { type: 'active:task'; context: import('./taskManager').ActiveTaskContext | null }
@@ -399,6 +399,12 @@ export class AgentEngine {
       getParentWireDisabledTools: () => this.getWireDisabledToolNames(),
       getParentPromotedTools: () => this.getPromotedToolNames(),
       getAvailableModelPresets: () => this.availableModelPresets,
+      resolveToolDefinition: name => this.resolveToolDefinition(name),
+      onSharedWorkspaceFilesChanged: (changedFiles, wsRoot) => {
+        for (const changedPath of changedFiles) {
+          this.observedFiles.invalidate(changedPath, wsRoot)
+        }
+      },
       stateProvider,
       toolExecutor,
       registry: this.agentRegistry,
@@ -473,6 +479,8 @@ export class AgentEngine {
       currentTurnIdForCas: () => this.currentTurnIdForCas(),
       syncObservedFilesAfterCommand: (base, sig) => this.workspaceFileTools.syncObservedFilesAfterCommand(base, sig),
       emitTerminalSessionsEvent: sessions => this.emit({ type: 'terminal:sessions', sessions }),
+      getToolOutputStore: () => this.toolOutputStore,
+      outputSourceScope: () => this.outputSourceScope(),
     })
 
     this.extensionTools = new ExtensionAndWorkflowTools({
@@ -518,6 +526,7 @@ export class AgentEngine {
       getFileBeforeSnapshots: () => this.fileBeforeSnapshots,
       getToolOutputStore: () => this.toolOutputStore,
       getInteractiveRequests: () => this.interactiveRequests,
+      getAgentDefinitions: () => this.getAgentDefinitions(),
       resolveToolDefinition: name => this.resolveToolDefinition(name),
       workflowBlockedToolMessage: tc => this.workflowBlockedToolMessage(tc),
       outputSourceScope: () => this.outputSourceScope(),
@@ -1116,7 +1125,9 @@ export class AgentEngine {
     }
     if (this.config.capabilityProfile === 'read-only') {
       for (const tool of [...getToolsForMode('vibe'), ...(this.mcpClient ? getMcpAgentTools(this.mcpClient) : [])]) {
-        if (!tool.isReadOnly) disabledTools.add(tool.name)
+        if (!tool.isReadOnly && !(this.config.mode === 'plan' && tool.name === 'spawn_agent')) {
+          disabledTools.add(tool.name)
+        }
       }
     }
     if (!this.orchestration.canSpawn() || getAvailableAgentTypes(this.agentRegistry).length === 0) {
@@ -1641,7 +1652,6 @@ export class AgentEngine {
           this.emit({ type: 'turn:start', turn: lastTurn })
         }
 
-        await this.runControl.raceWithStop(this.initializeGit(), runAbortController.signal)
         if (runAbortController.signal.aborted) throw this.runControl.createStopInterruption()
 
         while (true) {
@@ -1662,7 +1672,10 @@ export class AgentEngine {
           await this.runControl.waitIfPaused()
           if (runAbortController.signal.aborted) throw this.runControl.createStopInterruption()
           this.consumeSteeringMessages(newTurns)
-          await this.runControl.runAcrossPause(() => this.prepareContextWindow(), runAbortController.signal)
+          await this.runControl.runAcrossPause(
+            () => this.runControl.raceWithStop(this.prepareContextWindow(), runAbortController.signal),
+            runAbortController.signal,
+          )
           if (runAbortController.signal.aborted) throw this.runControl.createStopInterruption()
 
           this.drainAsyncHookNotifications(newTurns, workRunId)
@@ -2298,7 +2311,7 @@ export class AgentEngine {
 
     if (this.gitController.handles(name)) return this.gitController.dispatchGitTool(name, args, basePath)
     if (this.workspaceFileTools.handles(name)) return this.workspaceFileTools.dispatch(name, args, toolCallId, basePath, operationSignal)
-    if (this.commandTerminalTools.handles(name)) return this.commandTerminalTools.dispatch(name, args, basePath, operationSignal)
+    if (this.commandTerminalTools.handles(name)) return this.commandTerminalTools.dispatch(name, args, basePath, operationSignal, toolCallId)
     return this.extensionTools.dispatch(name, args, toolCallId, basePath, operationSignal)
   }
 
@@ -2374,7 +2387,7 @@ export class AgentEngine {
   }
 
   private isReadAfterWriteSensitiveToolCall(toolCall: ToolCall): boolean {
-    return ['read_file', 'list_directory', 'search_files', 'search_content', 'web_search', 'web_fetch'].includes(toolCall.name)
+    return ['read_file', 'list_directory', 'search_files', 'search_content'].includes(toolCall.name)
   }
 
   private partitionToolCalls(toolCalls: ToolCall[]): ToolCallBatch[] {

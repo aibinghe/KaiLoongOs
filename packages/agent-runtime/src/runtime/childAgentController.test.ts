@@ -585,12 +585,19 @@ describe('named shared-runtime children', () => {
 
     const observedModels = new Map<string, string>()
     const callCounts = new Map<string, number>()
-    vi.spyOn(NodeToolExecutor.prototype, 'streamMessage').mockImplementation(async (_url, headers, body, onLine) => {
+    vi.spyOn(NodeToolExecutor.prototype, 'streamMessage').mockImplementation(async (url, headers, body, onLine) => {
       const convId = headers['x-fluxagent-conversation-id'] || 'unknown'
       const req = JSON.parse(body) as { model: string }
       observedModels.set(convId, req.model)
       const round = (callCounts.get(convId) || 0) + 1
       callCounts.set(convId, round)
+      if (url.endsWith('/responses')) {
+        const output = round === 1
+          ? [{ type: 'function_call', call_id: 'r-' + round, name: 'read_file', arguments: '{"path":"target.ts"}' }]
+          : [{ type: 'message', content: [{ type: 'output_text', text: 'target.ts:1 reviewed cleanly with zero defects.' }] }]
+        onLine(`data: ${JSON.stringify({ type: 'response.completed', response: { id: 'resp-' + round, status: 'completed', output, usage: { input_tokens: 20, output_tokens: 10 } } })}`)
+        return { success: true, data: '' }
+      }
       const delta = round === 1
         ? { tool_calls: [{ index: 0, id: 'r-' + round, type: 'function', function: { name: 'read_file', arguments: '{"path":"target.ts"}' } }] }
         : { content: 'target.ts:1 reviewed cleanly with zero defects.' }

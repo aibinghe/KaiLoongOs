@@ -275,6 +275,7 @@ export function turnToModelMessages(
             name: invocation.name,
             arguments: JSON.stringify(invocation.arguments),
           },
+          ...(tc.extraContent ? { extra_content: tc.extraContent } : {}),
         }
       })
 

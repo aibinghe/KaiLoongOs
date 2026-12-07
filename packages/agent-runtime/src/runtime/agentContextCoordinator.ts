@@ -105,6 +105,7 @@ export class AgentContextCoordinator {
   private hasCompactedInSession = false
   private roundsSinceLastCompaction = 0
   private consecutiveRapidCompactions = 0
+  private lastWorkExecutionBySurface = new WeakMap<ModelSurface, string>()
 
   private readonly heartbeatMs: number
   private readonly now: () => number
@@ -227,7 +228,17 @@ export class AgentContextCoordinator {
         options.modelSurface.pruneStaleToolResults(options.currentRunId)
       }
     }
-    options.modelSurface.appendSnapshot('work_execution', options.workExecutionContext)
+    const hasWorkExecSource = options.modelSurface.getSnapshotSources().includes('work_execution')
+    const prevWorkExec = hasWorkExecSource ? this.lastWorkExecutionBySurface.get(options.modelSurface) : undefined
+    if (options.workExecutionContext) {
+      if (prevWorkExec !== options.workExecutionContext) {
+        options.modelSurface.appendSnapshot('work_execution', options.workExecutionContext)
+        this.lastWorkExecutionBySurface.set(options.modelSurface, options.workExecutionContext)
+      }
+    } else if (hasWorkExecSource && prevWorkExec !== '') {
+      options.modelSurface.appendSnapshot('work_execution', null)
+      this.lastWorkExecutionBySurface.set(options.modelSurface, '')
+    }
     const activeSkillSources = new Set((options.activatedSkills ?? []).map(skill => `activated_skill:${skill.id}`))
     for (const source of options.modelSurface.getSnapshotSources()) {
       if (source.startsWith('activated_skill:') && !activeSkillSources.has(source)) {
@@ -243,8 +254,34 @@ export class AgentContextCoordinator {
     // While prompt cache is warm, retain exact previously sent tool results until
     // explicit compaction or cold-cache TTL expiry so follow-ups keep their prefix.
     if (options.supportsVision) options.modelSurface.enforceImageBudget()
+    let projectedTurns = options.modelSurface.projectTurns()
+    if (options.coldCachePrune || options.microCompact) {
+      let latestWorkExecIdx = -1
+      for (let idx = projectedTurns.length - 1; idx >= 0; idx -= 1) {
+        const candidate = projectedTurns[idx]!
+        if (
+          candidate.id.startsWith('model-surface-snapshot:')
+          && candidate.content.includes('source="work_execution"')
+        ) {
+          latestWorkExecIdx = idx
+          break
+        }
+      }
+      if (latestWorkExecIdx >= 0) {
+        const latestCleared = projectedTurns[latestWorkExecIdx]!.content.includes('state="cleared"')
+        projectedTurns = projectedTurns.filter((candidate, idx) => {
+          if (
+            !candidate.id.startsWith('model-surface-snapshot:')
+            || !candidate.content.includes('source="work_execution"')
+          ) {
+            return true
+          }
+          return idx === latestWorkExecIdx && !latestCleared
+        })
+      }
+    }
     return {
-      turns: options.modelSurface.projectTurns(),
+      turns: projectedTurns,
       state: options.modelSurface.getState(),
     }
   }
@@ -474,6 +511,7 @@ export class AgentContextCoordinator {
     this.hasCompactedInSession = false
     this.roundsSinceLastCompaction = 0
     this.consecutiveRapidCompactions = 0
+    this.lastWorkExecutionBySurface = new WeakMap()
     this.setCompactionState(null)
     this.forceCompactionBeforeNextCall = false
     this.contextLimitRetry = false

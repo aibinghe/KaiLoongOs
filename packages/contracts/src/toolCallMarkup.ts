@@ -48,11 +48,21 @@ function getAttr(attrs: string, name: string): string | undefined {
   return match?.[2]
 }
 
-function coerceParameterValue(rawValue: string, attrs: string): unknown {
-  const value = decodeEntities(rawValue.trim())
+const RAW_CODE_PARAMETER_NAMES = new Set(['content', 'old_string', 'new_string', 'patch'])
+
+function coerceParameterValue(rawValue: string, attrs: string, paramName?: string): unknown {
   const stringAttr = getAttr(attrs, 'string')?.toLowerCase()
   const typeAttr = getAttr(attrs, 'type')?.toLowerCase()
   const jsonAttr = getAttr(attrs, 'json')?.toLowerCase()
+  if (
+    paramName
+    && RAW_CODE_PARAMETER_NAMES.has(paramName.toLowerCase())
+    && jsonAttr !== 'true'
+    && stringAttr !== 'false'
+  ) {
+    return rawValue
+  }
+  const value = decodeEntities(rawValue.trim())
   if ((stringAttr === 'true' || typeAttr === 'string') && jsonAttr !== 'true') {
     return value
   }
@@ -236,7 +246,7 @@ function parseInvokesFromMasked(
       const paramName = getAttr(paramBlock.attrs, 'name')
       if (!paramName || FORBIDDEN_ARG_KEYS.has(paramName)) continue
       Object.defineProperty(args, paramName, {
-        value: coerceParameterValue(paramBlock.body, paramBlock.attrs),
+        value: coerceParameterValue(paramBlock.body, paramBlock.attrs, paramName),
         writable: true,
         enumerable: true,
         configurable: true,

@@ -111,6 +111,16 @@ export class AgentSessionRehydrator {
     const turns = [...options.systemTurns]
     const taskSnapshots = new Map<string, TaskNode>()
     let restoredTimestampFallback = (options.now ?? Date.now)()
+    const standaloneToolResultsByCallKey = new Map<string, ToolResult>()
+    for (const message of messages) {
+      const rawResults = (message as { toolResults?: ToolResult[] }).toolResults
+      if (!Array.isArray(rawResults)) continue
+      for (const tr of rawResults) {
+        if (tr && typeof tr.toolCallId === 'string') {
+          standaloneToolResultsByCallKey.set(toolInvocationKey(tr.toolCallId, tr.operationIdentity), tr)
+        }
+      }
+    }
     for (const message of messages) {
       if (message.role === 'system') continue
       const timestamp = typeof message.timestamp === 'number' ? message.timestamp : restoredTimestampFallback++
@@ -174,7 +184,7 @@ export class AgentSessionRehydrator {
         ...(toolCall.modelInvocation ? { modelInvocation: structuredClone(toolCall.modelInvocation) } : {}),
         ...(toolCall.operationIdentity ? { operationIdentity: structuredClone(toolCall.operationIdentity) } : {}),
       }))
-      const toolResults = this.restoreToolResults(metadata?.toolCalls, restoredIds)
+      const toolResults = this.restoreToolResults(metadata?.toolCalls, restoredIds, standaloneToolResultsByCallKey)
       const turnMetadata = this.restoreAssistantMetadata(metadata)
       const assistantTurn: AgentTurn = {
         id: message.id || generateTurnId(),
@@ -211,19 +221,36 @@ export class AgentSessionRehydrator {
     return turns
   }
 
-  private restoreToolResults(toolCalls: PersistedToolCall[] | undefined, restoredIds: string[]): ToolResult[] {
+  private restoreToolResults(
+    toolCalls: PersistedToolCall[] | undefined,
+    restoredIds: string[],
+    standaloneResults?: ReadonlyMap<string, ToolResult>,
+  ): ToolResult[] {
     if (!toolCalls?.length) return []
     const results: ToolResult[] = []
     toolCalls.forEach((toolCall, index) => {
-      // Pending/running calls have no settled payload. Current settled results carry isError.
+      const callId = restoredIds[index]!
+      // Pending/running calls whose results were missing/unpersisted on crash get a synthesized error tool_result so resumed sessions never fail with HTTP 400.
       if (typeof toolCall.isError !== 'boolean') {
         if (toolCall.result !== undefined || ['completed', 'error', 'cancelled'].includes(toolCall.status ?? '')) {
           throw new Error(`Settled tool result must declare isError: ${toolCall.name}`)
         }
+        const matchedStandalone = standaloneResults?.get(toolInvocationKey(callId, toolCall.operationIdentity))
+        if (matchedStandalone) {
+          results.push({ ...matchedStandalone, ...copyToolResultDetails(matchedStandalone) })
+          return
+        }
+        results.push({
+          toolCallId: callId,
+          name: toolCall.name,
+          output: 'Tool execution was interrupted before completion.',
+          isError: true,
+          errorKind: 'abort',
+        })
         return
       }
       const result: ToolResult = {
-        toolCallId: restoredIds[index]!,
+        toolCallId: callId,
         name: toolCall.name,
         output: toolCall.result ?? '',
         isError: toolCall.isError,

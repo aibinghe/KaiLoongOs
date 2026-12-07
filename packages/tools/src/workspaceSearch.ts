@@ -1,16 +1,60 @@
 import { statSync } from 'node:fs'
-import { basename, dirname, relative, resolve } from 'node:path'
+import { basename, dirname, isAbsolute, relative, resolve, sep } from 'node:path'
 import { Minimatch } from 'minimatch'
 import type { Result, SearchContentHit, SearchContentOptions, SearchContentPage, SearchFilesOptions, SearchFilesPage, SearchIncompleteReason } from '@fluxos/contracts/toolExecutor'
+import { matchesDenyReadGlob } from '@fluxos/platform/sandbox'
 
 import { SearchError, SearchSnapshotStore, searchFailure, type SearchCacheLimits } from './searchSnapshotStore'
 import { createSearchCapture, type SearchCaptureBackend } from './workspaceSearchCapture'
 const INTERNAL_DIRECTORIES = ['.git', '.hg', '.svn', '.fluxagent']
 const ENV_TEMPLATES = new Set(['.env.example', '.env.sample', '.env.template', '.env.defaults'])
+const SENSITIVE_CREDENTIAL_FILENAMES = new Set([
+  'connections.secrets.json',
+  'id_rsa',
+  'id_ed25519',
+  'id_ecdsa',
+  '.netrc',
+  '.npmrc',
+  '.pypirc',
+])
+const GLOB_SYNTAX_RE = /[*?[\]{}]/
 
-function searchable(path: string): boolean {
+export interface SearchDenyReadContext {
+  readonly rules: readonly string[]
+  readonly workspaceRoot?: string
+}
+
+export function searchable(path: string, denyRead?: SearchDenyReadContext): boolean {
   const name = basename(path).toLowerCase()
-  return !name.startsWith('.env') || ENV_TEMPLATES.has(name)
+  if (name.startsWith('.env') && !ENV_TEMPLATES.has(name)) return false
+  if (SENSITIVE_CREDENTIAL_FILENAMES.has(name)) return false
+  if (denyRead && denyRead.rules.length > 0) {
+    const absTarget = denyRead.workspaceRoot && !isAbsolute(path)
+      ? resolve(denyRead.workspaceRoot, path)
+      : resolve(path)
+    const caseInsensitive = process.platform === 'darwin' || process.platform === 'win32'
+    for (const rawRule of denyRead.rules) {
+      const rule = rawRule.trim()
+      if (!rule) continue
+      if (GLOB_SYNTAX_RE.test(rule)) {
+        if (matchesDenyReadGlob(absTarget, rule, caseInsensitive)) return false
+      } else {
+        const expandedRule = rule === '~'
+          ? (process.env.HOME || process.env.USERPROFILE || rule)
+          : rule.startsWith('~/') || rule.startsWith('~\\')
+            ? resolve(process.env.HOME || process.env.USERPROFILE || '', rule.slice(2))
+            : denyRead.workspaceRoot && !isAbsolute(rule)
+              ? resolve(denyRead.workspaceRoot, rule)
+              : resolve(rule)
+        const cmpRule = caseInsensitive ? expandedRule.toLowerCase() : expandedRule
+        const cmpTarget = caseInsensitive ? absTarget.toLowerCase() : absTarget
+        if (cmpTarget === cmpRule || cmpTarget.startsWith(`${cmpRule}${sep}`)) {
+          return false
+        }
+      }
+    }
+  }
+  return true
 }
 
 function searchArguments(includeIgnored: boolean): string[] {
@@ -23,6 +67,109 @@ function searchArguments(includeIgnored: boolean): string[] {
 
 function globMatcher(pattern: string): Minimatch {
   return new Minimatch(pattern.replace(/\\/g, '/'), { dot: true, matchBase: true, nonegate: true, nocomment: true })
+}
+
+export function splitCommaSeparatedGlobs(raw: string): string[] {
+  const parts: string[] = []
+  let current = ''
+  let braceDepth = 0
+  let bracketOpen = false
+  for (let i = 0; i < raw.length; i += 1) {
+    const ch = raw[i]!
+    if (ch === '\\' && i + 1 < raw.length) {
+      current += ch + raw[i + 1]!
+      i += 1
+      continue
+    }
+    if (ch === '[' && !bracketOpen) {
+      bracketOpen = true
+    } else if (ch === ']' && bracketOpen) {
+      bracketOpen = false
+    } else if (!bracketOpen) {
+      if (ch === '{') {
+        braceDepth += 1
+      } else if (ch === '}' && braceDepth > 0) {
+        braceDepth -= 1
+      } else if (ch === ',' && braceDepth === 0) {
+        const trimmed = current.trim()
+        if (trimmed) parts.push(trimmed)
+        current = ''
+        continue
+      }
+    }
+    current += ch
+  }
+  const tail = current.trim()
+  if (tail) parts.push(tail)
+  return parts
+}
+
+function toSafeRipgrepFilesGlob(pattern: string): string | null {
+  const normalized = pattern.trim().replace(/\\/g, '/').replace(/^\.\//, '')
+  if (!normalized || normalized === '*' || normalized === '**' || normalized === '**/*') {
+    return null
+  }
+  if (normalized.startsWith('!') || /[\0\r\n]/.test(normalized)) {
+    return null
+  }
+  // Extglob syntax (@(...), +(...), *(...), ?(...), !(...)) is Minimatch-specific.
+  if (/(?:^|[^\\])[@+*?!]\(/.test(normalized)) {
+    return null
+  }
+  let braceDepth = 0
+  let bracketOpen = false
+  for (let i = 0; i < normalized.length; i += 1) {
+    const ch = normalized[i]!
+    if (ch === '\\' && i + 1 < normalized.length) {
+      i += 1
+      continue
+    }
+    if (ch === '[' && !bracketOpen) bracketOpen = true
+    else if (ch === ']' && bracketOpen) bracketOpen = false
+    else if (!bracketOpen) {
+      if (ch === '{') braceDepth += 1
+      else if (ch === '}') {
+        braceDepth -= 1
+        if (braceDepth < 0) return null
+      } else if (ch === ',' && braceDepth === 0) {
+        return null
+      }
+    }
+  }
+  if (braceDepth !== 0 || bracketOpen) return null
+  return normalized
+}
+
+function compileMultiGlobFilter(filePattern: string): {
+  rgGlobs: string[]
+  matches: (relPath: string) => boolean
+} {
+  const tokens = splitCommaSeparatedGlobs(filePattern)
+  const rgGlobs: string[] = []
+  const positives: Minimatch[] = []
+  const negatives: Minimatch[] = []
+
+  for (const rawToken of tokens) {
+    const slashNormalized = rawToken.replace(/\\/g, '/').trim()
+    if (!slashNormalized || /[\0\r\n]/.test(slashNormalized)) continue
+    const negated = slashNormalized.startsWith('!')
+    const body = (negated ? slashNormalized.slice(1).trim() : slashNormalized).replace(/^\.\//, '')
+    if (!body) continue
+    rgGlobs.push(negated ? `!${body}` : body)
+    const matcher = globMatcher(body)
+    if (negated) negatives.push(matcher)
+    else positives.push(matcher)
+  }
+
+  return {
+    rgGlobs,
+    matches: (relPath: string): boolean => {
+      const cleanRel = relPath.replace(/\\/g, '/').replace(/^\.\//, '')
+      const posOk = positives.length === 0 || positives.some(m => m.match(cleanRel))
+      if (!posOk) return false
+      return !negatives.some(m => m.match(cleanRel))
+    },
+  }
 }
 
 function boundedInteger(value: number | undefined, fallback: number, min: number, max: number): number {
@@ -49,15 +196,23 @@ function rgText(value: { text?: string; bytes?: string } | undefined): string {
 
 export class WorkspaceSearch {
   private readonly snapshots: SearchSnapshotStore
+  private denyReadProvider?: () => SearchDenyReadContext | undefined
+
   constructor(private readonly capture: SearchCaptureBackend = createSearchCapture(), limits: SearchCacheLimits = {}) {
     this.snapshots = new SearchSnapshotStore(limits)
+  }
+
+  setDenyReadProvider(provider: (() => SearchDenyReadContext | undefined) | undefined): void {
+    this.denyReadProvider = provider
   }
 
   async files(pattern: string, scope: string, options: SearchFilesOptions = {}): Promise<Result<SearchFilesPage>> {
     try {
       this.snapshots.validateRequest(options)
       if (!pattern.trim()) throw new SearchError('File search pattern is required', 'validation')
-      const key = JSON.stringify(['files', pattern, scope, options.includeIgnored === true])
+      const denyRead = this.denyReadProvider?.()
+      const denyKey = denyRead && denyRead.rules.length > 0 ? denyRead.rules : null
+      const key = JSON.stringify(['files', pattern, scope, options.includeIgnored === true, ...(denyKey ? [denyKey] : [])])
       if (options.cursor !== undefined) {
         const { selected, ...pagination } = this.snapshots.continue<string>(key, options)
         return { success: true, data: { matches: selected, ...pagination } }
@@ -65,10 +220,21 @@ export class WorkspaceSearch {
       const capturedAt = Date.now()
       if (!statSync(scope).isDirectory()) throw new SearchError('File search path must be a directory', 'validation')
       const matcher = globMatcher(pattern)
-      // Filtering the inventory preserves ignore rules. Positive rg --glob flags override them.
-      const captured = await this.capture([...searchArguments(options.includeIgnored === true), '--files', '--null', '--', '.'], scope, options.signal)
+      const rgGlob = toSafeRipgrepFilesGlob(pattern)
+      const rgArgs = [
+        ...searchArguments(options.includeIgnored === true),
+        ...(rgGlob ? ['--glob', rgGlob] : []),
+        '--files',
+        '--null',
+        '--',
+        '.',
+      ]
+      const captured = await this.capture(rgArgs, scope, options.signal)
       const records = terminatedRecords(captured.output, '\0', captured.reasons)
-      const files = records.filter(path => searchable(path) && matcher.match(path.replace(/\\/g, '/').replace(/^\.\//, ''))).map(path => resolve(scope, path))
+      const files = records
+        .filter(relPath => matcher.match(relPath.replace(/\\/g, '/').replace(/^\.\//, '')))
+        .map(relPath => resolve(scope, relPath))
+        .filter(fullPath => searchable(fullPath, denyRead))
       const { selected, ...pagination } = this.snapshots.start(key, files, path => path, captured.reasons, capturedAt, options, path => path.length + 1)
       return { success: true, data: { matches: selected, ...pagination } }
     } catch (error) {
@@ -87,8 +253,11 @@ export class WorkspaceSearch {
       const before = boundedInteger(options.contextBefore, 0, 0, 20)
       const after = boundedInteger(options.contextAfter, 0, 0, 20)
       const maxColumns = boundedInteger(options.maxColumns, 500, 120, 2_000)
+      const denyRead = this.denyReadProvider?.()
+      const denyKey = denyRead && denyRead.rules.length > 0 ? denyRead.rules : null
       const key = JSON.stringify(['content', pattern, scope, filePattern ?? null, caseInsensitive, outputMode,
-        before, after, maxColumns, options.includeIgnored === true, options.fixedStrings === true, options.multiline === true, options.fileType ?? null])
+        before, after, maxColumns, options.includeIgnored === true, options.fixedStrings === true, options.multiline === true, options.fileType ?? null,
+        ...(denyKey ? [denyKey] : [])])
       if (options.cursor !== undefined) {
         const { selected, ...pagination } = this.snapshots.continue<SearchContentHit | { file: string; count?: number }>(key, options)
         return { success: true, data: { hits: outputMode === 'content' ? selected as SearchContentHit[] : [],
@@ -96,10 +265,10 @@ export class WorkspaceSearch {
       }
       const capturedAt = Date.now()
       const fileScope = statSync(scope).isFile()
-      if (fileScope && !searchable(scope)) throw new SearchError('Environment secrets are excluded from search', 'validation')
+      if (fileScope && !searchable(scope, denyRead)) throw new SearchError('Environment secrets are excluded from search', 'validation')
       const cwd = fileScope ? dirname(scope) : scope
       const target = fileScope ? basename(scope) : '.'
-      const matcher = filePattern ? globMatcher(filePattern) : undefined
+      const compiledGlob = filePattern ? compileMultiGlobFilter(filePattern) : undefined
       const args = searchArguments(options.includeIgnored === true)
       args.push(outputMode === 'files' ? '--files-with-matches' : '--json')
       if (outputMode === 'files') args.push('--null')
@@ -107,11 +276,15 @@ export class WorkspaceSearch {
       if (options.fixedStrings) args.push('--fixed-strings')
       if (options.multiline) args.push('--multiline', '--multiline-dotall')
       if (options.fileType) args.push('--type', options.fileType)
-      else if (filePattern && !/[\\/:]/.test(filePattern)) args.push('--type-add', `fluxagent:${filePattern}`, '--type', 'fluxagent')
+      if (compiledGlob) {
+        for (const globArg of compiledGlob.rgGlobs) {
+          args.push('--glob', globArg)
+        }
+      }
       if (outputMode === 'content') args.push('-B', String(before), '-A', String(after))
       args.push('--', pattern, target)
       const captured = await this.capture(args, cwd, options.signal)
-      const accepts = (path: string) => searchable(path) && (!matcher || matcher.match(relative(cwd, path).replace(/\\/g, '/')))
+      const accepts = (path: string) => searchable(path, denyRead) && (!compiledGlob || compiledGlob.matches(relative(cwd, path).replace(/\\/g, '/')))
       if (outputMode === 'files') {
         const records = terminatedRecords(captured.output, '\0', captured.reasons)
         const files = records.map(path => ({ file: resolve(cwd, path) })).filter(item => accepts(item.file))

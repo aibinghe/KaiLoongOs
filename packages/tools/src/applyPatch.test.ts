@@ -360,4 +360,56 @@ describe('apply patch parser & 4-pass progressive fuzzy matcher', () => {
       ], 'engine.ts')
       expect(tabAnchorOut).toBe('class Engine {\n\t\trun() {\n\t\t\treturn 2\n\t\t}\n}\n')
     })
+
+    it('preserves UTF-8 BOM when patching line 1, rejects duplicate moveTo destinations, and adjusts L1: miss-hint line offsets', () => {
+      // 1. Patching line 1 of a UTF-8 BOM file keeps \uFEFF intact
+      const bomPatched = applyPatchHunks(
+        '\uFEFFexport const version = 1\nexport const ok = true\n',
+        [{ header: '@@', lines: ['-export const version = 1', '+export const version = 2'] }],
+        'bom.ts',
+      )
+      expect(bomPatched).toBe('\uFEFFexport const version = 2\nexport const ok = true\n')
+
+      // 2. Duplicate moveTo destination in seenPaths is rejected at parse time
+      expect(() =>
+        parseApplyPatch([
+          '*** Begin Patch',
+          '*** Update File: a.ts',
+          '*** Move to: dest.ts',
+          '@@',
+          '-a',
+          '+b',
+          '*** Add File: dest.ts',
+          '+collision',
+          '*** End Patch',
+        ].join('\n')),
+      ).toThrow(/duplicate file path: dest\.ts/)
+
+      // 3. Miss hint after an earlier hunk (from > 0) shifts L<N>: line numbers by `from`
+      const multiLineSrc = [
+        'line1_header()',
+        'line2_anchor()',
+        'line3_spacer()',
+        'line4_spacer()',
+        'const exactTargetLine = 42',
+        'line6_footer()',
+      ].join('\n')
+      expect(() =>
+        applyPatchHunks(
+          multiLineSrc,
+          [
+            { header: '@@', lines: ['-line1_header()', '+line1_updated()'] },
+            {
+              header: '@@',
+              lines: [
+                ' const exactTargetLine = 42',
+                '-nonExistentSecondLine()',
+                '+replacement()',
+              ],
+            },
+          ],
+          'offset-hint.ts',
+        ),
+      ).toThrow(/L5: const exactTargetLine = 42/)
+    })
 })

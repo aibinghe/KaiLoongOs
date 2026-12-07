@@ -63,7 +63,7 @@ describe('cache-stable built-in and MCP discovery', () => {
     const h = harness(protocol)
     const before = await h.wire()
     const names = before.tools.map(tool => tool.function?.name ?? tool.name!)
-    expect(names.length).toBeLessThanOrEqual(16)
+    expect(names.length).toBeLessThanOrEqual(22)
     expect(names).toEqual(expect.arrayContaining(['tool_search', 'call_tool', 'read_file']))
     expect(names).not.toContain('git_commit')
     expect(h.mcp(before)).toEqual([])

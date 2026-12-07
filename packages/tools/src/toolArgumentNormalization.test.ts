@@ -264,4 +264,19 @@ describe('canonicalizeToolArguments & silent synonym normalization', () => {
       source_versions: [{ path: 'a.ts', source_version: 'b'.repeat(64) }],
     })).toEqual({ valid: true })
   })
+
+  it('normalizes high/medium/low task priorities to major/medium/minor on create_tasks without mutating input', () => {
+    const raw = {
+      tasks: [
+        { title: 'Critical fix', description: 'Fix crash', priority: 'high', ref: null, parent_id: null, dependencies: null, order: null, metadata: null },
+        { title: 'Normal task', description: 'Refactor', priority: 'medium', ref: null, parent_id: null, dependencies: null, order: null, metadata: null },
+        { title: 'Cleanup', description: 'Docs', priority: 'low', ref: null, parent_id: null, dependencies: null, order: null, metadata: null },
+      ],
+    }
+    const normalized = canonicalizeToolArguments('create_tasks', raw)
+    expect((normalized.tasks as Array<{ priority: string }>).map(t => t.priority)).toEqual(['major', 'medium', 'minor'])
+    expect(raw.tasks.map(t => t.priority)).toEqual(['high', 'medium', 'low'])
+    expect(validateToolArgs('create_tasks', raw)).toEqual({ valid: true })
+    expect(validateToolArgs('read_terminal', { terminal_id: 'term_1', tail_lines: 50 })).toEqual({ valid: true })
+  })
 })

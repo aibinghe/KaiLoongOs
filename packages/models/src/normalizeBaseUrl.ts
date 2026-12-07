@@ -35,12 +35,17 @@ export function normalizeBaseUrl(url: string): string {
     return `${cleaned}/v1`
   }
 
-  // If it already ends with a version path like /v1, /v2, etc. — leave it
-  if (/\/v\d+$/i.test(cleaned)) return cleaned
-
-  // If the URL contains /v1/ somewhere in the middle (e.g. https://x.com/v1/extra) — leave it
-  // This handles cases where someone already has a versioned path
-  if (/\/v\d+\//i.test(cleaned)) return cleaned
+  // Extract pathname (without matching hostnames like v1.example.com) to check
+  // whether the URL already contains a version segment such as /v1, /v2, /v1beta, /v1alpha.
+  let pathname = cleaned
+  const schemeIdx = cleaned.indexOf('://')
+  if (schemeIdx >= 0) {
+    const slashIdx = cleaned.indexOf('/', schemeIdx + 3)
+    pathname = slashIdx >= 0 ? cleaned.slice(slashIdx) : ''
+  }
+  if (/\/v\d+(?:alpha\d*|beta\d*)?(?:\/|$)/i.test(pathname)) {
+    return cleaned
+  }
 
   // Otherwise, append /v1
   return `${cleaned}/v1`
@@ -60,7 +65,15 @@ export function isAnthropicEndpointUrl(baseUrl?: string): boolean {
   }
 }
 
-const FIRST_PARTY_PROVIDER_HOSTS: ReadonlyMap<string, FluxAgentProvider> = new Map([
+export type InferredModelVendor =
+  | FluxAgentProvider
+  | 'google'
+  | 'xai'
+  | 'groq'
+  | 'mistral'
+  | 'dashscope'
+
+const FIRST_PARTY_VENDOR_HOSTS: ReadonlyMap<string, InferredModelVendor> = new Map([
   ['api.deepseek.com', 'deepseek'],
   ['api.openai.com', 'openai'],
   ['api.anthropic.com', 'anthropic'],
@@ -70,26 +83,61 @@ const FIRST_PARTY_PROVIDER_HOSTS: ReadonlyMap<string, FluxAgentProvider> = new M
   ['api.kimi.com', 'kimi'],
   ['open.bigmodel.cn', 'glm'],
   ['api.z.ai', 'glm'],
+  ['generativelanguage.googleapis.com', 'google'],
+  ['aiplatform.googleapis.com', 'google'],
+  ['api.x.ai', 'xai'],
+  ['api.groq.com', 'groq'],
+  ['api.mistral.ai', 'mistral'],
+  ['dashscope.aliyuncs.com', 'dashscope'],
+  ['dashscope-intl.aliyuncs.com', 'dashscope'],
+  ['dashscope-us.aliyuncs.com', 'dashscope'],
 ])
 
+const FLUX_PROVIDER_SET: ReadonlySet<string> = new Set([
+  'openai',
+  'anthropic',
+  'deepseek',
+  'kimi',
+  'glm',
+  'openrouter',
+  'custom',
+])
+
+export function inferVendorFromBaseUrl(baseUrl?: string): InferredModelVendor | null {
+  if (!baseUrl?.trim()) return null
+  let host = ''
+  try {
+    host = new URL(baseUrl.trim()).hostname.toLowerCase()
+  } catch {
+    return null
+  }
+  const exact = FIRST_PARTY_VENDOR_HOSTS.get(host)
+  if (exact) return exact
+  if (host.endsWith('.openai.com')) return 'openai'
+  if (host.endsWith('.anthropic.com')) return 'anthropic'
+  if (host.endsWith('.deepseek.com')) return 'deepseek'
+  if (host.endsWith('.openrouter.ai')) return 'openrouter'
+  if (host.endsWith('.moonshot.cn') || host.endsWith('.moonshot.ai') || host.endsWith('.kimi.com')) return 'kimi'
+  if (host.endsWith('.bigmodel.cn') || host.endsWith('.z.ai')) return 'glm'
+  if (host.endsWith('.googleapis.com') && (host.includes('generativelanguage') || host.includes('aiplatform'))) return 'google'
+  if (host.endsWith('.x.ai')) return 'xai'
+  if (host.endsWith('.groq.com')) return 'groq'
+  if (host.endsWith('.mistral.ai')) return 'mistral'
+  if (host.endsWith('.dashscope.aliyuncs.com')) return 'dashscope'
+  return null
+}
+
 /**
- * Infer a known first-party provider identifier from an explicit API URL host
- * when the connection would otherwise be stored as generic `custom`.
+ * Infer a known first-party provider identifier from an explicit API URL host.
+ * Known third-party OpenAI-compatible hosts (Google/Gemini, xAI, Groq, Mistral, DashScope)
+ * resolve to `'custom'` so OpenAI/Anthropic first-party-only wire flags are not leaked.
  */
 export function inferProviderFromBaseUrl(
   baseUrl: string,
   fallback: FluxAgentProvider = 'custom',
 ): FluxAgentProvider {
-  if (!baseUrl?.trim()) return fallback
-  let host = ''
-  try {
-    host = new URL(baseUrl.trim()).hostname.toLowerCase()
-  } catch {
-    return fallback
-  }
-  const exact = FIRST_PARTY_PROVIDER_HOSTS.get(host)
-  if (exact) return exact
-  if (host.endsWith('.deepseek.com')) return 'deepseek'
-  if (host.endsWith('.openrouter.ai')) return 'openrouter'
-  return fallback
+  const vendor = inferVendorFromBaseUrl(baseUrl)
+  if (!vendor) return fallback
+  if (FLUX_PROVIDER_SET.has(vendor)) return vendor as FluxAgentProvider
+  return 'custom'
 }

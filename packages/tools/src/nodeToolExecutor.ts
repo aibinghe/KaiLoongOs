@@ -61,6 +61,7 @@ import {
   retryAfterMs,
   sendHttpMessage,
   streamHttpMessage,
+  type StreamRequestOptions,
 } from './executor/httpStreamTransport'
 import { MemoryExecutorFacade } from './executor/memoryExecutorFacade'
 import {
@@ -200,6 +201,10 @@ export class NodeToolExecutor implements ToolExecutor {
       this.capabilityBoundary.addAllowedReadRoot(readRoot)
     }
     this.workspaceRoot = this.capabilityBoundary.workspaceRoot
+    this.workspaceSearch.setDenyReadProvider(() => ({
+      rules: this.sandboxConfig.filesystem.denyRead,
+      workspaceRoot: this.workspaceRoot,
+    }))
     this.checkpointStore = new WorkspaceCheckpointStore(this.workspaceRoot)
     this.shellSessionTracker = options.shellSessionTracker ?? new ShellSessionTracker(this.capabilityBoundary)
     this.shellSessionTracker.setCapabilityBoundary(this.capabilityBoundary)
@@ -501,7 +506,7 @@ export class NodeToolExecutor implements ToolExecutor {
   sendMessage(url: string, headers: Record<string, string>, body: string, options: RequestOptions = {}): Promise<Result<string>> {
     return sendHttpMessage(url, headers, body, options)
   }
-  streamMessage(url: string, headers: Record<string, string>, body: string, onLine: (line: string) => void, options: RequestOptions = {}): Promise<Result<string>> {
+  streamMessage(url: string, headers: Record<string, string>, body: string, onLine: (line: string) => void, options: StreamRequestOptions = {}): Promise<Result<string>> {
     return streamHttpMessage(this.activeStreams, url, headers, body, onLine, options)
   }
   streamAbort(streamId: number): Promise<void> { return abortHttpStream(this.activeStreams, streamId) }

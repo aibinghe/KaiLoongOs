@@ -261,6 +261,20 @@ function omittedToolResult(result: ToolResult, minChars = STALE_TOOL_RESULT_PREV
   } as ToolResult
 }
 
+const DEFAULT_FULL_READ_LINE_LIMIT = 2_000
+
+function countLinesUpTo(text: string, cap: number): number {
+  if (!text) return 0
+  let lines = 1
+  for (let i = 0; i < text.length; i += 1) {
+    if (text.charCodeAt(i) === 10) {
+      lines += 1
+      if (lines > cap) return lines
+    }
+  }
+  return lines
+}
+
 function extractReadFileCallMetadata(
   call: { name: string; arguments: Record<string, unknown> } | undefined,
   result: ToolResult,
@@ -292,9 +306,15 @@ function extractReadFileCallMetadata(
   const limit = typeof args.limit === 'number' ? args.limit : undefined
   const byteOffset = typeof args.byte_offset === 'number' ? args.byte_offset : undefined
   const byteLimit = typeof args.byte_limit === 'number' ? args.byte_limit : undefined
+  const outputTruncated = result.retrieval?.truncated === true
+    || result.retrieval?.nextOffset !== undefined
+    || result.retrieval?.resources?.[0]?.textTruncated === true
+    || result.outputSource?.truncated === true
+    || (limit !== undefined && countLinesUpTo(result.output, limit) >= limit)
+  const hasNarrowLimit = limit !== undefined && (limit < DEFAULT_FULL_READ_LINE_LIMIT || outputTruncated)
   const isSliced = (offset !== undefined && offset > 1)
-    || limit !== undefined
-    || byteOffset !== undefined
+    || hasNarrowLimit
+    || (byteOffset !== undefined && byteOffset > 0)
     || byteLimit !== undefined
     || Boolean(result.retrieval?.byteRange)
   const sliceKey = `${normalizedPath}|o=${offset ?? 1}|l=${limit ?? ''}|bo=${byteOffset ?? ''}|bl=${byteLimit ?? ''}`
@@ -579,16 +599,94 @@ export class ModelSurface {
   }
 
   replaceConversationTurns(turns: readonly AgentTurn[], reason: ModelSurfaceReplacementReason): void {
+    const priorFingerprintById = new Map<string, string>()
+    for (let i = 0; i < this.state.sourceTurnIds.length; i += 1) {
+      const id = this.state.sourceTurnIds[i]
+      const fp = this.state.sourceTurnFingerprints[i]
+      if (id && fp) priorFingerprintById.set(id, fp)
+    }
+
+    const priorDeduplicated = this.readProjectedTurns({ deduplicateHistoricalSnapshots: true })
+    const positionedSnapshots: Array<{ precedingTurnId: string | null; snapshot: AgentTurn }> = []
+    let lastConversationTurnId: string | null = null
+    for (const projectedTurn of priorDeduplicated) {
+      if (isSnapshotTurn(projectedTurn)) {
+        positionedSnapshots.push({ precedingTurnId: lastConversationTurnId, snapshot: clone(projectedTurn) })
+      } else {
+        lastConversationTurnId = projectedTurn.id
+        if (!priorFingerprintById.has(projectedTurn.id)) {
+          priorFingerprintById.set(projectedTurn.id, turnFingerprint(projectedTurn))
+        }
+      }
+    }
+
+    const nextTurns = clone([...turns])
+    const nextFingerprints = nextTurns.map(turnFingerprint)
+    const nextIndexById = new Map<string, number>()
+    for (let i = 0; i < nextTurns.length; i += 1) {
+      nextIndexById.set(nextTurns[i]!.id, i)
+    }
+
     this.snapshotAnchor = modelSurfaceSnapshotAnchor(turns)
-    this.state.sourceTurnIds = turns.map(turn => turn.id)
-    this.state.sourceTurnFingerprints = turns.map(turnFingerprint)
-    const snapshots = clone(this.readProjectedTurns().filter(isSnapshotTurn))
+    this.state.sourceTurnIds = nextTurns.map(turn => turn.id)
+    this.state.sourceTurnFingerprints = nextFingerprints
+
+    const leadingSnapshots: AgentTurn[] = []
+    const inPlaceAfterTurnId = new Map<string, AgentTurn[]>()
+    const relocatedToCompactionBoundary: AgentTurn[] = []
+    const relocatedToTail: AgentTurn[] = []
+
+    for (const { precedingTurnId, snapshot } of positionedSnapshots) {
+      if (precedingTurnId === null) {
+        if (nextTurns.length === 0 || (nextTurns[0] && priorFingerprintById.get(nextTurns[0].id) === nextFingerprints[0])) {
+          leadingSnapshots.push(snapshot)
+        } else if (reason === 'context_compaction' && nextTurns.length > 0) {
+          relocatedToCompactionBoundary.push(snapshot)
+        } else {
+          relocatedToTail.push(snapshot)
+        }
+        continue
+      }
+
+      const targetIndex = nextIndexById.get(precedingTurnId)
+      if (
+        targetIndex !== undefined
+        && priorFingerprintById.get(precedingTurnId) === nextFingerprints[targetIndex]
+      ) {
+        const list = inPlaceAfterTurnId.get(precedingTurnId) ?? []
+        list.push(snapshot)
+        inPlaceAfterTurnId.set(precedingTurnId, list)
+      } else if (reason === 'context_compaction' && nextTurns.length > 0) {
+        relocatedToCompactionBoundary.push(snapshot)
+      } else {
+        relocatedToTail.push(snapshot)
+      }
+    }
+
     // V2 applies compaction relocation with the durable compacted-window event.
-    if (this.snapshotRecorder && snapshots.length && reason !== 'context_compaction') {
+    if (this.snapshotRecorder && relocatedToTail.length > 0 && reason !== 'context_compaction') {
       this.snapshotUpdate.relocate = this.snapshotAnchor
       for (const placement of this.snapshotUpdate.appended) placement.after = this.snapshotAnchor
     }
-    this.replaceProjectedTurns([...clone(turns), ...snapshots], reason)
+
+    const merged: AgentTurn[] = [...leadingSnapshots]
+    for (let i = 0; i < nextTurns.length; i += 1) {
+      const currentTurn = nextTurns[i]!
+      merged.push(currentTurn)
+      if (i === 0 && relocatedToCompactionBoundary.length > 0) {
+        merged.push(...relocatedToCompactionBoundary)
+      }
+      const anchored = inPlaceAfterTurnId.get(currentTurn.id)
+      if (anchored?.length) {
+        merged.push(...anchored)
+      }
+    }
+    if (nextTurns.length === 0 && relocatedToCompactionBoundary.length > 0) {
+      merged.push(...relocatedToCompactionBoundary)
+    }
+    merged.push(...relocatedToTail)
+
+    this.replaceProjectedTurns(merged, reason)
   }
 
   private replaceProjectedTurns(turns: readonly AgentTurn[], reason: ModelSurfaceReplacementReason): void {

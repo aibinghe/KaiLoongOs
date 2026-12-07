@@ -1,4 +1,5 @@
-import { closeSync, existsSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, writeFileSync, type BigIntStats } from 'node:fs'
+import { randomUUID } from 'node:crypto'
+import { closeSync, existsSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync, type BigIntStats } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import type { ConversationInteractionState } from './types'
@@ -30,19 +31,23 @@ function emptyState(): ConversationInteractionState {
 }
 
 function durableJson(path: string, value: unknown): BigIntStats | undefined {
-  const temporary = `${path}.${process.pid}.${Date.now()}.tmp`
-  writeFileSync(temporary, `${JSON.stringify(value)}\n`, { mode: 0o600 })
-  const handle = openSync(temporary, 'r')
-  let file: BigIntStats | undefined
+  const temporary = `${path}.${process.pid}.${Date.now()}.${randomUUID()}.tmp`
   try {
-    syncFile(handle)
-    // Capture the inode we wrote, even if another writer later replaces the path.
-    try { file = fstatSync(handle, { bigint: true }) } catch {}
+    writeFileSync(temporary, `${JSON.stringify(value)}\n`, { mode: 0o600 })
+    const handle = openSync(temporary, 'r')
+    let file: BigIntStats | undefined
+    try {
+      syncFile(handle)
+      // Capture the inode we wrote, even if another writer later replaces the path.
+      try { file = fstatSync(handle, { bigint: true }) } catch {}
+    } finally {
+      closeSync(handle)
+    }
+    renameSync(temporary, path)
+    return file
   } finally {
-    closeSync(handle)
+    try { if (existsSync(temporary)) rmSync(temporary, { force: true }) } catch {}
   }
-  renameSync(temporary, path)
-  return file
 }
 
 function stillPublished(path: string, saved: BigIntStats): boolean {

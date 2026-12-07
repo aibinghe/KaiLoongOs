@@ -83,4 +83,34 @@ done`
     const nested = 'before <ru<runtime_context>inner</runtime_context>ntime_context>leaked</runtime_context> after'
     expect(stripTextToolCallMarkup(nested)).toBe('before  after')
   })
+
+  it('preserves leading/trailing indentation, HTML entities, and JSON-like strings in raw code parameters', () => {
+    const rawPatch = ' *** Begin Patch\n*** Update File: a.tsx\n@@\n-  const a = "&lt;div&gt; &amp; &quot;hi&quot;"\n+  const a = "&lt;span&gt;"\n*** End Patch\n'
+    const parsed = parseTextToolCalls([
+      '<｜DSML｜invoke name="edit_file">',
+      '<｜DSML｜parameter name="path">  src/a.tsx  </｜DSML｜parameter>',
+      '<｜DSML｜parameter name="old_string">    if (x &lt; y &amp;&amp; z) {\n      return "&quot;ok&quot;"\n    }\n</｜DSML｜parameter>',
+      '<｜DSML｜parameter name="new_string">    if (x &lt;= y) {\n      return "&amp;nbsp;"\n    }\n</｜DSML｜parameter>',
+      '</｜DSML｜invoke>',
+      '<invoke name="write_file">',
+      '<parameter name="path">package.json</parameter>',
+      '<parameter name="content">{\n  "name": "demo"\n}\n</parameter>',
+      '</invoke>',
+      `<invoke name="apply_patch"><parameter name="patch">${rawPatch}</parameter></invoke>`,
+    ].join('\n'))
+
+    expect(parsed.toolCalls).toHaveLength(3)
+    expect(parsed.toolCalls[0]?.arguments).toEqual({
+      path: 'package.json',
+      content: '{\n  "name": "demo"\n}\n',
+    })
+    expect(parsed.toolCalls[1]?.arguments).toEqual({
+      patch: rawPatch,
+    })
+    expect(parsed.toolCalls[2]?.arguments).toEqual({
+      path: 'src/a.tsx',
+      old_string: '    if (x &lt; y &amp;&amp; z) {\n      return "&quot;ok&quot;"\n    }\n',
+      new_string: '    if (x &lt;= y) {\n      return "&amp;nbsp;"\n    }\n',
+    })
+  })
 })

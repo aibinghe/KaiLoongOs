@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto'
-import { chmodSync, existsSync, lstatSync, mkdtempSync, readdirSync, rmdirSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { buildSanitizedChildEnv } from '../envScrubber'
 import {
   compileLinuxBwrapInvocation,
@@ -346,7 +346,7 @@ function cleanupEmptyMountStubDirs(stubPaths: readonly string[]): void {
   }
 }
 
-function scrubProtectedDotfileViolations(
+export function scrubProtectedDotfileViolations(
   plan: ProtectedDotfileGuardPlan,
   backend: PlatformSandboxBackendId,
   commandLabel?: string,
@@ -376,6 +376,74 @@ function scrubProtectedDotfileViolations(
       raw: `Scrubbed newly created protected file/directory "${target}" after sandboxed execution`,
     })
   }
+
+  // Remove any newly planted entries inside pre-existing watched protected directories (.git/hooks, .fluxagent)
+  for (const watched of plan.watchedDirectories ?? []) {
+    try {
+      const entries = readdirSync(watched.dirPath)
+      for (const name of entries) {
+        if (name === 'runtime-logs' || name === 'web-sources') continue
+        if (watched.preExistingEntries.has(name)) continue
+        const plantedPath = join(watched.dirPath, name)
+        try {
+          rmSync(plantedPath, { recursive: true, force: true })
+        } catch {
+          // Best-effort removal
+        }
+        violations.push({
+          timestamp: Date.now(),
+          backend,
+          kind: 'filesystem-write',
+          operation: 'protected-path-scrubbed',
+          target: plantedPath,
+          ...(commandLabel ? { command: commandLabel } : {}),
+          raw: `Scrubbed newly planted protected entry "${plantedPath}" after sandboxed execution`,
+        })
+      }
+    } catch {
+      // Directory may have been removed; existingFileSnapshots below will restore snapshotted files.
+    }
+  }
+
+  // Restore any modified, deleted, or symlink-replaced pre-existing protected files (.git/config, .git/hooks/*, .fluxagent/*)
+  for (const snap of plan.existingFileSnapshots ?? []) {
+    let needsRestore = false
+    try {
+      const st = lstatSync(snap.path)
+      if (st.isSymbolicLink() || !st.isFile() || st.size !== snap.content.length) {
+        needsRestore = true
+      } else {
+        const currentBytes = readFileSync(snap.path)
+        if (!currentBytes.equals(snap.content) || ((st.mode & 0o777) !== (snap.mode & 0o777))) {
+          needsRestore = true
+        }
+      }
+    } catch {
+      needsRestore = true
+    }
+    if (!needsRestore) continue
+
+    try {
+      rmSync(snap.path, { recursive: true, force: true })
+      mkdirSync(dirname(snap.path), { recursive: true })
+      writeFileSync(snap.path, snap.content, { mode: snap.mode & 0o777 })
+      try {
+        chmodSync(snap.path, snap.mode & 0o777)
+      } catch {}
+    } catch {
+      // Best-effort restoration
+    }
+    violations.push({
+      timestamp: Date.now(),
+      backend,
+      kind: 'filesystem-write',
+      operation: 'protected-path-restored',
+      target: snap.path,
+      ...(commandLabel ? { command: commandLabel } : {}),
+      raw: `Restored modified protected file "${snap.path}" to pre-execution snapshot`,
+    })
+  }
+
   return violations
 }
 
@@ -1019,7 +1087,11 @@ export class SandboxManager {
           allowGitConfig: effectiveConfig.filesystem.allowGitConfig,
           platform: 'linux',
         })
-        const dotfileGuardPlan = prepareProtectedDotfileGuardPlan(carveouts)
+        const dotfileGuardPlan = prepareProtectedDotfileGuardPlan(carveouts, [], {
+          snapshotExisting: !status.capabilities.protectedSubpathCarveouts,
+          writableRoots: userWriteRoots,
+          allowGitConfig: effectiveConfig.filesystem.allowGitConfig,
+        })
         const deniedWritePaths = [...new Set(carveouts.map(c => c.resolvedPath))]
         const deniedReadPaths = [
           ...new Set([

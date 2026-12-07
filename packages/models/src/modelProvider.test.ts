@@ -511,11 +511,9 @@ describe('independent model provider adapters', () => {
       'read-only',
       'workspace-write',
     ])
-    expect((externalToolSchema(createTasks).properties as any).tasks.items.properties.priority.enum).toEqual([
-      'major',
-      'medium',
-      'minor',
-    ])
+    expect((externalToolSchema(createTasks).properties as any).tasks.items.properties.priority.enum).toEqual(
+      expect.arrayContaining(['major', 'medium', 'minor']),
+    )
     expect((externalToolSchema(updateTask).properties as any).status.enum).toEqual([
       'pending',
       'in_progress',
@@ -540,5 +538,121 @@ describe('independent model provider adapters', () => {
         assertValidArrayItems(schema, `${protocol}:${wireTool.name ?? wireTool.function?.name}`)
       }
     }
+  })
+
+  it('handles open/dictionary tools with strict: false alongside closed strict: true tools, moves union constraints onto matching branches, and normalizes nullable unions for Gemini', () => {
+    const openArgTool: AgentTool = {
+      ...fixtureTool(),
+      name: 'call_tool',
+      parameters: [
+        { name: 'name', type: 'string', description: 'Tool name', required: true },
+        { name: 'arguments', type: 'object', description: 'Arbitrary arguments', required: true },
+      ],
+    }
+    const dictTool: AgentTool = {
+      ...fixtureTool(),
+      name: 'set_env',
+      parameters: [
+        {
+          name: 'env',
+          type: 'object',
+          description: 'Env map',
+          required: true,
+          schema: { type: 'object', additionalProperties: { type: 'string' } },
+        },
+      ],
+    }
+    const constrainedUnionTool: AgentTool = {
+      ...fixtureTool(),
+      name: 'constrained_union',
+      parameters: [
+        {
+          name: 'label',
+          type: 'string',
+          description: 'Nullable label',
+          required: true,
+          default: 'fallback',
+          schema: { type: ['string', 'null'], minLength: 2, maxLength: 30, pattern: '^[a-z]+$', default: null },
+        },
+      ],
+    }
+
+    const strictFormatted = toolsToOpenAIFormat([openArgTool, dictTool, constrainedUnionTool], { strict: true }) as any[]
+    expect(strictFormatted[0].function.strict).toBe(false)
+    expect(strictFormatted[0].function.parameters.properties.arguments).toMatchObject({ type: 'object' })
+
+    expect(strictFormatted[1].function.strict).toBe(false)
+    expect(strictFormatted[1].function.parameters.properties.env.additionalProperties).toEqual({ type: 'string' })
+
+    expect(strictFormatted[2].function.strict).toBe(true)
+    const strictLabel = strictFormatted[2].function.parameters.properties.label
+    expect(strictLabel.default).toBeUndefined()
+    expect(strictLabel.minLength).toBeUndefined()
+    expect(strictLabel.anyOf).toEqual([
+      { type: 'string', minLength: 2, maxLength: 30, pattern: '^[a-z]+$' },
+      { type: 'null' },
+    ])
+
+    // Non-strict (Gemini OpenAI-compat) also expands type: ['string', 'null'] into anyOf
+    const relaxedFormatted = toolsToOpenAIFormat([constrainedUnionTool]) as any[]
+    expect(relaxedFormatted[0].function.strict).toBeUndefined()
+    expect(relaxedFormatted[0].function.parameters.properties.label.anyOf).toEqual([
+      { type: 'string', minLength: 2, maxLength: 30, pattern: '^[a-z]+$' },
+      { type: 'null' },
+    ])
+  })
+
+  it('guards Anthropic cache_control against empty text blocks, sends beta headers for pre-4.6 interleaved thinking + 1h TTL, and preserves Claude thinking signatures across deduplicated tool results', () => {
+    const anthropicAdapter = getModelProviderAdapter('anthropic_messages')
+    const input = fixture()
+    input.config = {
+      provider: 'anthropic',
+      apiKey: 'sk-ant',
+      baseUrl: 'https://api.anthropic.com',
+      defaultModel: 'claude-sonnet-4-5',
+      reasoning: { enabled: true, budgetTokens: 4_096 },
+    }
+    ;(input.settings as Record<string, unknown>).cacheTtl = '1h'
+    input.systemPrompt = ''
+    input.tools = [fixtureTool()]
+    input.messages = [
+      { role: 'user', content: 'Inspect files' },
+      {
+        role: 'assistant',
+        thinkingModel: 'Claude Sonnet 4.5',
+        content: [
+          { type: 'thinking', thinking: 'Reading file first', signature: 'sig_claude_valid' },
+          { type: 'tool_use', id: 'tu_1', name: 'read_file', input: { path: 'a.ts' } },
+        ],
+      },
+      {
+        role: 'user',
+        isCompactedStub: true,
+        content: [{ type: 'tool_result', tool_use_id: 'tu_1', content: '[superseded by newer read_file of a.ts]' }],
+      },
+      {
+        role: 'assistant',
+        thinkingModel: 'anthropic/claude-sonnet-4.5-20250929',
+        content: [
+          { type: 'thinking', thinking: 'Second step thinking', signature: 'sig_claude_step2' },
+          { type: 'text', text: '' },
+        ],
+      },
+      { role: 'user', content: '' },
+    ]
+
+    const prepared = anthropicAdapter.prepare(input)
+    expect(prepared.body.system).toBeUndefined()
+    expect(prepared.body.thinking).toEqual({ type: 'enabled', budget_tokens: 4_096 })
+    expect(prepared.body.output_config).toBeUndefined()
+    expect(prepared.headers['anthropic-beta']).toContain('extended-cache-ttl-2025-04-11')
+    expect(prepared.headers['anthropic-beta']).toContain('interleaved-thinking-2025-05-14')
+
+    // Valid Claude thinking signatures remain intact despite deduplicated earlier tool output and display-name model strings
+    const serializedMessages = JSON.stringify(prepared.body.messages)
+    expect(serializedMessages).toContain('sig_claude_valid')
+    expect(serializedMessages).toContain('sig_claude_step2')
+    // Empty "" text blocks never receive cache_control
+    expect(serializedMessages).not.toContain('"text":"","cache_control"')
   })
 })

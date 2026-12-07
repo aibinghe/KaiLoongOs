@@ -15,6 +15,7 @@ import {
 
 const DEFAULT_PROFILE_NAME = 'Default'
 const MAX_PROFILE_NAME_LENGTH = 80
+export const MAX_PROFILE_AVATAR_VALUE_LENGTH = 512 * 1024
 
 export interface InstallationProfileRegistryOptions {
   dataRoot: string
@@ -35,13 +36,24 @@ function cloneProfile(profile: LocalProfileRecord): LocalProfileRecord {
 }
 
 function isAvatar(value: unknown): value is NonNullable<LocalProfileRecord['avatar']> {
-  if (!value || typeof value !== 'object') return false
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false
   const avatar = value as Record<string, unknown>
-  return (avatar.kind === 'color' || avatar.kind === 'image') && typeof avatar.value === 'string' && avatar.value.length <= 2_048
+  return (avatar.kind === 'color' || avatar.kind === 'image')
+    && typeof avatar.value === 'string'
+    && avatar.value.trim().length > 0
+    && avatar.value.length <= MAX_PROFILE_AVATAR_VALUE_LENGTH
 }
 
-function isProfile(value: unknown): value is LocalProfileRecord {
-  if (!value || typeof value !== 'object') return false
+function validateAvatarInput(avatar: LocalProfileRecord['avatar']): LocalProfileRecord['avatar'] {
+  if (avatar === undefined) return undefined
+  if (!isAvatar(avatar)) {
+    throw new Error(`Local profile avatar must be a non-empty color or image value within ${MAX_PROFILE_AVATAR_VALUE_LENGTH} characters`)
+  }
+  return structuredClone(avatar)
+}
+
+function isProfileCoreFields(value: unknown): value is Omit<LocalProfileRecord, 'avatar'> & { avatar?: unknown } {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false
   const profile = value as Partial<LocalProfileRecord>
   return profile.schemaVersion === PROFILE_REGISTRY_SCHEMA_VERSION
     && typeof profile.id === 'string'
@@ -51,20 +63,54 @@ function isProfile(value: unknown): value is LocalProfileRecord {
     && ['ready', 'importing', 'degraded', 'trashed'].includes(String(profile.state))
     && profile.storageVersion === PROFILE_STORAGE_VERSION
     && Boolean(profile.lock && (profile.lock.kind === 'none' || profile.lock.kind === 'passphrase'))
-    && (profile.avatar === undefined || isAvatar(profile.avatar))
 }
 
-function isRegistry(value: unknown): value is InstallationProfileRegistryFile {
-  if (!value || typeof value !== 'object') return false
+function isProfile(value: unknown): value is LocalProfileRecord {
+  if (!isProfileCoreFields(value)) return false
+  return value.avatar === undefined || isAvatar(value.avatar)
+}
+
+function sanitizeProfileOnRead(value: unknown, warnings: string[]): LocalProfileRecord | null {
+  if (!isProfileCoreFields(value)) return null
+  const cloned = structuredClone(value) as Record<string, unknown>
+  if (cloned.avatar !== undefined && !isAvatar(cloned.avatar)) {
+    delete cloned.avatar
+    warnings.push(`Sanitized invalid or oversized avatar for local profile "${String(cloned.id)}"`)
+  }
+  return cloned as unknown as LocalProfileRecord
+}
+
+function sanitizeRegistryOnRead(value: unknown, warnings: string[]): InstallationProfileRegistryFile | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
   const registry = value as Partial<InstallationProfileRegistryFile>
-  return registry.schemaVersion === PROFILE_REGISTRY_SCHEMA_VERSION
-    && typeof registry.installationId === 'string'
-    && typeof registry.activeProfileId === 'string'
-    && typeof registry.updatedAt === 'number'
-    && Array.isArray(registry.profiles)
-    && registry.profiles.every(isProfile)
-    && new Set(registry.profiles.map(profile => profile.id)).size === registry.profiles.length
-    && registry.profiles.some(profile => profile.id === registry.activeProfileId && profile.state !== 'trashed')
+  if (
+    registry.schemaVersion !== PROFILE_REGISTRY_SCHEMA_VERSION
+    || typeof registry.installationId !== 'string'
+    || typeof registry.activeProfileId !== 'string'
+    || typeof registry.updatedAt !== 'number'
+    || !Array.isArray(registry.profiles)
+  ) {
+    return null
+  }
+  const localWarnings: string[] = []
+  const sanitizedProfiles: LocalProfileRecord[] = []
+  for (const rawProfile of registry.profiles) {
+    const sanitized = sanitizeProfileOnRead(rawProfile, localWarnings)
+    if (!sanitized) return null
+    sanitizedProfiles.push(sanitized)
+  }
+  if (new Set(sanitizedProfiles.map(profile => profile.id)).size !== sanitizedProfiles.length) return null
+  if (!sanitizedProfiles.some(profile => profile.id === registry.activeProfileId && profile.state !== 'trashed')) {
+    return null
+  }
+  warnings.push(...localWarnings)
+  return {
+    schemaVersion: PROFILE_REGISTRY_SCHEMA_VERSION,
+    installationId: registry.installationId,
+    activeProfileId: registry.activeProfileId,
+    profiles: sanitizedProfiles,
+    updatedAt: registry.updatedAt,
+  }
 }
 
 function unsupportedRegistryVersion(value: unknown): string | undefined {
@@ -143,11 +189,12 @@ export class InstallationProfileRegistry {
     const timestamp = this.now()
     const id = assertProfileId(this.createId())
     if (data.profiles.some(profile => profile.id === id)) throw new Error('Local profile identity already exists')
+    const validatedAvatar = validateAvatarInput(input.avatar)
     const profile: LocalProfileRecord = {
       schemaVersion: PROFILE_REGISTRY_SCHEMA_VERSION,
       id,
       displayName: normalizeDisplayName(input.displayName),
-      avatar: input.avatar ? structuredClone(input.avatar) : undefined,
+      avatar: validatedAvatar,
       createdAt: timestamp,
       updatedAt: timestamp,
       state: input.importedFrom ? 'importing' : 'ready',
@@ -165,8 +212,28 @@ export class InstallationProfileRegistry {
   }
 
   rename(profileId: string, displayName: string): LocalProfileRecord {
+    return this.update(profileId, { displayName })
+  }
+
+  update(
+    profileId: string,
+    patch: { displayName?: string; avatar?: LocalProfileRecord['avatar'] | null },
+  ): LocalProfileRecord {
     const profile = this.requireProfile(profileId)
-    profile.displayName = normalizeDisplayName(displayName)
+    const nextDisplayName = patch.displayName !== undefined
+      ? normalizeDisplayName(patch.displayName)
+      : profile.displayName
+    const nextAvatar = patch.avatar === null
+      ? undefined
+      : patch.avatar !== undefined
+        ? validateAvatarInput(patch.avatar)
+        : profile.avatar
+    profile.displayName = nextDisplayName
+    if (nextAvatar === undefined) {
+      delete profile.avatar
+    } else {
+      profile.avatar = nextAvatar
+    }
     profile.updatedAt = this.now()
     this.writeProfileMetadata(this.context(profileId).storage.profileMetadataPath, profile)
     this.requireData().updatedAt = profile.updatedAt
@@ -217,9 +284,12 @@ export class InstallationProfileRegistry {
     } catch (error) {
       throw new Error(`Imported local profile metadata is unavailable: ${error instanceof Error ? error.message : String(error)}`, { cause: error })
     }
-    if (!isProfile(profile) || profile.id !== id || profile.state === 'trashed') throw new Error('Imported local profile metadata is invalid')
+    const sanitizedImported = sanitizeProfileOnRead(profile, this.warnings)
+    if (!sanitizedImported || sanitizedImported.id !== id || sanitizedImported.state === 'trashed') {
+      throw new Error('Imported local profile metadata is invalid')
+    }
     const previousUpdatedAt = data.updatedAt
-    data.profiles.push(cloneProfile(profile))
+    data.profiles.push(cloneProfile(sanitizedImported))
     data.updatedAt = this.now()
     try {
       this.persist()
@@ -228,7 +298,7 @@ export class InstallationProfileRegistry {
       data.updatedAt = previousUpdatedAt
       throw error
     }
-    return cloneProfile(profile)
+    return cloneProfile(sanitizedImported)
   }
 
   private readRegistry(): InstallationProfileRegistryFile | undefined {
@@ -239,8 +309,9 @@ export class InstallationProfileRegistry {
       if (unsupportedVersion) {
         throw new UnsupportedProfileDataVersionError(`Profile registry version ${unsupportedVersion} is newer or unsupported. Open this data with a compatible FluxOs version and export it before downgrading.`)
       }
-      if (!isRegistry(parsed)) throw new Error('unsupported or inconsistent profile registry')
-      return structuredClone(parsed)
+      const sanitized = sanitizeRegistryOnRead(parsed, this.warnings)
+      if (!sanitized) throw new Error('unsupported or inconsistent profile registry')
+      return structuredClone(sanitized)
     } catch (error) {
       if (error instanceof UnsupportedProfileDataVersionError) throw error
       const backupPath = `${this.registryPath}.corrupt-${this.now()}`
@@ -263,8 +334,9 @@ export class InstallationProfileRegistry {
           unsupported.push(`${entry.name} (${unsupportedVersion})`)
           return []
         }
-        if (!isProfile(metadata) || metadata.id !== entry.name) return []
-        return [metadata]
+        const sanitized = sanitizeProfileOnRead(metadata, this.warnings)
+        if (!sanitized || sanitized.id !== entry.name) return []
+        return [sanitized]
       } catch {
         return []
       }

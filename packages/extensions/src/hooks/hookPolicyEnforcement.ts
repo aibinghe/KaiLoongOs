@@ -7,6 +7,7 @@ import type { PermissionVerdict } from '@fluxos/contracts/toolTypes'
 import { isPlainObject } from './hookMatcher'
 
 const PINNED_TOOL_IDENTITY_KEYS = ['toolName', 'tool_name', '__toolName'] as const
+const PINNED_CALL_TOOL_TARGET_KEYS = ['name', 'tool', 'qualifiedName'] as const
 const PINNED_MCP_SERVER_KEYS = ['server', 'serverName', 'server_name', 'mcpServer'] as const
 const PINNED_TERMINAL_SESSION_KEYS = ['terminal_id', 'terminalId', 'session_id', 'sessionId', 'pty_id', 'ptyId'] as const
 const FORBIDDEN_PROTOTYPE_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
@@ -38,11 +39,16 @@ export function preserveHookSelector(
 
   syncPinnedKeys(PINNED_TOOL_IDENTITY_KEYS)
 
+  const isDynamicToolDispatch = toolName === 'call_tool' || toolName === 'call_mcp_tool'
+  if (isDynamicToolDispatch) {
+    syncPinnedKeys(PINNED_CALL_TOOL_TARGET_KEYS)
+  }
+
   const isMcpScopedTool =
     toolName.includes('__')
     || toolName === 'read_mcp_resource'
     || toolName === 'list_mcp_resources'
-    || toolName === 'call_mcp_tool'
+    || isDynamicToolDispatch
     || PINNED_MCP_SERVER_KEYS.some(key => Object.prototype.hasOwnProperty.call(originalInput, key))
 
   if (isMcpScopedTool) {

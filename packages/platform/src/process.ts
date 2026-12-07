@@ -1,6 +1,7 @@
 import type { SpawnOptions } from 'node:child_process'
 export {
   createProcessTerminator,
+  parseLinuxProcStat,
   processIsAlive,
   queryProcessStartSignature,
   terminateOwnedProcess,

@@ -114,10 +114,21 @@ export function isPureReadOnlyShellCommand(call: ToolCall, tool: AgentTool): boo
 function resources(call: ToolCall, tool: AgentTool, scope: ToolWriteScope): Resource[] {
   if (isCancellationControl(tool)) {
     const terminal = tool.name === 'kill_terminal'
-    return [{ kind: 'control', target: terminal ? 'terminal' : 'agent', id: String(call.arguments[terminal ? 'session_id' : 'agent_id'] ?? '') }]
+    const id = terminal
+      ? (typeof call.arguments.terminal_id === 'string'
+          ? call.arguments.terminal_id.trim()
+          : typeof call.arguments.session_id === 'string'
+            ? call.arguments.session_id.trim()
+            : '')
+      : (typeof call.arguments.agent_id === 'string' ? call.arguments.agent_id.trim() : '')
+    return [{ kind: 'control', target: terminal ? 'terminal' : 'agent', id }]
   }
   if (tool.access.source === 'builtin' && tool.name === 'write_terminal') {
-    const id = String(call.arguments.session_id ?? '')
+    const id = typeof call.arguments.terminal_id === 'string'
+      ? call.arguments.terminal_id.trim()
+      : typeof call.arguments.session_id === 'string'
+        ? call.arguments.session_id.trim()
+        : ''
     for (const command of listOwnedBackgroundCommands()) {
       if (command.sessionId === id) return [{ kind: 'control', target: 'terminal', id }]
     }

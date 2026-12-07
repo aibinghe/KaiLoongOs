@@ -19,6 +19,14 @@ export async function assertTextFile(path: string): Promise<void> {
   } finally { await file.close() }
 }
 
+export const UTF8_BOM = '\uFEFF'
+
+export function splitUtf8Bom(text: string): { hasBom: boolean; body: string } {
+  return text.startsWith(UTF8_BOM)
+    ? { hasBom: true, body: text.slice(1) }
+    : { hasBom: false, body: text }
+}
+
 export function decodeText(bytes: Uint8Array): string {
   assertTextBytes(bytes)
   try { return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes) }
@@ -51,11 +59,30 @@ export async function readBoundedTextSnapshot(resolvePath: () => string, maxByte
   } finally { await file.close() }
 }
 
-export async function* decodeTextStream(chunks: AsyncIterable<Uint8Array>): AsyncIterable<string> {
+export async function* decodeTextStream(
+  chunks: AsyncIterable<Uint8Array>,
+  options?: { stripBom?: boolean },
+): AsyncIterable<string> {
   const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
+  let checkedBom = options?.stripBom !== true
   try {
-    for await (const chunk of chunks) yield decoder.decode(chunk, { stream: true })
-    const tail = decoder.decode()
+    for await (const chunk of chunks) {
+      let decoded = decoder.decode(chunk, { stream: true })
+      if (!checkedBom && decoded.length > 0) {
+        checkedBom = true
+        if (decoded.startsWith(UTF8_BOM)) {
+          decoded = decoded.slice(1)
+        }
+      }
+      if (decoded) yield decoded
+    }
+    let tail = decoder.decode()
+    if (!checkedBom && tail.length > 0) {
+      checkedBom = true
+      if (tail.startsWith(UTF8_BOM)) {
+        tail = tail.slice(1)
+      }
+    }
     if (tail) yield tail
   } catch (error) {
     if (error instanceof TypeError) throw new Error('File is not valid UTF-8 text. Use an explicit encoding-aware parser.')

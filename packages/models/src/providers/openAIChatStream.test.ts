@@ -1,4 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
+import type { AgentTurn } from '@fluxos/contracts/agentTypes'
+import { turnToModelMessages } from '../modelTurnMessages'
+import { completeModelExchange } from './completion'
 import { OpenAIChatStreamParser } from './openAIChatStream'
 
 function createParser() {
@@ -194,5 +197,64 @@ describe('OpenAIChatStreamParser', () => {
       total: 2778,
       source: 'provider',
     })
+  })
+
+  it('captures Gemini 3 / 4 tool_calls extra_content.google.thought_signature and echoes it back across multi-turn tool loops', () => {
+    const { parser, onToolCallReady } = createParser()
+
+    parser.handleLine(`data: ${JSON.stringify({
+      choices: [{
+        delta: {
+          tool_calls: [{
+            index: 0,
+            id: 'function-call-gemini-1',
+            type: 'function',
+            function: { name: 'read_file', arguments: '{"path":"src/main.ts"}' },
+            extra_content: { google: { thought_signature: 'Cg9nZW1pbmktM19zaWdfMDE=' } },
+          }],
+        },
+        finish_reason: 'tool_calls',
+      }],
+    })}`)
+    parser.handleLine('data: [DONE]')
+
+    expect(onToolCallReady).toHaveBeenCalledWith({
+      index: 0,
+      id: 'function-call-gemini-1',
+      name: 'read_file',
+      argumentsJson: '{"path":"src/main.ts"}',
+      extraContent: { google: { thought_signature: 'Cg9nZW1pbmktM19zaWdfMDE=' } },
+    })
+
+    const completion = completeModelExchange({
+      request: { protocol: 'openai_chat', url: 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions', headers: {}, body: {}, reasoning: null, prompt: { system: '', tools: [], messages: [] } },
+      result: { success: true, data: '' },
+      stream: parser.snapshot(),
+      receivedStreamData: true,
+      serializedBody: '{}',
+      requestStartedAt: 1,
+      responseReceivedAt: 2,
+    })
+    expect(completion.toolCalls).toEqual([{
+      id: 'function-call-gemini-1',
+      name: 'read_file',
+      arguments: { path: 'src/main.ts' },
+      extraContent: { google: { thought_signature: 'Cg9nZW1pbmktM19zaWdfMDE=' } },
+    }])
+
+    const assistantTurn: AgentTurn = {
+      id: 'gemini-turn-1',
+      role: 'assistant',
+      content: '',
+      timestamp: 1,
+      toolCalls: completion.toolCalls,
+    }
+    const wireMsg = turnToModelMessages(assistantTurn, 'openai')[0]!
+    expect(wireMsg.tool_calls).toEqual([{
+      id: 'function-call-gemini-1',
+      type: 'function',
+      function: { name: 'read_file', arguments: '{"path":"src/main.ts"}' },
+      extra_content: { google: { thought_signature: 'Cg9nZW1pbmktM19zaWdfMDE=' } },
+    }])
   })
 })

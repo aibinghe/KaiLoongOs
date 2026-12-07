@@ -1850,4 +1850,165 @@ describe('NodeToolExecutor unified PTY, shell snapshot, and zero-tax execution',
       await executor.ptyKillAll()
     }
   }), shellTestTimeout)
+
+  it('settles foreground commands cleanly ~1s after root exit when a background grandchild holds stdout open, without killing the daemon', async () => withWorkspace(async ({ workspace }) => {
+    if (process.platform === 'win32') return
+    const executor = new NodeToolExecutor(workspace, {
+      capabilityProfile: 'danger-full-access',
+      ptyProvider: null,
+    })
+    const pidFile = join(workspace, 'bg-daemon.pid')
+    const daemonCmd = `${JSON.stringify(process.execPath)} -e 'require("fs").writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); setInterval(() => {}, 30000)' & echo "root-finished"`
+
+    let daemonPid = 0
+    try {
+      const startedAt = Date.now()
+      const res = await executor.runCommand(daemonCmd, workspace, undefined, 15_000, true, undefined, [0], undefined, {
+        yieldTimeMs: 8_000,
+      })
+      const elapsed = Date.now() - startedAt
+
+      expect(res.success, res.error).toBe(true)
+      expect(res.data?.exitCode).toBe(0)
+      expect(res.data?.timedOut).toBe(false)
+      expect(res.data?.promotedToBackground).toBeUndefined()
+      expect(res.data?.stdout).toContain('root-finished')
+      expect(elapsed).toBeLessThan(4_500)
+
+      expect(existsSync(pidFile)).toBe(true)
+      daemonPid = Number(readFileSync(pidFile, 'utf8').trim())
+      let daemonAlive = false
+      try {
+        process.kill(daemonPid, 0)
+        daemonAlive = true
+      } catch {
+        daemonAlive = false
+      }
+      expect(daemonAlive).toBe(true)
+    } finally {
+      if (daemonPid > 1) {
+        try { process.kill(daemonPid, 'SIGKILL') } catch {}
+      }
+    }
+  }), shellTestTimeout)
+
+  it('honors tail_lines in readTerminal/ptyGetBuffer, blocks chars in read-only mode, supports >1 MiB single SSE lines, and enforces semantic SSE idle timeout', async () => withWorkspace(async ({ workspace }) => {
+    const executor = new NodeToolExecutor(workspace, {
+      capabilityProfile: 'danger-full-access',
+      ptyProvider: null,
+    })
+    const started = await executor.startBackgroundCommand(
+      `${JSON.stringify(process.execPath)} -e "for (let i = 1; i <= 50; i++) console.log('LINE_' + i)"`,
+      workspace,
+      undefined,
+      true,
+    )
+    expect(started.success).toBe(true)
+    const termId = started.data!.sessionId
+    try {
+      const tailed = await executor.readTerminal({
+        terminal_id: termId,
+        wait_ms: 5_000,
+        tail_lines: 3,
+      })
+      expect(tailed.success).toBe(true)
+      expect(tailed.data?.trim().split(/\r?\n/)).toEqual(['LINE_48', 'LINE_49', 'LINE_50'])
+      expect(tailed.omittedBytes).toBeGreaterThan(0)
+
+      // Switching to read-only blocks readTerminal with non-empty chars
+      executor.setCapabilityProfile('read-only')
+      const blockedChars = await executor.readTerminal({
+        terminal_id: termId,
+        chars: 'echo nope\n',
+      })
+      expect(blockedChars.success).toBe(false)
+      expect(blockedChars.errorKind).toBe('permission')
+    } finally {
+      executor.setCapabilityProfile('danger-full-access')
+      await executor.ptyKillAll()
+    }
+
+    // 1. Single SSE line > 2 MiB (e.g. OpenAI /v1/responses encrypted_content) succeeds under 16 MiB cap
+    const hugeSingleLine = `data: {"type":"response.completed","encrypted_content":"${'E'.repeat(2 * 1024 * 1024)}"}\n\n`
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(
+        new ReadableStream({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode(hugeSingleLine))
+            controller.close()
+          },
+        }),
+        { status: 200, headers: { 'content-type': 'text/event-stream' } },
+      ),
+    )
+    const lines: string[] = []
+    const hugeRes = await executor.streamMessage('https://example.test/v1/responses', {}, '{}', l => lines.push(l))
+    expect(hugeRes.success, hugeRes.error).toBe(true)
+    expect(lines).toHaveLength(1)
+    expect(lines[0]!.length).toBeGreaterThan(2 * 1024 * 1024)
+
+    // 2. Wedged upstream sending `: keep-alive` & `event: ping` every 15ms still triggers semanticIdleTimeoutMs!
+    let pingTimer: ReturnType<typeof setInterval> | undefined
+    fetchSpy.mockImplementationOnce((_url, init) => {
+      const encoder = new TextEncoder()
+      return Promise.resolve(
+        new Response(
+          new ReadableStream({
+            start(controller) {
+              pingTimer = setInterval(() => {
+                try {
+                  controller.enqueue(encoder.encode(': keep-alive\n\nevent: ping\ndata: {"type":"ping"}\n\n'))
+                } catch {}
+              }, 15)
+              init?.signal?.addEventListener('abort', () => {
+                if (pingTimer) clearInterval(pingTimer)
+                try { controller.error(new DOMException('aborted', 'AbortError')) } catch {}
+              }, { once: true })
+            },
+          }),
+          { status: 200, headers: { 'content-type': 'text/event-stream' } },
+        ),
+      )
+    })
+
+    try {
+      const pingStallRes = await executor.streamMessage(
+        'https://example.test/v1/responses',
+        {},
+        '{}',
+        () => {},
+        { timeoutMs: 5_000, semanticIdleTimeoutMs: 70, retry: false },
+      )
+      expect(pingStallRes.success).toBe(false)
+      expect(pingStallRes.error).toContain('no semantic SSE data')
+    } finally {
+      if (pingTimer) clearInterval(pingTimer)
+      fetchSpy.mockRestore()
+    }
+
+    // 3. UTF-8 BOM file version hash consistency across readFileRange -> writeFile / moveFile / deleteFile
+    const bomPath = join(workspace, 'bom-consistency.ts')
+    writeFileSync(bomPath, '\uFEFFexport const bomVal = 1\n', 'utf8')
+    const ranged = await executor.readFileRange('bom-consistency.ts', 0, 50)
+    expect(ranged.success).toBe(true)
+    expect(ranged.data?.content.startsWith('\uFEFF')).toBe(false)
+    expect(ranged.data?.formattedContent).toBe('L1: export const bomVal = 1')
+    const versionHash = ranged.data!.sourceVersion!
+
+    const writeOk = await executor.writeFile('bom-consistency.ts', '\uFEFFexport const bomVal = 2\n', {
+      expectedHash: versionHash,
+    })
+    expect(writeOk.success, writeOk.error).toBe(true)
+
+    const ranged2 = await executor.readFileRange('bom-consistency.ts', 0, 50)
+    const moveOk = await executor.moveFile('bom-consistency.ts', 'bom-moved.ts', {
+      expectedHash: ranged2.data!.sourceVersion!,
+    })
+    expect(moveOk.success, moveOk.error).toBe(true)
+
+    const deleteOk = await executor.deleteFile('bom-moved.ts', {
+      expectedHash: ranged2.data!.sourceVersion!,
+    })
+    expect(deleteOk.success, deleteOk.error).toBe(true)
+  }))
 })

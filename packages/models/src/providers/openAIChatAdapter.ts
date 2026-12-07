@@ -1,11 +1,11 @@
-import { buildModelProtocolUrl, looksLikeDeepSeekModel } from '../modelProtocol'
-import { resolveNativeReasoningRequest } from '../modelRegistry'
+import { buildModelProtocolUrl, looksLikeDeepSeekModel, looksLikeDeepSeekProModel } from '../modelProtocol'
+import { resolveNativeReasoningRequest, type NativeReasoningRequest } from '../modelRegistry'
 import { combineMaxOutputTokens, estimateRequestInputTokens, getLearnedMaxOutputTokens, resolveRequestMaxTokens } from '../modelRequestBudget'
 import { inferProviderFromBaseUrl } from '../normalizeBaseUrl'
 import { isReasoningSamplingActive, setOpenAIChatMaxTokens, setOpenAIPromptCacheLifetime, shouldOmitSamplingTemperature, supportsSamplingTemperature } from '../requestCompatibility'
 import { completeModelExchange } from './completion'
 import { prepareSummary, readSummary } from './summary'
-import { requestHeaders, openAITools, usesDefaultToolChoice, usesPromptCacheKey, reviseRejectedRequest } from './requestShared'
+import { isFirstPartyOpenAIEndpoint, requestHeaders, openAITools, usesDefaultToolChoice, usesPromptCacheKey, reviseRejectedRequest } from './requestShared'
 import type { ModelProviderAdapter, ModelRequestInput, PreparedModelRequest } from './providerAdapter'
 import { normalizeOpenAIToolMessages } from '../modelMessages'
 import { withOpenRouterCacheControl, extractStructuredReasoningDelta } from './messageTransforms'
@@ -14,20 +14,40 @@ import { stripSystemStaticBoundary } from './systemPromptBoundary'
 
 function prepare(input: ModelRequestInput): PreparedModelRequest {
   const { config, model, settings, messages } = input
-  const effectiveProvider = config.provider === 'custom'
-    ? inferProviderFromBaseUrl(config.baseUrl, 'custom')
-    : config.provider
+  const effectiveProvider = inferProviderFromBaseUrl(config.baseUrl, config.provider)
   const url = buildModelProtocolUrl(config.baseUrl, 'openai_chat', effectiveProvider)
   const headers = requestHeaders(config, 'openai_chat', input.traceHeaders)
   const openaiTools = openAITools(input)
   // Resolve reasoning first: when thinking is active the gateway rejects any
   // sampling temperature other than 1, and DeepSeek active tool-call loops
   // require reasoning_content preservation on assistant turns after last user.
-  const reasoningRequest = resolveNativeReasoningRequest(config.defaultModel, config.reasoning, effectiveProvider, config.modelCapabilities)
   const isDeepSeek = effectiveProvider === 'deepseek' || looksLikeDeepSeekModel(config.defaultModel)
+  const isDeepSeekReasoner = isDeepSeek && looksLikeDeepSeekProModel(config.defaultModel)
+  let reasoningRequest: NativeReasoningRequest | null = resolveNativeReasoningRequest(
+    config.defaultModel,
+    config.reasoning,
+    effectiveProvider,
+    config.modelCapabilities,
+  )
+  if (!reasoningRequest && isDeepSeek && config.modelCapabilities?.reasoning !== false) {
+    const explicitToggleOn = config.reasoning?.enabled === true && config.reasoning.effort !== 'none'
+    const implicitReasonerOn = config.reasoning?.enabled !== false && isDeepSeekReasoner
+    if (explicitToggleOn || implicitReasonerOn) {
+      const effort = config.reasoning?.effort && config.reasoning.effort !== 'none'
+        ? config.reasoning.effort
+        : undefined
+      reasoningRequest = {
+        enabled: true,
+        ...(explicitToggleOn ? { thinking: { type: 'enabled' as const } } : {}),
+        ...(effort ? { reasoningEffort: effort } : {}),
+        omitTemperature: true,
+      }
+    }
+  }
   const reasoningDisabled = config.reasoning?.enabled === false
     || config.modelCapabilities?.reasoning === false
     || reasoningRequest?.enabled === false
+    || (isDeepSeek && !reasoningRequest)
 
   const sanitizedMessages = messages.map(message => {
     if ((message.role === 'system' || message.role === 'developer') && typeof message.content === 'string') {
@@ -81,12 +101,19 @@ function prepare(input: ModelRequestInput): PreparedModelRequest {
   const hasActiveWireReasoning = pairedMessages.some(
     message => message.role === 'assistant' && Object.prototype.hasOwnProperty.call(message, 'reasoning_content'),
   )
-  const reasoningActive = isReasoningSamplingActive(config) || hasActiveWireReasoning
+  const sendsDeepSeekThinking = isDeepSeek && !reasoningDisabled && (
+    isDeepSeekReasoner || reasoningRequest?.thinking?.type === 'enabled'
+  )
+  const reasoningActive = Boolean(reasoningRequest?.enabled)
+    || isReasoningSamplingActive(config)
+    || hasActiveWireReasoning
+    || sendsDeepSeekThinking
   const candidateTemperature = reasoningActive
-    ? config.temperature
+    ? (sendsDeepSeekThinking ? undefined : config.temperature)
     : (config.temperature ?? settings.temperature)
   if (
-    !shouldOmitSamplingTemperature(config)
+    !sendsDeepSeekThinking
+    && !shouldOmitSamplingTemperature(config)
     && supportsSamplingTemperature(config)
     && typeof candidateTemperature === 'number'
     && Number.isFinite(candidateTemperature)
@@ -122,7 +149,9 @@ function prepare(input: ModelRequestInput): PreparedModelRequest {
   }
   if (usesPromptCacheKey(config)) {
     body.prompt_cache_key = input.promptCacheKey(config.defaultModel, openaiTools)
-    setOpenAIPromptCacheLifetime(body, config.defaultModel, config.modelCapabilities)
+    if (isFirstPartyOpenAIEndpoint(config) || config.modelCapabilities?.supportedParameters?.some(p => /^prompt_cache_(?:options|retention)$/i.test(p))) {
+      setOpenAIPromptCacheLifetime(body, config.defaultModel, config.modelCapabilities)
+    }
   }
   return { protocol: 'openai_chat', url, headers, body, reasoning: reasoningRequest, prompt: { system: promptSystem, tools: openaiTools, messages: requestMessages } }
 }

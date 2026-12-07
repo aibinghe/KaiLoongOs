@@ -114,4 +114,35 @@ describe('ShellSnapshotManager', () => {
       rmSync(home, { recursive: true, force: true })
     }
   })
+
+  it.skipIf(process.platform === 'win32')('passes ELECTRON_RUN_AS_NODE=1 to nodeExecutable during probe without leaking it and preserves multi-byte UTF-8 env values', async () => {
+    const home = makeTempHome('fluxos-snap-electron-')
+    const wrapperScript = join(home, 'fake-electron-node.sh')
+    try {
+      // Wrapper fails unless ELECTRON_RUN_AS_NODE=1 was explicitly injected into probeEnv
+      writeFileSync(
+        wrapperScript,
+        `#!/bin/sh\nif [ "$ELECTRON_RUN_AS_NODE" != "1" ]; then exit 99; fi\nexec "${process.execPath}" "$@"\n`,
+        { mode: 0o755 },
+      )
+      const unicodeValue = '🚀日本語-Toolchain-' + '漢'.repeat(4000)
+      const rcBody = `export FLUX_UNICODE_VAR="${unicodeValue}"\n`
+      writeFileSync(join(home, '.zshrc'), rcBody, 'utf8')
+      writeFileSync(join(home, '.bashrc'), rcBody, 'utf8')
+
+      const shell = process.platform === 'darwin' ? '/bin/zsh' : '/bin/bash'
+      const manager = new ShellSnapshotManager({
+        timeoutMs: 5_000,
+        nodeExecutable: wrapperScript,
+        baseEnv: { PATH: process.env.PATH, HOME: home },
+      })
+
+      const snap = await manager.getSnapshot(shell, home)
+      expect(snap.fromFallback).toBe(false)
+      expect(snap.env.FLUX_UNICODE_VAR).toBe(unicodeValue)
+      expect(snap.env.ELECTRON_RUN_AS_NODE).toBeUndefined()
+    } finally {
+      rmSync(home, { recursive: true, force: true })
+    }
+  })
 })

@@ -49,7 +49,7 @@ describe('AgentEngine run ownership', () => {
 
   it('keeps an interrupted run owned until it settles after destruction', async () => {
     const { engine, callModel } = createEngine()
-    vi.spyOn(engine, 'initializeGit').mockImplementation(() => new Promise(() => undefined))
+    vi.spyOn(engine as any, 'prepareContextWindow').mockImplementation(() => new Promise(() => undefined))
     const run = engine.run('stop during preparation').catch(error => error)
 
     engine.destroy()
@@ -64,7 +64,7 @@ describe('AgentEngine run ownership', () => {
 
   it('cancels work even when a cancellation event listener fails', async () => {
     const { engine } = createEngine()
-    vi.spyOn(engine, 'initializeGit').mockImplementation(() => new Promise(() => undefined))
+    vi.spyOn(engine as any, 'prepareContextWindow').mockImplementation(() => new Promise(() => undefined))
     const run = engine.run('stop safely').catch(error => error)
     engine.subscribe(event => {
       if (event.type === 'run:state' && event.state.phase === 'aborting') throw new Error('observer failed')
@@ -82,7 +82,7 @@ describe('AgentEngine run ownership', () => {
 
   it('finishes destruction even when rejecting pending guidance throws', async () => {
     const { engine } = createEngine()
-    vi.spyOn(engine, 'initializeGit').mockImplementation(() => new Promise(() => undefined))
+    vi.spyOn(engine as any, 'prepareContextWindow').mockImplementation(() => new Promise(() => undefined))
     const run = engine.run('pending work').catch(error => error)
     engine.submitSteeringMessage('pending guidance', 'guidance')
     const observer = vi.fn((event: AgentEventType) => {

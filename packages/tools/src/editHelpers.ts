@@ -17,6 +17,8 @@ import { shouldSkipWorkspaceTraversalEntry } from './workspacePathPolicy'
 const LINE_NUMBER_ARROW = '\u2192'
 const LEGACY_ARROW_PREFIX_RE = new RegExp(`^[ \\t]*\\d+${LINE_NUMBER_ARROW}`)
 const ASCII_L_PREFIX_RE = /^[ \t]*L\d+:(?: ?|$)/
+const EXPLICIT_READ_PREFIX_RE = new RegExp(`^[ \\t]*(?:L\\d+:(?: ?|$)|\\d+${LINE_NUMBER_ARROW})`)
+const EXPLICIT_READ_PREFIX_NUM_RE = new RegExp(`^[ \\t]*(?:L(\\d+):(?: ?|$)|(\\d+)${LINE_NUMBER_ARROW})`)
 const ANY_LINE_PREFIX_RE = new RegExp(`^[ \\t]*L?\\d+(?:: ?|${LINE_NUMBER_ARROW})`)
 const EMPTY_L_LINE_RE = /^[ \t]*L\d+:[ \t]*$/
 
@@ -47,21 +49,114 @@ export type StagedEditStepResult =
 export function stripLineNumberPrefix(value: string): string {
   if (typeof value !== 'string') throw new TypeError('Edit content must be a string')
   if (!value) return value
-  const lines = value.split('\n')
+  const ending = value.includes('\r\n') ? '\r\n' : '\n'
+  const lines = value.split(/\r?\n/)
   const nonEmpty = lines.filter(l => l.trim().length > 0)
   if (nonEmpty.length === 0) return value
 
-  if (nonEmpty.every(l => ASCII_L_PREFIX_RE.test(l))) {
+  if (nonEmpty.every(l => ASCII_L_PREFIX_RE.test(l) || EMPTY_L_LINE_RE.test(l))) {
     return lines
       .map(l => (EMPTY_L_LINE_RE.test(l) ? '' : l.replace(/^[ \t]*L\d+: ?/, '')))
-      .join('\n')
+      .join(ending)
   }
 
   if (value.includes(LINE_NUMBER_ARROW) && nonEmpty.every(l => LEGACY_ARROW_PREFIX_RE.test(l))) {
-    return lines.map(l => l.replace(LEGACY_ARROW_PREFIX_RE, '')).join('\n')
+    return lines.map(l => l.replace(LEGACY_ARROW_PREFIX_RE, '')).join(ending)
+  }
+
+  if (nonEmpty.every(l => EXPLICIT_READ_PREFIX_RE.test(l) || EMPTY_L_LINE_RE.test(l))) {
+    return lines
+      .map(l => (EMPTY_L_LINE_RE.test(l) ? '' : l.replace(EXPLICIT_READ_PREFIX_RE, '')))
+      .join(ending)
   }
 
   return value
+}
+
+function stripSingleExplicitReadPrefix(line: string): string {
+  if (EMPTY_L_LINE_RE.test(line)) return ''
+  return line.replace(EXPLICIT_READ_PREFIX_RE, '')
+}
+
+function hasExplicitReadPrefixLines(text: string): boolean {
+  if (!text) return false
+  return text.split(/\r?\n/).some(line => EXPLICIT_READ_PREFIX_RE.test(line) || EMPTY_L_LINE_RE.test(line))
+}
+
+/**
+ * Paired `old_content` + `new_content` line-number prefix sanitizer.
+ * Prevents writing literal `L1:` / `1→` prefixes into files when models supply
+ * asymmetric prefixes (e.g. `old_content` unprefixed while `new_content` carries
+ * `L1:` / `1→` prefixes, or `new_content` mixes prefixed copied lines with
+ * unprefixed newly inserted lines, or mixes `L1:` / `1→` / CRLF).
+ */
+export function stripPairedLineNumberPrefixes(
+  oldContent: string,
+  newContent: string,
+  sourceText?: string,
+): { oldContent: string; newContent: string; stripped: boolean } {
+  const strippedOldStrict = stripLineNumberPrefix(oldContent)
+  const oldWasPrefixed = strippedOldStrict !== oldContent
+  const nextOld = strippedOldStrict
+  const sourceHasReadPrefixes = sourceText ? hasExplicitReadPrefixLines(sourceText) : false
+
+  if (sourceHasReadPrefixes || hasExplicitReadPrefixLines(nextOld)) {
+    return { oldContent: nextOld, newContent, stripped: oldWasPrefixed }
+  }
+
+  const strippedNewStrict = stripLineNumberPrefix(newContent)
+  if (strippedNewStrict !== newContent) {
+    // Avoid stripping a single-line JS/C loop label like `L1: for (...)` when oldContent wasn't prefixed
+    const trimmedNew = newContent.trim()
+    const looksLikeSingleLoopLabel =
+      !oldWasPrefixed
+      && !newContent.includes('\n')
+      && /^[ \t]*L\d+:\s*(?:for|while|do|switch)\b/.test(trimmedNew)
+    if (!looksLikeSingleLoopLabel) {
+      return { oldContent: nextOld, newContent: strippedNewStrict, stripped: true }
+    }
+  }
+
+  // Check partial / mixed explicit prefixes in newContent (`L10: existing\n  inserted\nL11: next`)
+  if (newContent && hasExplicitReadPrefixLines(newContent)) {
+    const ending = newContent.includes('\r\n') ? '\r\n' : '\n'
+    const newLines = newContent.split(/\r?\n/)
+    const oldLineSet = new Set(
+      nextOld
+        .split(/\r?\n/)
+        .map(l => l.trim())
+        .filter(l => l.length > 0),
+    )
+    const numberedNums: number[] = []
+    let matchesOldContextLine = false
+    for (const line of newLines) {
+      const m = EXPLICIT_READ_PREFIX_NUM_RE.exec(line)
+      if (!m) continue
+      const num = Number(m[1] ?? m[2])
+      if (Number.isFinite(num)) numberedNums.push(num)
+      const afterPrefix = stripSingleExplicitReadPrefix(line).trim()
+      if (afterPrefix.length > 0 && oldLineSet.has(afterPrefix)) {
+        matchesOldContextLine = true
+      }
+    }
+    const isMonotonicMultiLine =
+      numberedNums.length >= 2
+      && numberedNums.every((n, idx) => idx === 0 || n >= numberedNums[idx - 1]!)
+    if (oldWasPrefixed || matchesOldContextLine || isMonotonicMultiLine) {
+      const cleanedNew = newLines
+        .map(line =>
+          EXPLICIT_READ_PREFIX_RE.test(line) || EMPTY_L_LINE_RE.test(line)
+            ? stripSingleExplicitReadPrefix(line)
+            : line,
+        )
+        .join(ending)
+      if (cleanedNew !== newContent) {
+        return { oldContent: nextOld, newContent: cleanedNew, stripped: true }
+      }
+    }
+  }
+
+  return { oldContent: nextOld, newContent, stripped: oldWasPrefixed }
 }
 
 function stripAnyNumberedPrefixBlock(value: string): string | null {
@@ -535,38 +630,82 @@ export function applyEditWithStage(
     return { error: `old_string and new_string are identical - no-op edit not allowed (${pathLabel})` }
   }
 
+  const hasBom = source.startsWith('\uFEFF')
+  const cleanSource = hasBom ? source.slice(1) : source
+  const cleanOld = hasBom && oldContent.startsWith('\uFEFF') ? oldContent.slice(1) : oldContent
+  const cleanNew = hasBom && newContent.startsWith('\uFEFF') ? newContent.slice(1) : newContent
+
+  const result = applyEditWithStageBomless(cleanSource, cleanOld, cleanNew, replaceAll, pathLabel)
+  if ('error' in result) return result
+  if (hasBom && !result.content.startsWith('\uFEFF')) {
+    return { ...result, content: `\uFEFF${result.content}` }
+  }
+  return result
+}
+
+function applyEditWithStageBomless(
+  source: string,
+  oldContent: string,
+  newContent: string,
+  replaceAll: boolean,
+  pathLabel: string,
+): StagedEditStepResult {
+  if (oldContent.length === 0) {
+    return { error: `old_string cannot be empty (${pathLabel})` }
+  }
+  if (oldContent === newContent) {
+    return { error: `old_string and new_string are identical - no-op edit not allowed (${pathLabel})` }
+  }
+
+  const paired = stripPairedLineNumberPrefixes(oldContent, newContent, source)
+  const newHadAsymmetricPrefixes = paired.oldContent === oldContent && paired.newContent !== newContent
+
   // --------------------------------------------------------------------------
-  // Stage 1: exact
+  // Stage 1: exact (skipped when new_content carried stray line-number prefixes)
   // --------------------------------------------------------------------------
-  const stage1 = tryExactOrMultiReplace(source, oldContent, newContent, replaceAll, pathLabel, 'exact')
-  if (stage1) return stage1
+  if (!newHadAsymmetricPrefixes) {
+    const stage1 = tryExactOrMultiReplace(source, oldContent, newContent, replaceAll, pathLabel, 'exact')
+    if (stage1) return stage1
+  }
+
+  const sourceLines = splitIndexedSourceLines(source)
+  const dominantEnding = detectDominantLineEnding(sourceLines)
 
   // --------------------------------------------------------------------------
   // Stage 2: line_number_prefix_stripped (`^\s*L?\d+(?::\s?|→)`)
   // --------------------------------------------------------------------------
-  let workingOld = oldContent
-  let workingNew = newContent
-  const strippedOld = stripAnyNumberedPrefixBlock(oldContent)
-  if (strippedOld !== null && strippedOld.length > 0) {
-    const strippedNew = stripAnyNumberedPrefixBlock(newContent)
-    workingOld = strippedOld
-    workingNew = strippedNew !== null ? strippedNew : newContent
-    if (workingOld === workingNew) {
+  let workingOld = paired.oldContent
+  let workingNew = paired.newContent
+  const strippedOld = paired.stripped ? paired.oldContent : stripAnyNumberedPrefixBlock(oldContent)
+  if ((strippedOld !== null && strippedOld.length > 0) || newHadAsymmetricPrefixes) {
+    if (strippedOld !== null && strippedOld.length > 0) {
+      workingOld = strippedOld
+      if (workingNew === newContent) {
+        const strippedNew = stripAnyNumberedPrefixBlock(newContent)
+        if (strippedNew !== null) {
+          workingNew = strippedNew
+        } else {
+          workingNew = stripPairedLineNumberPrefixes(`L1: ${workingOld.split(/\r?\n/)[0] ?? ''}`, newContent, source).newContent
+        }
+      }
+    }
+    const alignedNew = workingNew.includes('\r\n') && dominantEnding === '\n'
+      ? workingNew.replace(/\r\n/g, '\n')
+      : workingNew
+    if (workingOld === alignedNew) {
       return { error: `old_string and new_string are identical - no-op edit not allowed (${pathLabel})` }
     }
     const stage2 = tryExactOrMultiReplace(
       source,
       workingOld,
-      workingNew,
+      alignedNew,
       replaceAll,
       pathLabel,
       'line_number_prefix_stripped',
     )
     if (stage2) return stage2
+    workingNew = alignedNew
   }
-
-  const sourceLines = splitIndexedSourceLines(source)
-  const dominantEnding = detectDominantLineEnding(sourceLines)
   const lfMap = buildLfIndexMap(source)
   const lfOld = workingOld.replace(/\r\n/g, '\n')
   const lfNew = workingNew.replace(/\r\n/g, '\n')

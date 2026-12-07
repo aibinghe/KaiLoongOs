@@ -205,6 +205,39 @@ export class HookEngine {
     return this.getAllActiveRules().map(rule => ({ ...rule, handlers: [...rule.handlers] }))
   }
 
+  hasMatchingHandlers(event: HookEventName, matcherTarget?: string): boolean {
+    if (!isHookEventName(event)) return false
+    const rules = this.getAllActiveRules()
+    if (rules.length === 0) return false
+    const probePayload: HookPayload | undefined = matcherTarget !== undefined
+      ? {
+          event,
+          sessionId: '',
+          timestamp: 0,
+          toolName: matcherTarget,
+          filePath: matcherTarget,
+          subagentType: matcherTarget,
+          worktreePath: matcherTarget,
+          nextCwd: matcherTarget,
+          reason: matcherTarget,
+        }
+      : undefined
+
+    for (const rule of rules) {
+      if (rule.event !== event || rule.handlers.length === 0) continue
+      if (probePayload && !matchesHookRule(rule, probePayload, () => {})) continue
+      for (let idx = 0; idx < rule.handlers.length; idx += 1) {
+        const handler = rule.handlers[idx]!
+        if (handler.once === true) {
+          if (this.firedOnceHandlerRefs.has(handler)) continue
+          if (this.firedOnceHandlerKeys.has(computeOnceHandlerKey(rule, handler, idx))) continue
+        }
+        return true
+      }
+    }
+    return false
+  }
+
   listConfiguredHooks(): ConfiguredHookSummary[] {
     const active = this.getAllActiveRules().map<ConfiguredHookSummary>(rule => ({
       ...(rule.id ? { id: rule.id } : {}),

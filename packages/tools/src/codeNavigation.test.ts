@@ -1,10 +1,12 @@
+import { PassThrough } from 'node:stream'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { NodeToolExecutor } from './nodeToolExecutor'
 import { getToolByName } from './toolRegistry'
 import { CodeNavigationService } from './codeNavigation'
+import { encodeJsonRpcFrame, JsonRpcStdioConnection } from './lsp/jsonRpcStdio'
 
 const roots: string[] = []
 afterEach(() => roots.splice(0).forEach(root => rmSync(root, { recursive: true, force: true })))
@@ -187,15 +189,83 @@ describe('real semantic navigation', () => {
     expect(await executor.navigateCode({ operation: 'diagnostics', path: join(root, 'bad.ts') })).toMatchObject({ success: false, errorKind: 'environment' })
   })
 
-  it('bounds worker time and concurrency, then releases occupied slots after cancellation', async () => {
-    const { root } = fixture(); const request = { operation: 'diagnostics' as const, path: join(root, 'use.ts') }
-    expect(await new CodeNavigationService(1).run(root, request)).toMatchObject({ success: false, errorKind: 'environment', error: expect.stringContaining('worker terminated') })
-    const service = new CodeNavigationService(); const controller = new AbortController()
-    const first = service.run(root, { ...request, signal: controller.signal }); const second = service.run(root, { ...request, signal: controller.signal })
-    expect(await service.run(root, request)).toMatchObject({ success: false, errorKind: 'environment', error: expect.stringContaining('already running') })
-    controller.abort()
-    for (const result of await Promise.all([first, second])) expect(result).toMatchObject({ success: false, errorKind: 'abort' })
-    expect((await service.run(root, request)).success).toBe(true)
+  it('bounds worker time, queues excess concurrent queries in FIFO order, and enforces maxQueueSize + cancellation', async () => {
+    const { root } = fixture()
+    const request = { operation: 'diagnostics' as const, path: join(root, 'use.ts') }
+    expect(await new CodeNavigationService(1).run(root, request)).toMatchObject({
+      success: false,
+      errorKind: 'environment',
+      error: expect.stringContaining('worker terminated'),
+    })
+
+    // 4 concurrent queries succeed via FIFO queuing instead of failing at active >= 2
+    const service = new CodeNavigationService()
+    try {
+      const batch = await Promise.all([
+        service.run(root, request),
+        service.run(root, request),
+        service.run(root, request),
+        service.run(root, request),
+      ])
+      for (const res of batch) {
+        expect(res.success, res.error).toBe(true)
+      }
+
+      // Aborting queued + active queries releases all slots cleanly
+      const controller = new AbortController()
+      const p1 = service.run(root, { ...request, signal: controller.signal })
+      const p2 = service.run(root, { ...request, signal: controller.signal })
+      const p3 = service.run(root, { ...request, signal: controller.signal })
+      controller.abort()
+      for (const result of await Promise.all([p1, p2, p3])) {
+        expect(result).toMatchObject({ success: false, errorKind: 'abort' })
+      }
+      expect((await service.run(root, request)).success).toBe(true)
+    } finally {
+      await service.shutdown()
+    }
+
+    // maxQueueSize: 0 rejects overflow immediately when 2 workers are active
+    const zeroQueueService = new CodeNavigationService({ maxQueueSize: 0 })
+    const zeroAbort = new AbortController()
+    try {
+      const q1 = zeroQueueService.run(root, { ...request, signal: zeroAbort.signal })
+      const q2 = zeroQueueService.run(root, { ...request, signal: zeroAbort.signal })
+      const overflow = await zeroQueueService.run(root, request)
+      expect(overflow).toMatchObject({
+        success: false,
+        errorKind: 'environment',
+        error: expect.stringContaining('queue limit'),
+      })
+      zeroAbort.abort()
+      await Promise.all([q1, q2])
+    } finally {
+      await zeroQueueService.shutdown()
+    }
+
+    // JsonRpcStdioConnection reassembles fragmented 16 KiB chunks with O(1) Buffer.concat per frame
+    const input = new PassThrough()
+    const output = new PassThrough()
+    const conn = new JsonRpcStdioConnection(input, output)
+    const concatSpy = vi.spyOn(Buffer, 'concat')
+    try {
+      const bigPayload = { jsonrpc: '2.0', method: 'custom/big', params: { text: 'x'.repeat(256 * 1024) } }
+      const encoded = encodeJsonRpcFrame(bigPayload)
+      concatSpy.mockClear()
+      let receivedLen = 0
+      conn.onNotification<{ text: string }>('custom/big', params => {
+        receivedLen = params.text.length
+      })
+      for (let off = 0; off < encoded.length; off += 16 * 1024) {
+        input.write(encoded.subarray(off, Math.min(encoded.length, off + 16 * 1024)))
+      }
+      expect(receivedLen).toBe(256 * 1024)
+      // At most 2 Buffer.concat calls (1 for header chunk if split, 1 for body) instead of 17!
+      expect(concatSpy.mock.calls.length).toBeLessThanOrEqual(2)
+    } finally {
+      concatSpy.mockRestore()
+      conn.close()
+    }
   })
 
   it('resolves newly added imported modules on a warm LanguageService when tsconfig uses explicit files', async () => {

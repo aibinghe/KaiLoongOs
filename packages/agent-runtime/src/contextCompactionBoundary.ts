@@ -50,12 +50,18 @@ export function splitTurnsForCompaction(
   turns: readonly AgentTurn[],
   keepRecent: number,
 ): { oldTurns: AgentTurn[]; recentTurns: AgentTurn[] } {
-  let splitIndex = Math.max(0, turns.length - Math.max(1, keepRecent))
-  while (
-    splitIndex > 0
-    && (turns[splitIndex]?.role === 'tool_result' || turns[splitIndex]?.metadata?.internalKind === 'world_state_delta')
-  ) {
+  const initialIndex = Math.max(0, turns.length - Math.max(1, keepRecent))
+  let splitIndex = initialIndex
+  while (splitIndex > 0 && !isSafeCompactionSplitIndex(turns, splitIndex)) {
     splitIndex -= 1
+  }
+  if (splitIndex === 0) {
+    for (let forward = initialIndex + 1; forward < turns.length; forward += 1) {
+      if (isSafeCompactionSplitIndex(turns, forward)) {
+        splitIndex = forward
+        break
+      }
+    }
   }
   return {
     oldTurns: turns.slice(0, splitIndex),

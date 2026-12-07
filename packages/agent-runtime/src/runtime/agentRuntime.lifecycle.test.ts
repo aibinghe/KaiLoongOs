@@ -28,7 +28,7 @@ afterEach(async () => {
 describe('AgentRuntime shutdown', () => {
   it('shares concurrent destruction and cancels the engine before a slow disconnect settles', async () => {
     const runtime = createRuntime()
-    vi.spyOn(runtime.engine, 'initializeGit').mockImplementation(() => new Promise(() => undefined))
+    vi.spyOn(runtime.engine as any, 'prepareContextWindow').mockImplementation(() => new Promise(() => undefined))
     const run = runtime.engine.run('pending work').catch(error => error)
     let release!: () => void
     const disconnect = vi.spyOn(runtime.mcpClient, 'disconnectAll').mockImplementation(() => new Promise<void>(resolve => { release = resolve }))

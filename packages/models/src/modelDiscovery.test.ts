@@ -566,4 +566,33 @@ describe('model discovery', () => {
     })
     expect(getModelReasoningCapabilities(fixedKimi.model, 'kimi', fixedKimi.capabilities)?.control).toBe('fixed')
   })
+
+  it('preserves Gemini /v1beta/openai without trailing /v1, infers Google/xAI/Groq/Mistral/DashScope hosts, and appends /v1/models for bare api.anthropic.com', async () => {
+    const { inferProviderFromBaseUrl, inferVendorFromBaseUrl, normalizeBaseUrl } = await import('./normalizeBaseUrl')
+    expect(normalizeBaseUrl('https://generativelanguage.googleapis.com/v1beta/openai')).toBe('https://generativelanguage.googleapis.com/v1beta/openai')
+    expect(normalizeBaseUrl('https://generativelanguage.googleapis.com/v1alpha/openai/')).toBe('https://generativelanguage.googleapis.com/v1alpha/openai')
+    expect(inferVendorFromBaseUrl('https://generativelanguage.googleapis.com/v1beta/openai')).toBe('google')
+    expect(inferVendorFromBaseUrl('https://api.x.ai/v1')).toBe('xai')
+    expect(inferVendorFromBaseUrl('https://api.groq.com/openai/v1')).toBe('groq')
+    expect(inferVendorFromBaseUrl('https://api.mistral.ai/v1')).toBe('mistral')
+    expect(inferVendorFromBaseUrl('https://dashscope.aliyuncs.com/compatible-mode/v1')).toBe('dashscope')
+    // Third-party OpenAI-compat hosts resolve to 'custom' even if fallback is 'openai'
+    expect(inferProviderFromBaseUrl('https://generativelanguage.googleapis.com/v1beta/openai', 'openai')).toBe('custom')
+
+    const seenUrls: string[] = []
+    vi.stubGlobal('fetch', vi.fn(async (url: string | URL | Request) => {
+      seenUrls.push(String(url))
+      return jsonResponse({ data: [{ id: 'claude-sonnet-4-6' }] })
+    }))
+    const { discoverModelPresets } = await import('./modelDiscovery')
+    const { createEmptyConfig } = await import('./config')
+    await discoverModelPresets({
+      ...createEmptyConfig(),
+      provider: 'anthropic',
+      apiKey: 'sk-ant',
+      baseUrl: 'https://api.anthropic.com',
+      model: 'claude-sonnet-4-6',
+    }, { force: true })
+    expect(seenUrls[0]).toBe('https://api.anthropic.com/v1/models')
+  })
 })

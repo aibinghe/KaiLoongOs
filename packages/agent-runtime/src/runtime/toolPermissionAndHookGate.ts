@@ -10,6 +10,7 @@ import type {
 } from '@fluxos/contracts/agentTypes'
 import type { HookDecision, HookEventName } from '@fluxos/contracts/hookTypes'
 import type { AgentStateProvider } from '@fluxos/contracts/stateTypes'
+import type { SubAgentDefinition } from '@fluxos/contracts/subAgentTypes'
 import type { ToolPermissionContext } from '@fluxos/contracts/toolAccess'
 import type { ToolExecutor } from '@fluxos/contracts/toolExecutor'
 import { toolResultExecutionStatus } from '@fluxos/contracts/toolResultData'
@@ -44,6 +45,7 @@ export interface ToolPermissionAndHookGateHost {
   getFileBeforeSnapshots(): Map<string, string | null>
   getToolOutputStore(): ToolOutputStore
   getInteractiveRequests(): ApprovalCoordinator<InteractiveRequestEnvelope, string>
+  getAgentDefinitions?(): SubAgentDefinition[]
   resolveToolDefinition(name: string): AgentTool | undefined
   workflowBlockedToolMessage(toolCall: ToolCall): string | undefined
   outputSourceScope(): string
@@ -80,6 +82,97 @@ export class ToolPermissionAndHookGate {
       || args.cwd as string | undefined
       || args.directory as string | undefined
       || args.file_path as string | undefined
+  }
+
+  private isPlanModeReadOnlySubAgentRole(def: SubAgentDefinition): boolean {
+    if (def.id === 'explorer' || def.id === 'research' || def.id === 'reviewer') return true
+    if (Array.isArray(def.allowedTools) && def.allowedTools.length > 0) {
+      return def.allowedTools.every(name => this.host.resolveToolDefinition(name)?.isReadOnly === true)
+    }
+    return false
+  }
+
+  private validatePlanModeSpawnAgent(toolCall: ToolCall): ToolResult | undefined {
+    if (toolCall.arguments.capability_mode === 'full') {
+      return {
+        toolCallId: toolCall.id,
+        name: toolCall.name,
+        output: 'Error: plan mode is read-only; spawn_agent cannot use capability_mode="full" in plan mode.',
+        isError: true,
+        errorKind: 'permission',
+      }
+    }
+    if (toolCall.arguments.isolation === 'worktree') {
+      return {
+        toolCallId: toolCall.id,
+        name: toolCall.name,
+        output: 'Error: plan mode is read-only; spawn_agent cannot use worktree isolation in plan mode.',
+        isError: true,
+        errorKind: 'permission',
+      }
+    }
+    const agentType = typeof toolCall.arguments.agent_type === 'string' ? toolCall.arguments.agent_type.trim() : ''
+    if (!agentType) return undefined
+    const definitions = this.host.getAgentDefinitions?.() ?? []
+    const def = definitions.find(candidate => candidate.id === agentType)
+    if (!def) {
+      // Built-in write-capable fallbacks when definitions list is absent in unit harnesses
+      if (agentType === 'worker' || agentType === 'default' || agentType === 'verifier') {
+        return {
+          toolCallId: toolCall.id,
+          name: toolCall.name,
+          output: `Error: plan mode is read-only; write-capable subagent role "${agentType}" is not permitted in plan mode. Use explorer or research.`,
+          isError: true,
+          errorKind: 'permission',
+        }
+      }
+      return undefined
+    }
+    if (!this.isPlanModeReadOnlySubAgentRole(def)) {
+      return {
+        toolCallId: toolCall.id,
+        name: toolCall.name,
+        output: `Error: plan mode is read-only; write-capable subagent role "${def.id}" is not permitted in plan mode. Use explorer or research.`,
+        isError: true,
+        errorKind: 'permission',
+      }
+    }
+    return undefined
+  }
+
+  private hookMatcherMatchesTool(matcher: string | undefined, toolName: string): boolean {
+    const trimmed = matcher?.trim()
+    if (!trimmed || trimmed === '*') return true
+    try {
+      return new RegExp(trimmed).test(toolName)
+    } catch {
+      return true
+    }
+  }
+
+  private hasMatchingHookForTool(event: HookEventName, toolName: string): boolean {
+    const hookEngine = this.host.getHookEngine()
+    if (!hookEngine) {
+      return this.host.hasHookRulesForEvent(event)
+    }
+    const maybeEngine = hookEngine as HookEngine & {
+      hasMatchingHandlers?: (ev: HookEventName, targetToolName?: string) => boolean
+    }
+    if (typeof maybeEngine.hasMatchingHandlers === 'function') {
+      return maybeEngine.hasMatchingHandlers(event, toolName)
+    }
+    const matchesRule = hookEngine.getRules().some(rule =>
+      rule.event === event
+      && (rule as { enabled?: boolean }).enabled !== false
+      && this.hookMatcherMatchesTool(rule.matcher, toolName),
+    )
+    if (matchesRule) return true
+    return hookEngine.listConfiguredHooks().some(hook =>
+      hook.event === event
+      && (hook as { enabled?: boolean }).enabled !== false
+      && (hook as { trusted?: boolean }).trusted !== false
+      && this.hookMatcherMatchesTool(hook.matcher, toolName),
+    )
   }
 
   validateToolCall(toolCall: ToolCall, tool: AgentTool): ToolResult | undefined {
@@ -175,7 +268,8 @@ export class ToolPermissionAndHookGate {
       }
     }
 
-    if ((config.mode === 'plan' || config.capabilityProfile === 'read-only') && !tool.isReadOnly) {
+    const isPlanSpawnAgent = config.mode === 'plan' && toolCall.name === 'spawn_agent'
+    if ((config.mode === 'plan' || config.capabilityProfile === 'read-only') && !tool.isReadOnly && !isPlanSpawnAgent) {
       return {
         toolCallId: toolCall.id,
         name: toolCall.name,
@@ -206,7 +300,7 @@ export class ToolPermissionAndHookGate {
       }
     }
 
-    if (tool.requiredMode && !tool.requiredMode.includes(config.mode)) {
+    if (!isPlanSpawnAgent && tool.requiredMode && !tool.requiredMode.includes(config.mode)) {
       return {
         toolCallId: toolCall.id,
         name: toolCall.name,
@@ -248,6 +342,10 @@ export class ToolPermissionAndHookGate {
         errorKind: 'validation',
       }
     }
+    if (isPlanSpawnAgent) {
+      const planSpawnDenied = this.validatePlanModeSpawnAgent(toolCall)
+      if (planSpawnDenied) return planSpawnDenied
+    }
     return undefined
   }
 
@@ -259,7 +357,7 @@ export class ToolPermissionAndHookGate {
       : DEFAULT_TOOL_RESULT_MAX_CHARS
     if (output.length <= maxResultChars) return result
 
-    const storedSource = this.host.getToolOutputStore().save(output, toolCall, this.host.outputSourceScope())
+    const storedSource = result.outputSource ?? this.host.getToolOutputStore().save(output, toolCall, this.host.outputSourceScope())
     if (storedSource) {
       storedSource.truncated = true
     }
@@ -491,12 +589,14 @@ export class ToolPermissionAndHookGate {
     if (Object.prototype.hasOwnProperty.call(toolCall.arguments, '__invalid_arguments_json__')) return undefined
     if (toolCall.name === 'call_tool') return undefined
     if (toolCall.modelInvocation && disabledToolNames.has(toolCall.modelInvocation.name)) return undefined
-    if ((config.mode === 'plan' || config.capabilityProfile === 'read-only') && !tool.isReadOnly) return undefined
+    const isPlanSpawnAgent = config.mode === 'plan' && toolCall.name === 'spawn_agent'
+    if ((config.mode === 'plan' || config.capabilityProfile === 'read-only') && !tool.isReadOnly && !isPlanSpawnAgent) return undefined
+    if (isPlanSpawnAgent && this.validatePlanModeSpawnAgent(toolCall)) return undefined
     if (config.allowedTools && !config.allowedTools.includes(toolCall.name) && !['tool_search', 'call_tool'].includes(toolCall.name)) {
       return undefined
     }
     if (disabledToolNames.has(toolCall.name)) return undefined
-    if (tool.requiredMode && !tool.requiredMode.includes(config.mode)) return undefined
+    if (!isPlanSpawnAgent && tool.requiredMode && !tool.requiredMode.includes(config.mode)) return undefined
     if (!this.host.hasHookRulesForEvent('PreToolUse')) {
       this.preToolHookOutcomes.set(toolCall, { evaluated: true })
       return undefined
@@ -601,9 +701,12 @@ export class ToolPermissionAndHookGate {
     const runControl = this.host.getRunControl()
     const resolvedTool = this.host.resolveToolDefinition(toolCall.name)
     const sandboxStatus = this.host.getToolExecutor().getSandboxStatus?.()
+    const isPlanReadOnlySpawn = config.mode === 'plan'
+      && toolCall.name === 'spawn_agent'
+      && this.validatePlanModeSpawnAgent(toolCall) === undefined
     const context: ToolPermissionContext = {
       trustedHostTool: resolvedTool?.access.source === 'host',
-      isReadOnly: resolvedTool?.isReadOnly === true,
+      isReadOnly: resolvedTool?.isReadOnly === true || isPlanReadOnlySpawn,
       capabilityProfile: config.capabilityProfile,
       sandbox: config.sandbox,
       sandboxAvailable: sandboxStatus?.available,
@@ -818,6 +921,7 @@ export class ToolPermissionAndHookGate {
           : ['allow-once', 'allow-run', 'allow-session', 'deny'],
         reason: result.reason || 'Operation requires approval',
         command,
+        ...(result.bypassImmune ? { bypassImmune: true } : {}),
       },
     }, { signal: operationSignal, cancelDecision: 'deny' })
     if (runControl.getSnapshot().paused) await runControl.waitIfPaused()
@@ -879,10 +983,10 @@ export class ToolPermissionAndHookGate {
 
   canSpeculativelyExecuteTool(toolCall: ToolCall, tool: AgentTool): boolean {
     if (
-      this.host.hasHookRulesForEvent('PreToolUse')
-      || this.host.hasHookRulesForEvent('PermissionRequest')
-      || this.host.hasHookRulesForEvent('PostToolUse')
-      || this.host.hasHookRulesForEvent('PostToolUseFailure')
+      this.hasMatchingHookForTool('PreToolUse', toolCall.name)
+      || this.hasMatchingHookForTool('PermissionRequest', toolCall.name)
+      || this.hasMatchingHookForTool('PostToolUse', toolCall.name)
+      || this.hasMatchingHookForTool('PostToolUseFailure', toolCall.name)
     ) {
       return false
     }

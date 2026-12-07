@@ -63,6 +63,7 @@ export interface CreateAgentRuntimeOptions {
   /** Internal child authority, already intersected with the parent. */
   childCapabilityProfile?: CapabilityProfile
   delegationEnabled?: boolean
+  postWriteDiagnostics?: boolean
   registerChildSystemPlugins?: (client: McpClient, context: { conversationId: string; ownerConversationId: string }) => void | (() => void)
 }
 
@@ -87,8 +88,10 @@ export interface AgentRuntime {
   destroy: () => Promise<void>
 }
 
-function getDefaultShell(): string {
-  return process.platform === 'win32' ? 'powershell' : 'bash'
+export function getDefaultShell(platform: NodeJS.Platform = process.platform): string {
+  if (platform === 'win32') return 'powershell'
+  if (platform === 'darwin') return 'zsh'
+  return 'bash'
 }
 
 function existsSyncSafe(targetPath?: string): boolean {
@@ -133,6 +136,9 @@ function toEngineConfig(options: CreateAgentRuntimeOptions, conversationId: stri
     contextPolicy: 'normal',
     maxTokens: options.config.maxTokens,
     shell: options.shell || getDefaultShell(),
+    ...(options.postWriteDiagnostics !== undefined
+      ? ({ postWriteDiagnostics: options.postWriteDiagnostics } as Partial<AgentConfig>)
+      : {}),
   }
 }
 
@@ -347,7 +353,7 @@ export function createAgentRuntime(options: CreateAgentRuntimeOptions): AgentRun
         child.engine.setSwarmTaskBoard(
           getOrCreateSwarmBoard(effectiveOwnerId, ownerStorage.subAgentStorageDir),
         )
-        if (next.preserveToolSchemaPrefix && child.engine.getContextSegments().length === 0) {
+        if (next.inheritContext === true && child.engine.getContextSegments().length === 0) {
           const parentSegments = engine.getContextSegments()
           if (parentSegments.length > 0) {
             child.engine.setContextSegments(structuredClone(parentSegments))

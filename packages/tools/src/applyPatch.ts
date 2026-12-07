@@ -120,6 +120,10 @@ export function parseApplyPatch(source: string): ApplyPatchOperation[] {
     if (index < lines.length - 1 && lines[index].startsWith('*** Move to: ')) {
       moveTo = lines[index].slice('*** Move to: '.length)
       if (!moveTo.trim()) throw new Error(`Move destination is empty on line ${index + 1}`)
+      if (moveTo !== path) {
+        if (seenPaths.has(moveTo)) throw new Error(`Patch contains duplicate file path: ${moveTo}`)
+        seenPaths.add(moveTo)
+      }
       index += 1
     }
 
@@ -170,6 +174,26 @@ export function parseApplyPatch(source: string): ApplyPatchOperation[] {
 }
 
 export function applyPatchHunks(original: string, hunks: ApplyPatchHunk[], path: string): string {
+  const hasBom = original.startsWith('\uFEFF')
+  const workingOriginal = hasBom ? original.slice(1) : original
+  const normalizedHunks = hasBom
+    ? hunks.map((hunk, hunkIdx) => {
+        if (hunkIdx !== 0 || hunk.lines.length === 0) return hunk
+        const firstLine = hunk.lines[0]!
+        if ((firstLine.startsWith(' ') || firstLine.startsWith('-') || firstLine.startsWith('+')) && firstLine[1] === '\uFEFF') {
+          return {
+            ...hunk,
+            lines: [`${firstLine[0]}${firstLine.slice(2)}`, ...hunk.lines.slice(1)],
+          }
+        }
+        return hunk
+      })
+    : hunks
+  const patched = applyPatchHunksBomless(workingOriginal, normalizedHunks, path)
+  return hasBom && patched.length > 0 && !patched.startsWith('\uFEFF') ? `\uFEFF${patched}` : patched
+}
+
+function applyPatchHunksBomless(original: string, hunks: ApplyPatchHunk[], path: string): string {
   const sourceLines = splitSourceLines(original)
   const lines = sourceLines.map(line => line.text)
   const result: SourceLine[] = []
@@ -494,7 +518,10 @@ function findUniqueSequence(
 
   const missHint = computeEditMissHint(lines.slice(from).join('\n'), expected.join('\n'), undefined, path)
   const adjustedHint = missHint && from > 0
-    ? missHint.replace(/\(lines (\d+)-(\d+)\)/g, (_m, a, b) => `(lines ${Number(a) + from}-${Number(b) + from})`)
+    ? missHint
+      .replace(/\(lines (\d+)-(\d+)\)/g, (_m, a, b) => `(lines ${Number(a) + from}-${Number(b) + from})`)
+      .replace(/starting at line (\d+)/g, (_m, n) => `starting at line ${Number(n) + from}`)
+      .replace(/^([ \t]*L)(\d+)(:(?: |$))/gm, (_m, prefix, n, suffix) => `${prefix}${Number(n) + from}${suffix}`)
       .replace(/^([ ]*)(\d+)(\u2192)/gm, (_m, pad, n, arrow) => `${String(Number(n) + from).padStart(pad.length + n.length, ' ')}${arrow}`)
     : missHint
   throw new Error(

@@ -50,6 +50,7 @@ export interface ChildLaunch {
   reasoning?: NativeReasoningConfig
   parentConfig: AgentConfig
   preserveToolSchemaPrefix?: boolean
+  inheritContext?: boolean
   parentWireDisabledTools?: string[]
   parentPromotedTools?: string[]
   forkedTurns?: AgentTurn[]

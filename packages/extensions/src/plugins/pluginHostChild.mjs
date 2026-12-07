@@ -95,10 +95,18 @@ async function tryFsync(handle) {
 async function saveStorage(value) {
   requirePermission('storage')
   const temporaryPath = join(storagePath, `.storage-${randomUUID()}.tmp`)
+  const payload = Buffer.from(`${JSON.stringify(value, null, 2)}\n`, 'utf8')
+  const chunkSize = 64 * 1024
   try {
     const file = await open(temporaryPath, 'wx', 0o600)
     try {
-      await file.writeFile(`${JSON.stringify(value, null, 2)}\n`)
+      let offset = 0
+      while (offset < payload.byteLength) {
+        const length = Math.min(chunkSize, payload.byteLength - offset)
+        const { bytesWritten } = await file.write(payload, offset, length)
+        if (bytesWritten <= 0) throw new Error('Plugin storage write made no progress')
+        offset += bytesWritten
+      }
       await tryFsync(file)
     } finally { await file.close() }
     await rename(temporaryPath, join(storagePath, 'storage.json'))

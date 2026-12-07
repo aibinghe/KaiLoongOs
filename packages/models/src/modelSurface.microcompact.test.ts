@@ -192,4 +192,17 @@ describe('ModelSurface micro-compaction & superseded read_file deduplication', (
       expect(JSON.stringify(prepared.body)).not.toContain('isCompactedStub')
     }
   })
+
+  it('deduplicates default limit: 2000 non-truncated full-file reads across edits while keeping truncated limit: 2000 reads sliced', () => {
+    const turns: AgentTurn[] = [
+      { id: 'u1', role: 'user', content: 'Edit file', timestamp: 1 },
+      ...readTurnPair(1, 'src/service.ts', 'const v = 1;\n'.repeat(20), { offset: 1, limit: 2000 }, { sourceVersion: '1'.repeat(64) }),
+      ...readTurnPair(2, 'src/service.ts', 'const v = 2;\n'.repeat(20), { offset: 1, limit: 2000 }, { sourceVersion: '2'.repeat(64) }),
+    ]
+    const surface = new ModelSurface(undefined, turns)
+    expect(surface.deduplicateSupersededFileReads()).toBe(true)
+    const toolTurns = surface.projectConversationTurns().filter(t => t.role === 'tool_result')
+    expect(toolTurns[0]?.toolResults?.[0]?.output).toBe('[superseded by newer read_file of src/service.ts]')
+    expect(toolTurns[1]?.toolResults?.[0]?.output).toContain('const v = 2;')
+  })
 })
