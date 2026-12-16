@@ -92,6 +92,8 @@ export type ToolResultData =
   | TaskMutationReceipt
   | {
       kind: 'command'
+      /** Local checkpoint identities, never file contents. Null means a completed foreground write could not be verified. */
+      workspaceDelta?: { before: string; after: string } | null
       command?: string
       cwd?: string
       stdout: string

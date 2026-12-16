@@ -245,7 +245,7 @@ describe('formatToolResultForModel raw UTF-8 wire contract', () => {
     expect(formatted).toBe([
       'Error: pytest failed with exit code 1',
       'Inspect failing assertions before retrying.',
-      `(Full output saved to: ${spillPath}. Use search_content or read_file with offset/limit on this path to inspect.)`,
+      `(Full output saved to: ${spillPath}. Use read_file with offset/limit on this path to inspect.)`,
     ].join('\n\n'))
 
     const alreadyPrefixed = formatToolResultForModel({

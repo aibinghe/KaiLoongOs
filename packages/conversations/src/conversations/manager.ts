@@ -13,6 +13,7 @@ import type {
   ConversationQueuedInput,
   PersistedConversation,
 } from './types'
+import type { ContextSegment } from '@fluxos/contracts/stateTypes'
 import type { WorkflowInstanceState } from '@fluxos/contracts/workflowSurfaceTypes'
 import {
   deleteConversation,
@@ -35,7 +36,15 @@ import { generatedConversationTitle, normalizeConversationTitleText } from '@flu
 
 export type ConversationPersistenceStatusHandler = (error: Error | null) => void
 
+export interface ConversationPersistencePolicy {
+  canonicalEvent(event: AnyConversationEvent): AnyConversationEvent
+  agentEvent(event: AgentEventType, turns: AgentTurn[]): AgentEventType
+  snapshot(conversation: PersistedConversation): PersistedConversation
+  contextSegment(segment: ContextSegment, turns: AgentTurn[]): ContextSegment
+}
+
 export interface ConversationManagerOptions {
+  persistencePolicy?: ConversationPersistencePolicy
   batchJournalStreaming?: boolean
   persistAnswerDeltas?: boolean
   conversationsRoot?: string
@@ -95,6 +104,7 @@ export class ConversationManager {
   private readonly interactionStore?: ConversationInteractionStoreV2
   private readonly runtimeRepositoryV2?: ConversationRuntimeRepositoryV2
   private readonly persistAnswerDeltas: boolean
+  private readonly persistencePolicy?: ConversationPersistencePolicy
   private conversationCatalogInitialization: Promise<void> | null = null
 
   constructor(
@@ -107,6 +117,7 @@ export class ConversationManager {
   ) {
     this.now = options.now ?? Date.now
     this.persistAnswerDeltas = options.persistAnswerDeltas ?? false
+    this.persistencePolicy = options.persistencePolicy
     this.conversationsRoot = options.conversationsRoot
     if (options.profileId && options.interactionRoot) {
       this.interactionStore = new ConversationInteractionStoreV2(options.interactionRoot, options.profileId, this.now)
@@ -137,7 +148,13 @@ export class ConversationManager {
         persistContext(() => repository.recordModelSurfaceUpdate(this.currentId, id, update))
       })
       this.engine.setContextCompactionRecorder(commit => {
-        persistContext(() => repository.recordCompactionCheckpoint(this.currentId, commit))
+        persistContext(() => {
+          const segment = this.persistencePolicy?.contextSegment(commit.segment, [
+            ...this.engine.getFullConversationTurns(),
+            ...this.engine.getContextReservoir().flatMap(entry => entry.turns),
+          ]) ?? commit.segment
+          repository.recordCompactionCheckpoint(this.currentId, { ...commit, segment })
+        })
       })
     }
     this.conversationCatalog = new ConversationCatalog(getConversationsDir(this.conversationsRoot))
@@ -205,7 +222,8 @@ export class ConversationManager {
     return this.canonicalEvents.map(event => structuredClone(event))
   }
 
-  recordCanonicalEvent(event: AnyConversationEvent): boolean {
+  recordCanonicalEvent(input: AnyConversationEvent): boolean {
+    const event = this.persistencePolicy?.canonicalEvent(input) ?? input
     if (event.schemaVersion !== 1) throw new Error(`Unsupported conversation event schema: ${event.schemaVersion}`)
     if (event.conversationId !== this.currentId || event.threadId !== this.currentId) {
       throw new Error(`Canonical conversation event belongs to ${event.conversationId}/${event.threadId}, expected ${this.currentId}/${this.currentId}`)
@@ -291,7 +309,9 @@ export class ConversationManager {
   }
 
   recordEvent(event: AgentEventType): void {
-    const persistedEvent = event
+    const persistedEvent = this.persistencePolicy?.agentEvent(event,
+      event.type === 'context:segment_created' ? this.engine.getFullConversationTurns() : [],
+    ) ?? event
     if (this.shouldInitializeJournalForEvent(persistedEvent)) this.ensureJournal()
     const timestamp = Date.now()
     switch (persistedEvent.type) {
@@ -881,7 +901,7 @@ export class ConversationManager {
     const fullTurns = this.engine.getFullConversationTurns()
     const activeTurnsMatchFullConversation = session.turns.length === fullTurns.length
       && session.turns.every((turn, index) => turn === fullTurns[index])
-    return {
+    const conversation: PersistedConversation = {
       id: this.currentId,
       title: this.customTitles.get(this.currentId) || this.generatedTitles.get(this.currentId) || this.buildTitle(fullTurns),
       titleSource: this.customTitles.has(this.currentId) ? 'custom' : 'generated',
@@ -902,6 +922,7 @@ export class ConversationManager {
       modelSurface: this.engine.getModelSurfaceState?.(),
       interactionState: JSON.parse(JSON.stringify(this.interactionState)) as ConversationInteractionState,
     }
+    return this.persistencePolicy?.snapshot(conversation) ?? conversation
   }
 
   private activateConversation(conv: PersistedConversation): PersistedConversation | null {

@@ -43,100 +43,35 @@ exports[`provider wire parity frozen before adapter extraction > anthropic_messa
       },
       "tools": [
         {
-          "description": "Apply multi-file "*** Begin Patch" / "*** End Patch" edits ("*** Add/Update/Delete File:", "*** Move to:", "@@" hunks).",
-          "input_schema": {
-            "additionalProperties": false,
-            "properties": {
-              "patch": {
-                "description": "Patch text (" " context, "-" removal, "+" addition).",
-                "minLength": 1,
-                "type": "string",
-              },
-            },
-            "required": [
-              "patch",
-            ],
-            "type": "object",
-          },
-          "name": "apply_patch",
-        },
-        {
-          "description": "Invoke a deferred or MCP tool discovered via tool_search with its exact name and structured arguments object.",
-          "input_schema": {
-            "additionalProperties": false,
-            "properties": {
-              "arguments": {
-                "description": "Arguments object matching the discovered tool schema.",
-                "type": "object",
-              },
-              "name": {
-                "description": "Exact discovered tool name.",
-                "minLength": 1,
-                "type": "string",
-              },
-            },
-            "required": [
-              "name",
-              "arguments",
-            ],
-            "type": "object",
-          },
-          "name": "call_tool",
-        },
-        {
-          "description": "Read a file with L1: line numbers (default 2000 lines / 50 KiB).",
-          "input_schema": {
-            "additionalProperties": false,
-            "properties": {
-              "limit": {
-                "default": 2000,
-                "description": "Max lines (default 2000).",
-                "type": "number",
-              },
-              "offset": {
-                "description": "1-based start line (default 1).",
-                "type": "number",
-              },
-              "path": {
-                "description": "Workspace-relative path.",
-                "minLength": 1,
-                "type": "string",
-              },
-            },
-            "required": [
-              "path",
-            ],
-            "type": "object",
-          },
-          "name": "read_file",
-        },
-        {
           "cache_control": {
             "type": "ephemeral",
           },
-          "description": "Discover deferred built-in and MCP tools by capability or name. Invoke discovered tools via call_tool.",
+          "description": "Execute a shell command (starts in the workspace root; cwd and env persist across calls). Use for rg, find, git, builds, and tests.",
           "input_schema": {
             "additionalProperties": false,
             "properties": {
-              "limit": {
-                "default": 5,
-                "description": "Maximum tools to return (1..8, default 5).",
-                "maximum": 8,
-                "minimum": 1,
-                "type": "integer",
-              },
-              "query": {
-                "description": "Capability or tool keywords (e.g. "git commit", "code navigation").",
+              "command": {
+                "description": "Shell command.",
                 "minLength": 1,
                 "type": "string",
               },
+              "cwd": {
+                "description": "Working directory.",
+                "minLength": 1,
+                "type": "string",
+              },
+              "timeout": {
+                "default": 60000,
+                "description": "Timeout ms (default 60000).",
+                "type": "number",
+              },
             },
             "required": [
-              "query",
+              "command",
             ],
             "type": "object",
           },
-          "name": "tool_search",
+          "name": "run_command",
         },
       ],
     },
@@ -212,100 +147,35 @@ exports[`provider wire parity frozen before adapter extraction > anthropic_messa
       },
       "tools": [
         {
-          "description": "Apply multi-file "*** Begin Patch" / "*** End Patch" edits ("*** Add/Update/Delete File:", "*** Move to:", "@@" hunks).",
-          "input_schema": {
-            "additionalProperties": false,
-            "properties": {
-              "patch": {
-                "description": "Patch text (" " context, "-" removal, "+" addition).",
-                "minLength": 1,
-                "type": "string",
-              },
-            },
-            "required": [
-              "patch",
-            ],
-            "type": "object",
-          },
-          "name": "apply_patch",
-        },
-        {
-          "description": "Invoke a deferred or MCP tool discovered via tool_search with its exact name and structured arguments object.",
-          "input_schema": {
-            "additionalProperties": false,
-            "properties": {
-              "arguments": {
-                "description": "Arguments object matching the discovered tool schema.",
-                "type": "object",
-              },
-              "name": {
-                "description": "Exact discovered tool name.",
-                "minLength": 1,
-                "type": "string",
-              },
-            },
-            "required": [
-              "name",
-              "arguments",
-            ],
-            "type": "object",
-          },
-          "name": "call_tool",
-        },
-        {
-          "description": "Read a file with L1: line numbers (default 2000 lines / 50 KiB).",
-          "input_schema": {
-            "additionalProperties": false,
-            "properties": {
-              "limit": {
-                "default": 2000,
-                "description": "Max lines (default 2000).",
-                "type": "number",
-              },
-              "offset": {
-                "description": "1-based start line (default 1).",
-                "type": "number",
-              },
-              "path": {
-                "description": "Workspace-relative path.",
-                "minLength": 1,
-                "type": "string",
-              },
-            },
-            "required": [
-              "path",
-            ],
-            "type": "object",
-          },
-          "name": "read_file",
-        },
-        {
           "cache_control": {
             "type": "ephemeral",
           },
-          "description": "Discover deferred built-in and MCP tools by capability or name. Invoke discovered tools via call_tool.",
+          "description": "Execute a shell command (starts in the workspace root; cwd and env persist across calls). Use for rg, find, git, builds, and tests.",
           "input_schema": {
             "additionalProperties": false,
             "properties": {
-              "limit": {
-                "default": 5,
-                "description": "Maximum tools to return (1..8, default 5).",
-                "maximum": 8,
-                "minimum": 1,
-                "type": "integer",
-              },
-              "query": {
-                "description": "Capability or tool keywords (e.g. "git commit", "code navigation").",
+              "command": {
+                "description": "Shell command.",
                 "minLength": 1,
                 "type": "string",
               },
+              "cwd": {
+                "description": "Working directory.",
+                "minLength": 1,
+                "type": "string",
+              },
+              "timeout": {
+                "default": 60000,
+                "description": "Timeout ms (default 60000).",
+                "type": "number",
+              },
             },
             "required": [
-              "query",
+              "command",
             ],
             "type": "object",
           },
-          "name": "tool_search",
+          "name": "run_command",
         },
       ],
     },
@@ -369,103 +239,29 @@ exports[`provider wire parity frozen before adapter extraction > openai_chat / d
       "tools": [
         {
           "function": {
-            "description": "Apply multi-file "*** Begin Patch" / "*** End Patch" edits ("*** Add/Update/Delete File:", "*** Move to:", "@@" hunks).",
-            "name": "apply_patch",
+            "description": "Execute a shell command (starts in the workspace root; cwd and env persist across calls). Use for rg, find, git, builds, and tests.",
+            "name": "run_command",
             "parameters": {
               "additionalProperties": false,
               "properties": {
-                "patch": {
-                  "description": "Patch text (" " context, "-" removal, "+" addition).",
+                "command": {
+                  "description": "Shell command.",
                   "minLength": 1,
                   "type": "string",
                 },
-              },
-              "required": [
-                "patch",
-              ],
-              "type": "object",
-            },
-          },
-          "type": "function",
-        },
-        {
-          "function": {
-            "description": "Invoke a deferred or MCP tool discovered via tool_search with its exact name and structured arguments object.",
-            "name": "call_tool",
-            "parameters": {
-              "additionalProperties": false,
-              "properties": {
-                "arguments": {
-                  "description": "Arguments object matching the discovered tool schema.",
-                  "type": "object",
-                },
-                "name": {
-                  "description": "Exact discovered tool name.",
+                "cwd": {
+                  "description": "Working directory.",
                   "minLength": 1,
                   "type": "string",
                 },
-              },
-              "required": [
-                "name",
-                "arguments",
-              ],
-              "type": "object",
-            },
-          },
-          "type": "function",
-        },
-        {
-          "function": {
-            "description": "Read a file with L1: line numbers (default 2000 lines / 50 KiB).",
-            "name": "read_file",
-            "parameters": {
-              "additionalProperties": false,
-              "properties": {
-                "limit": {
-                  "default": 2000,
-                  "description": "Max lines (default 2000).",
+                "timeout": {
+                  "default": 60000,
+                  "description": "Timeout ms (default 60000).",
                   "type": "number",
                 },
-                "offset": {
-                  "description": "1-based start line (default 1).",
-                  "type": "number",
-                },
-                "path": {
-                  "description": "Workspace-relative path.",
-                  "minLength": 1,
-                  "type": "string",
-                },
               },
               "required": [
-                "path",
-              ],
-              "type": "object",
-            },
-          },
-          "type": "function",
-        },
-        {
-          "function": {
-            "description": "Discover deferred built-in and MCP tools by capability or name. Invoke discovered tools via call_tool.",
-            "name": "tool_search",
-            "parameters": {
-              "additionalProperties": false,
-              "properties": {
-                "limit": {
-                  "default": 5,
-                  "description": "Maximum tools to return (1..8, default 5).",
-                  "maximum": 8,
-                  "minimum": 1,
-                  "type": "integer",
-                },
-                "query": {
-                  "description": "Capability or tool keywords (e.g. "git commit", "code navigation").",
-                  "minLength": 1,
-                  "type": "string",
-                },
-              },
-              "required": [
-                "query",
+                "command",
               ],
               "type": "object",
             },
@@ -529,103 +325,29 @@ exports[`provider wire parity frozen before adapter extraction > openai_chat / k
       "tools": [
         {
           "function": {
-            "description": "Apply multi-file "*** Begin Patch" / "*** End Patch" edits ("*** Add/Update/Delete File:", "*** Move to:", "@@" hunks).",
-            "name": "apply_patch",
+            "description": "Execute a shell command (starts in the workspace root; cwd and env persist across calls). Use for rg, find, git, builds, and tests.",
+            "name": "run_command",
             "parameters": {
               "additionalProperties": false,
               "properties": {
-                "patch": {
-                  "description": "Patch text (" " context, "-" removal, "+" addition).",
+                "command": {
+                  "description": "Shell command.",
                   "minLength": 1,
                   "type": "string",
                 },
-              },
-              "required": [
-                "patch",
-              ],
-              "type": "object",
-            },
-          },
-          "type": "function",
-        },
-        {
-          "function": {
-            "description": "Invoke a deferred or MCP tool discovered via tool_search with its exact name and structured arguments object.",
-            "name": "call_tool",
-            "parameters": {
-              "additionalProperties": false,
-              "properties": {
-                "arguments": {
-                  "description": "Arguments object matching the discovered tool schema.",
-                  "type": "object",
-                },
-                "name": {
-                  "description": "Exact discovered tool name.",
+                "cwd": {
+                  "description": "Working directory.",
                   "minLength": 1,
                   "type": "string",
                 },
-              },
-              "required": [
-                "name",
-                "arguments",
-              ],
-              "type": "object",
-            },
-          },
-          "type": "function",
-        },
-        {
-          "function": {
-            "description": "Read a file with L1: line numbers (default 2000 lines / 50 KiB).",
-            "name": "read_file",
-            "parameters": {
-              "additionalProperties": false,
-              "properties": {
-                "limit": {
-                  "default": 2000,
-                  "description": "Max lines (default 2000).",
+                "timeout": {
+                  "default": 60000,
+                  "description": "Timeout ms (default 60000).",
                   "type": "number",
                 },
-                "offset": {
-                  "description": "1-based start line (default 1).",
-                  "type": "number",
-                },
-                "path": {
-                  "description": "Workspace-relative path.",
-                  "minLength": 1,
-                  "type": "string",
-                },
               },
               "required": [
-                "path",
-              ],
-              "type": "object",
-            },
-          },
-          "type": "function",
-        },
-        {
-          "function": {
-            "description": "Discover deferred built-in and MCP tools by capability or name. Invoke discovered tools via call_tool.",
-            "name": "tool_search",
-            "parameters": {
-              "additionalProperties": false,
-              "properties": {
-                "limit": {
-                  "default": 5,
-                  "description": "Maximum tools to return (1..8, default 5).",
-                  "maximum": 8,
-                  "minimum": 1,
-                  "type": "integer",
-                },
-                "query": {
-                  "description": "Capability or tool keywords (e.g. "git commit", "code navigation").",
-                  "minLength": 1,
-                  "type": "string",
-                },
-              },
-              "required": [
-                "query",
+                "command",
               ],
               "type": "object",
             },
@@ -689,61 +411,29 @@ exports[`provider wire parity frozen before adapter extraction > openai_chat / o
       "tools": [
         {
           "function": {
-            "description": "Apply multi-file "*** Begin Patch" / "*** End Patch" edits ("*** Add/Update/Delete File:", "*** Move to:", "@@" hunks).",
-            "name": "apply_patch",
+            "description": "Execute a shell command (starts in the workspace root; cwd and env persist across calls). Use for rg, find, git, builds, and tests.",
+            "name": "run_command",
             "parameters": {
               "additionalProperties": false,
               "properties": {
-                "patch": {
-                  "description": "Patch text (" " context, "-" removal, "+" addition).",
+                "command": {
+                  "description": "Shell command.",
                   "minLength": 1,
                   "type": "string",
                 },
-              },
-              "required": [
-                "patch",
-              ],
-              "type": "object",
-            },
-            "strict": true,
-          },
-          "type": "function",
-        },
-        {
-          "function": {
-            "description": "Invoke a deferred or MCP tool discovered via tool_search with its exact name and structured arguments object.",
-            "name": "call_tool",
-            "parameters": {
-              "additionalProperties": false,
-              "properties": {
-                "arguments": {
-                  "description": "Arguments object matching the discovered tool schema.",
-                  "type": "object",
+                "cwd": {
+                  "anyOf": [
+                    {
+                      "minLength": 1,
+                      "type": "string",
+                    },
+                    {
+                      "type": "null",
+                    },
+                  ],
+                  "description": "Working directory.",
                 },
-                "name": {
-                  "description": "Exact discovered tool name.",
-                  "minLength": 1,
-                  "type": "string",
-                },
-              },
-              "required": [
-                "name",
-                "arguments",
-              ],
-              "type": "object",
-            },
-            "strict": false,
-          },
-          "type": "function",
-        },
-        {
-          "function": {
-            "description": "Read a file with L1: line numbers (default 2000 lines / 50 KiB).",
-            "name": "read_file",
-            "parameters": {
-              "additionalProperties": false,
-              "properties": {
-                "limit": {
+                "timeout": {
                   "anyOf": [
                     {
                       "type": "number",
@@ -752,65 +442,13 @@ exports[`provider wire parity frozen before adapter extraction > openai_chat / o
                       "type": "null",
                     },
                   ],
-                  "description": "Max lines (default 2000).",
-                },
-                "offset": {
-                  "anyOf": [
-                    {
-                      "type": "number",
-                    },
-                    {
-                      "type": "null",
-                    },
-                  ],
-                  "description": "1-based start line (default 1).",
-                },
-                "path": {
-                  "description": "Workspace-relative path.",
-                  "minLength": 1,
-                  "type": "string",
+                  "description": "Timeout ms (default 60000).",
                 },
               },
               "required": [
-                "path",
-                "offset",
-                "limit",
-              ],
-              "type": "object",
-            },
-            "strict": true,
-          },
-          "type": "function",
-        },
-        {
-          "function": {
-            "description": "Discover deferred built-in and MCP tools by capability or name. Invoke discovered tools via call_tool.",
-            "name": "tool_search",
-            "parameters": {
-              "additionalProperties": false,
-              "properties": {
-                "limit": {
-                  "anyOf": [
-                    {
-                      "maximum": 8,
-                      "minimum": 1,
-                      "type": "integer",
-                    },
-                    {
-                      "type": "null",
-                    },
-                  ],
-                  "description": "Maximum tools to return (1..8, default 5).",
-                },
-                "query": {
-                  "description": "Capability or tool keywords (e.g. "git commit", "code navigation").",
-                  "minLength": 1,
-                  "type": "string",
-                },
-              },
-              "required": [
-                "query",
-                "limit",
+                "command",
+                "cwd",
+                "timeout",
               ],
               "type": "object",
             },
@@ -891,103 +529,29 @@ exports[`provider wire parity frozen before adapter extraction > openai_chat / o
       "tools": [
         {
           "function": {
-            "description": "Apply multi-file "*** Begin Patch" / "*** End Patch" edits ("*** Add/Update/Delete File:", "*** Move to:", "@@" hunks).",
-            "name": "apply_patch",
+            "description": "Execute a shell command (starts in the workspace root; cwd and env persist across calls). Use for rg, find, git, builds, and tests.",
+            "name": "run_command",
             "parameters": {
               "additionalProperties": false,
               "properties": {
-                "patch": {
-                  "description": "Patch text (" " context, "-" removal, "+" addition).",
+                "command": {
+                  "description": "Shell command.",
                   "minLength": 1,
                   "type": "string",
                 },
-              },
-              "required": [
-                "patch",
-              ],
-              "type": "object",
-            },
-          },
-          "type": "function",
-        },
-        {
-          "function": {
-            "description": "Invoke a deferred or MCP tool discovered via tool_search with its exact name and structured arguments object.",
-            "name": "call_tool",
-            "parameters": {
-              "additionalProperties": false,
-              "properties": {
-                "arguments": {
-                  "description": "Arguments object matching the discovered tool schema.",
-                  "type": "object",
-                },
-                "name": {
-                  "description": "Exact discovered tool name.",
+                "cwd": {
+                  "description": "Working directory.",
                   "minLength": 1,
                   "type": "string",
                 },
-              },
-              "required": [
-                "name",
-                "arguments",
-              ],
-              "type": "object",
-            },
-          },
-          "type": "function",
-        },
-        {
-          "function": {
-            "description": "Read a file with L1: line numbers (default 2000 lines / 50 KiB).",
-            "name": "read_file",
-            "parameters": {
-              "additionalProperties": false,
-              "properties": {
-                "limit": {
-                  "default": 2000,
-                  "description": "Max lines (default 2000).",
+                "timeout": {
+                  "default": 60000,
+                  "description": "Timeout ms (default 60000).",
                   "type": "number",
                 },
-                "offset": {
-                  "description": "1-based start line (default 1).",
-                  "type": "number",
-                },
-                "path": {
-                  "description": "Workspace-relative path.",
-                  "minLength": 1,
-                  "type": "string",
-                },
               },
               "required": [
-                "path",
-              ],
-              "type": "object",
-            },
-          },
-          "type": "function",
-        },
-        {
-          "function": {
-            "description": "Discover deferred built-in and MCP tools by capability or name. Invoke discovered tools via call_tool.",
-            "name": "tool_search",
-            "parameters": {
-              "additionalProperties": false,
-              "properties": {
-                "limit": {
-                  "default": 5,
-                  "description": "Maximum tools to return (1..8, default 5).",
-                  "maximum": 8,
-                  "minimum": 1,
-                  "type": "integer",
-                },
-                "query": {
-                  "description": "Capability or tool keywords (e.g. "git commit", "code navigation").",
-                  "minLength": 1,
-                  "type": "string",
-                },
-              },
-              "required": [
-                "query",
+                "command",
               ],
               "type": "object",
             },
@@ -1001,7 +565,7 @@ exports[`provider wire parity frozen before adapter extraction > openai_chat / o
       "Content-Type": "application/json",
       "HTTP-Referer": "https://fluxagent.dev",
       "User-Agent": "fluxagent-cli/1.0.1 (platform; arch)",
-      "X-Title": "FluxAgent",
+      "X-Title": "KaiLoong Harness",
       "originator": "fluxagent_cli",
       "x-app": "fluxagent-cli",
       "x-client-app": "fluxagent-cli",
@@ -1056,57 +620,29 @@ exports[`provider wire parity frozen before adapter extraction > openai_response
       "tool_choice": "auto",
       "tools": [
         {
-          "description": "Apply multi-file "*** Begin Patch" / "*** End Patch" edits ("*** Add/Update/Delete File:", "*** Move to:", "@@" hunks).",
-          "name": "apply_patch",
+          "description": "Execute a shell command (starts in the workspace root; cwd and env persist across calls). Use for rg, find, git, builds, and tests.",
+          "name": "run_command",
           "parameters": {
             "additionalProperties": false,
             "properties": {
-              "patch": {
-                "description": "Patch text (" " context, "-" removal, "+" addition).",
+              "command": {
+                "description": "Shell command.",
                 "minLength": 1,
                 "type": "string",
               },
-            },
-            "required": [
-              "patch",
-            ],
-            "type": "object",
-          },
-          "strict": true,
-          "type": "function",
-        },
-        {
-          "description": "Invoke a deferred or MCP tool discovered via tool_search with its exact name and structured arguments object.",
-          "name": "call_tool",
-          "parameters": {
-            "additionalProperties": false,
-            "properties": {
-              "arguments": {
-                "description": "Arguments object matching the discovered tool schema.",
-                "type": "object",
+              "cwd": {
+                "anyOf": [
+                  {
+                    "minLength": 1,
+                    "type": "string",
+                  },
+                  {
+                    "type": "null",
+                  },
+                ],
+                "description": "Working directory.",
               },
-              "name": {
-                "description": "Exact discovered tool name.",
-                "minLength": 1,
-                "type": "string",
-              },
-            },
-            "required": [
-              "name",
-              "arguments",
-            ],
-            "type": "object",
-          },
-          "strict": false,
-          "type": "function",
-        },
-        {
-          "description": "Read a file with L1: line numbers (default 2000 lines / 50 KiB).",
-          "name": "read_file",
-          "parameters": {
-            "additionalProperties": false,
-            "properties": {
-              "limit": {
+              "timeout": {
                 "anyOf": [
                   {
                     "type": "number",
@@ -1115,63 +651,13 @@ exports[`provider wire parity frozen before adapter extraction > openai_response
                     "type": "null",
                   },
                 ],
-                "description": "Max lines (default 2000).",
-              },
-              "offset": {
-                "anyOf": [
-                  {
-                    "type": "number",
-                  },
-                  {
-                    "type": "null",
-                  },
-                ],
-                "description": "1-based start line (default 1).",
-              },
-              "path": {
-                "description": "Workspace-relative path.",
-                "minLength": 1,
-                "type": "string",
+                "description": "Timeout ms (default 60000).",
               },
             },
             "required": [
-              "path",
-              "offset",
-              "limit",
-            ],
-            "type": "object",
-          },
-          "strict": true,
-          "type": "function",
-        },
-        {
-          "description": "Discover deferred built-in and MCP tools by capability or name. Invoke discovered tools via call_tool.",
-          "name": "tool_search",
-          "parameters": {
-            "additionalProperties": false,
-            "properties": {
-              "limit": {
-                "anyOf": [
-                  {
-                    "maximum": 8,
-                    "minimum": 1,
-                    "type": "integer",
-                  },
-                  {
-                    "type": "null",
-                  },
-                ],
-                "description": "Maximum tools to return (1..8, default 5).",
-              },
-              "query": {
-                "description": "Capability or tool keywords (e.g. "git commit", "code navigation").",
-                "minLength": 1,
-                "type": "string",
-              },
-            },
-            "required": [
-              "query",
-              "limit",
+              "command",
+              "cwd",
+              "timeout",
             ],
             "type": "object",
           },
@@ -1225,7 +711,7 @@ exports[`provider wire parity frozen before adapter extraction > openai_response
       "instructions": "fixture system",
       "max_output_tokens": 4096,
       "model": "gpt-6.2-astra",
-      "parallel_tool_calls": false,
+      "parallel_tool_calls": true,
       "reasoning": {
         "effort": "high",
         "summary": "detailed",
@@ -1238,46 +724,29 @@ exports[`provider wire parity frozen before adapter extraction > openai_response
       "tool_choice": "auto",
       "tools": [
         {
-          "description": "Apply multi-file "*** Begin Patch" / "*** End Patch" edits ("*** Add/Update/Delete File:", "*** Move to:", "@@" hunks).
-Pass the literal patch text. Do not wrap it in JSON or a code fence.",
-          "format": {
-            "type": "text",
-          },
-          "name": "apply_patch",
-          "type": "custom",
-        },
-        {
-          "description": "Invoke a deferred or MCP tool discovered via tool_search with its exact name and structured arguments object.",
-          "name": "call_tool",
+          "description": "Execute a shell command (starts in the workspace root; cwd and env persist across calls). Use for rg, find, git, builds, and tests.",
+          "name": "run_command",
           "parameters": {
             "additionalProperties": false,
             "properties": {
-              "arguments": {
-                "description": "Arguments object matching the discovered tool schema.",
-                "type": "object",
-              },
-              "name": {
-                "description": "Exact discovered tool name.",
+              "command": {
+                "description": "Shell command.",
                 "minLength": 1,
                 "type": "string",
               },
-            },
-            "required": [
-              "name",
-              "arguments",
-            ],
-            "type": "object",
-          },
-          "strict": false,
-          "type": "function",
-        },
-        {
-          "description": "Read a file with L1: line numbers (default 2000 lines / 50 KiB).",
-          "name": "read_file",
-          "parameters": {
-            "additionalProperties": false,
-            "properties": {
-              "limit": {
+              "cwd": {
+                "anyOf": [
+                  {
+                    "minLength": 1,
+                    "type": "string",
+                  },
+                  {
+                    "type": "null",
+                  },
+                ],
+                "description": "Working directory.",
+              },
+              "timeout": {
                 "anyOf": [
                   {
                     "type": "number",
@@ -1286,63 +755,13 @@ Pass the literal patch text. Do not wrap it in JSON or a code fence.",
                     "type": "null",
                   },
                 ],
-                "description": "Max lines (default 2000).",
-              },
-              "offset": {
-                "anyOf": [
-                  {
-                    "type": "number",
-                  },
-                  {
-                    "type": "null",
-                  },
-                ],
-                "description": "1-based start line (default 1).",
-              },
-              "path": {
-                "description": "Workspace-relative path.",
-                "minLength": 1,
-                "type": "string",
+                "description": "Timeout ms (default 60000).",
               },
             },
             "required": [
-              "path",
-              "offset",
-              "limit",
-            ],
-            "type": "object",
-          },
-          "strict": true,
-          "type": "function",
-        },
-        {
-          "description": "Discover deferred built-in and MCP tools by capability or name. Invoke discovered tools via call_tool.",
-          "name": "tool_search",
-          "parameters": {
-            "additionalProperties": false,
-            "properties": {
-              "limit": {
-                "anyOf": [
-                  {
-                    "maximum": 8,
-                    "minimum": 1,
-                    "type": "integer",
-                  },
-                  {
-                    "type": "null",
-                  },
-                ],
-                "description": "Maximum tools to return (1..8, default 5).",
-              },
-              "query": {
-                "description": "Capability or tool keywords (e.g. "git commit", "code navigation").",
-                "minLength": 1,
-                "type": "string",
-              },
-            },
-            "required": [
-              "query",
-              "limit",
+              "command",
+              "cwd",
+              "timeout",
             ],
             "type": "object",
           },

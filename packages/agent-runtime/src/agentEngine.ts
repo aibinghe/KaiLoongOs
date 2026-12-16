@@ -25,6 +25,13 @@ import type {
 import type { RuntimeTask, RuntimeTaskEvent } from '@fluxos/contracts/runtimeTaskTypes'
 import { normalizeSandboxConfig } from '@fluxos/contracts/sandboxTypes'
 import type {
+  ForkSessionOptionsV3,
+  ForkSessionResultV3,
+  SessionLineageV3,
+  SessionTreeBridge,
+  SessionTreeSnapshotV3,
+} from '@fluxos/contracts/sessionTreeTypes'
+import type {
   AgentStateProvider,
   APIConfig,
   APIModel,
@@ -300,6 +307,7 @@ export class AgentEngine {
   private recordUserRuntimeContext?: (turnId: string, runtimeContext: string) => void
   private commitContextCheckpoint?: (commit: ContextCompactionCommit) => void
   private modelRequestGuard?: () => void
+  private sessionTree: SessionTreeBridge | null = null
 
   private readonly gitController: GitController
   private readonly workspaceFileTools: WorkspaceFileTools
@@ -1101,6 +1109,36 @@ export class AgentEngine {
     return { rewound: true, keptTurns, removedTurns }
   }
 
+  attachSessionTree(tree: SessionTreeBridge | null): void {
+    this.sessionTree = tree
+    if (!tree) return
+    const existingTurns = this.getFullConversationTurns()
+    if (tree.getSnapshot().totalEntries === 0 && existingTurns.some(turn => turn.role !== 'system')) {
+      tree.seedFromLinearTurns(existingTurns)
+    }
+  }
+
+  getSessionTreeSnapshot(): SessionTreeSnapshotV3 | null {
+    return this.sessionTree ? this.sessionTree.getSnapshot() : null
+  }
+
+  getSessionLineage(): SessionLineageV3 | null {
+    return this.sessionTree ? this.sessionTree.getLineage() : null
+  }
+
+  forkSessionToNew(options: ForkSessionOptionsV3): ForkSessionResultV3 {
+    const tree = this.requireSessionTree()
+    tree.syncLinearTurns(this.getFullConversationTurns())
+    return tree.forkToNewSession(options)
+  }
+
+  private requireSessionTree(): SessionTreeBridge {
+    if (!this.sessionTree) {
+      throw new Error('No session tree is attached to AgentEngine')
+    }
+    return this.sessionTree
+  }
+
   setDisabledTools(toolNames: string[]): void {
     this.disabledToolNames = new Set(toolNames)
     this.config.disabledTools = toolNames
@@ -1125,13 +1163,23 @@ export class AgentEngine {
     }
     if (this.config.capabilityProfile === 'read-only') {
       for (const tool of [...getToolsForMode('vibe'), ...(this.mcpClient ? getMcpAgentTools(this.mcpClient) : [])]) {
-        if (!tool.isReadOnly && !(this.config.mode === 'plan' && tool.name === 'spawn_agent')) {
+        if (!tool.isReadOnly && tool.name !== 'run_command') {
           disabledTools.add(tool.name)
         }
       }
     }
     if (!this.orchestration.canSpawn() || getAvailableAgentTypes(this.agentRegistry).length === 0) {
-      disabledTools.add('spawn_agent')
+      disabledTools.add('agent')
+    }
+    const hasDeferredBuiltins = getToolsForMode('vibe').some(
+      tool => tool.access.exposure === 'deferred' && !disabledTools.has(tool.name),
+    )
+    const hasMcpTools = Boolean(
+      this.mcpClient && getMcpAgentTools(this.mcpClient).some(tool => !disabledTools.has(tool.name)),
+    )
+    if (!hasDeferredBuiltins && !hasMcpTools) {
+      disabledTools.add('tool_search')
+      disabledTools.add('call_tool')
     }
     return [...disabledTools]
   }
@@ -1153,7 +1201,7 @@ export class AgentEngine {
         toolCallId: tc.id,
         name: tc.name,
         ...(tc.operationIdentity ? { operationIdentity: structuredClone(tc.operationIdentity) } : {}),
-        output: tc.name === 'spawn_agent'
+        output: tc.name === 'agent' && tc.arguments.action === 'spawn'
           ? '[Delegated subtask to child agent]'
           : '[Completed in parent turn]',
         isError: false,
@@ -1543,7 +1591,7 @@ export class AgentEngine {
         const identicalToolFailures = new Map<string, number>()
         const identicalReadCalls = new Map<string, number>()
         const isStaticReadOnlyTool = (name: string): boolean => {
-          if (name === 'read_terminal' || name === 'list_terminals' || name === 'wait_agents') return false
+          if (name === 'terminal' || name === 'agent') return false
           return this.resolveToolDefinition(name)?.isReadOnly === true
         }
         let stopHookContinuations = 0
@@ -2296,20 +2344,77 @@ export class AgentEngine {
     toolCallId: string,
     operationSignal = this.runControl.getOperationSignal(),
   ): Promise<ToolDispatchOutput> {
-    if (this.orchestration.handles(name)) return this.orchestration.dispatchTool(name, args, operationSignal)
-    if (this.orchestration.handlesSwarmTool(name)) {
-      return this.orchestration.dispatchSwarmTool(name, args, this.config.conversationId, operationSignal)
-    }
     const basePath = this.stateProvider.getWorkspace()?.path || ''
 
-    const taskResult = dispatchTaskTool(name, args, {
-      taskManager: this.taskManager,
-      emitTaskSystem: creation => this.emitTaskSystem(creation),
-      emitActiveTask: () => this.emit({ type: 'active:task', context: this.taskManager.getActiveTaskContext() }),
-    })
-    if (taskResult !== undefined) return taskResult
+    if (name === 'terminal') {
+      const action = String(args.action ?? '')
+      const mapped = action === 'read' ? 'read_terminal'
+        : action === 'write' ? 'write_terminal'
+        : action === 'kill' ? 'kill_terminal'
+        : action === 'list' ? 'list_terminals'
+        : ''
+      if (!mapped) return { isError: true, errorKind: 'validation', output: `Invalid terminal action: ${action}` }
+      const { action: _a, ...rest } = args
+      return this.commandTerminalTools.dispatch(mapped, rest, basePath, operationSignal, toolCallId)
+    }
+    if (name === 'web') {
+      const action = String(args.action ?? '')
+      const mapped = action === 'search' ? 'web_search' : action === 'fetch' ? 'web_fetch' : ''
+      if (!mapped) return { isError: true, errorKind: 'validation', output: `Invalid web action: ${action}` }
+      const { action: _a, ...rest } = args
+      return this.extensionTools.dispatch(mapped, rest, toolCallId, basePath, operationSignal)
+    }
+    if (name === 'memory') {
+      const action = String(args.action ?? '')
+      const mapped = action === 'list' ? 'list_memories'
+        : action === 'remember' ? 'remember'
+        : action === 'forget' ? 'forget'
+        : action === 'search_history' ? 'search_history'
+        : action === 'read_history' ? 'read_history'
+        : ''
+      if (!mapped) return { isError: true, errorKind: 'validation', output: `Invalid memory action: ${action}` }
+      const { action: _a, ...rest } = args
+      return this.extensionTools.dispatch(mapped, rest, toolCallId, basePath, operationSignal)
+    }
+    if (name === 'tasks') {
+      const action = String(args.action ?? '')
+      const mapped = action === 'create' ? 'create_tasks'
+        : action === 'update' ? 'update_task'
+        : action === 'list' ? 'list_tasks'
+        : action === 'add_dependency' ? 'add_task_dependency'
+        : action === 'remove_dependency' ? 'remove_task_dependency'
+        : ''
+      if (!mapped) return { isError: true, errorKind: 'validation', output: `Invalid tasks action: ${action}` }
+      const { action: _a, ...rest } = args
+      if (action === 'create' && Array.isArray(rest.tasks)) {
+        rest.tasks = rest.tasks.map(task => ({
+          ...task,
+          description: task.description || task.title,
+          priority: task.priority ?? 'medium',
+        }))
+      }
+      const taskResult = dispatchTaskTool(mapped, rest, {
+        taskManager: this.taskManager,
+        emitTaskSystem: creation => this.emitTaskSystem(creation),
+        emitActiveTask: () => this.emit({ type: 'active:task', context: this.taskManager.getActiveTaskContext() }),
+      })
+      if (taskResult !== undefined) return taskResult
+      return { isError: true, errorKind: 'execution', output: `Task action failed: ${action}` }
+    }
+    if (name === 'agent') {
+      const action = String(args.action ?? '')
+      const mapped = action === 'spawn' ? 'spawn_agent'
+        : action === 'wait' ? 'wait_agents'
+        : action === 'list' ? 'list_agents'
+        : action === 'read' ? 'read_agent'
+        : action === 'message' ? 'send_agent_message'
+        : action === 'close' ? 'close_agent'
+        : ''
+      if (!mapped) return { isError: true, errorKind: 'validation', output: `Invalid agent action: ${action}` }
+      const { action: _a, ...rest } = args
+      return this.orchestration.dispatchTool(mapped, rest, operationSignal)
+    }
 
-    if (this.gitController.handles(name)) return this.gitController.dispatchGitTool(name, args, basePath)
     if (this.workspaceFileTools.handles(name)) return this.workspaceFileTools.dispatch(name, args, toolCallId, basePath, operationSignal)
     if (this.commandTerminalTools.handles(name)) return this.commandTerminalTools.dispatch(name, args, basePath, operationSignal, toolCallId)
     return this.extensionTools.dispatch(name, args, toolCallId, basePath, operationSignal)
@@ -2387,7 +2492,7 @@ export class AgentEngine {
   }
 
   private isReadAfterWriteSensitiveToolCall(toolCall: ToolCall): boolean {
-    return ['read_file', 'list_directory', 'search_files', 'search_content'].includes(toolCall.name)
+    return ['read_file', 'code_navigation'].includes(toolCall.name)
   }
 
   private partitionToolCalls(toolCalls: ToolCall[]): ToolCallBatch[] {
@@ -2466,6 +2571,9 @@ export class AgentEngine {
   }
 
   private emit(event: AgentEventType): void {
+    if (this.sessionTree && (event.type === 'turn:complete' || event.type === 'session:complete')) {
+      this.sessionTree.syncLinearTurns(this.getFullConversationTurns())
+    }
     this.events.emit(event)
   }
 }

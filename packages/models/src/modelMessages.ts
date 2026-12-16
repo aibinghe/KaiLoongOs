@@ -36,7 +36,7 @@ export function formatToolResultForModel(result: ToolResult, _quoteOutput?: Quot
   const outputSource = result.outputSource as { truncated?: boolean; spillPath?: string } | undefined
   if (outputSource?.truncated && outputSource.spillPath && !rawBody.includes(outputSource.spillPath)) {
     lines.push(
-      `(Full output saved to: ${outputSource.spillPath}. Use search_content or read_file with offset/limit on this path to inspect.)`,
+      `(Full output saved to: ${outputSource.spillPath}. Use read_file with offset/limit on this path to inspect.)`,
     )
   }
 

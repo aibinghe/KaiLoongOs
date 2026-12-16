@@ -38,7 +38,7 @@ describe('operation identity across canonical ID normalization', () => {
     }
     append('first', 'run.started', { objective: 'Fixture' })
     for (const id of ['first', 'second']) {
-      const call: ToolCall = { id: 'provider-repeated', name: 'write_file', arguments: { path: id, content: id } }
+      const call: ToolCall = { id: 'provider-repeated', name: 'write_file', arguments: { path: id, content: `${id}\n` } }
       const turn: AgentTurn = { id, role: 'assistant', content: '', timestamp: events.length + 1, toolCalls: [call] }
       runtime.engine.getSession().turns.push(turn)
       const result = await execute(call)
@@ -70,7 +70,7 @@ describe('operation identity across canonical ID normalization', () => {
       config: { provider: 'custom', apiKey: 'fixture', baseUrl: 'http://fixture.invalid', model: 'fixture', contextWindow: 100_000, maxTokens: 4096 } })
     runtimes.push(runtime)
     const execute = (runtime.engine as unknown as { executeSingleTool(tc: ToolCall): Promise<ToolResult> }).executeSingleTool.bind(runtime.engine)
-    const call: ToolCall = { id: 'provider-call', name: 'write_file', arguments: { path: 'target', content: 'agent version' } }
+    const call: ToolCall = { id: 'provider-call', name: 'write_file', arguments: { path: 'target', content: 'agent version\n' } }
     const turn = { id: 'assistant-turn', role: 'assistant' as const, content: '', timestamp: 1, toolCalls: [call] }
     runtime.engine.getSession().turns.push(turn)
     const result = await execute(call)

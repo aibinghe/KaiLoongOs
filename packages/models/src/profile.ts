@@ -106,7 +106,7 @@ export function loadProfile(): FluxAgentProfile {
     return normalizeProfile(raw)
   } catch (error) {
     const backupPath = quarantineCorruptFileSync(file)
-    console.warn(`FluxAgent preserved an invalid profile file at ${backupPath}: ${error instanceof Error ? error.message : String(error)}`)
+    console.warn(`KaiLoong Harness preserved an invalid profile file at ${backupPath}: ${error instanceof Error ? error.message : String(error)}`)
     const recovered = normalizeProfile({ ...DEFAULT_PROFILE, updatedAt: new Date().toISOString() })
     writeFileAtomicSync(file, JSON.stringify(recovered, null, 2), 0o600)
     return recovered
@@ -143,30 +143,32 @@ function outputLanguageInstruction(profile: FluxAgentProfile): string {
     case 'custom':
       return profile.customAiOutputLanguage
         ? `Respond in this user-configured language/style: ${profile.customAiOutputLanguage}. Keep code identifiers, commands, API names, and file paths exact.`
-        : 'Match the user language because no custom output language was provided.'
+        : ''
     case 'follow-user':
     default:
-      return 'Match the user language. If the conversation mixes languages, follow the latest user message for user-visible prose.'
+      return ''
   }
 }
 
 export function buildProfileSystemPromptSection(profileValue: unknown): string {
   const profile = normalizeProfile(profileValue)
+  const languageInstruction = outputLanguageInstruction(profile)
   const customPersonaPrompt = profile.defaultPersonaId === 'custom' ? profile.customPersonaPrompt.trim() : ''
   const customInstructions = profile.customInstructions.trim()
-  const lines = [
-    '<fluxagent_profile>',
-    `<output_language>${outputLanguageInstruction(profile)}</output_language>`,
-  ]
+  const inner: string[] = []
+
+  if (languageInstruction) {
+    inner.push(`<output_language>${languageInstruction}</output_language>`)
+  }
 
   if (customPersonaPrompt) {
-    lines.push('<persona id="custom">', customPersonaPrompt, '</persona>')
+    inner.push('<persona id="custom">', customPersonaPrompt, '</persona>')
   }
 
   if (customInstructions) {
-    lines.push('<custom_user_instructions>', customInstructions, '</custom_user_instructions>')
+    inner.push('<custom_user_instructions>', customInstructions, '</custom_user_instructions>')
   }
 
-  lines.push('</fluxagent_profile>')
-  return lines.join('\n')
+  if (inner.length === 0) return ''
+  return ['<fluxagent_profile>', ...inner, '</fluxagent_profile>'].join('\n')
 }

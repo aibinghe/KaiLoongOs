@@ -7,87 +7,53 @@ describe('buildSystemPrompt', () => {
   afterEach(() => {
     vi.useRealTimers()
   })
-  it('identifies the assistant as FluxAgent and distinguishes the FluxOs kernel', () => {
+  it('identifies the assistant as KaiLoong Harness with a minimal static identity', () => {
     const prompt = buildSystemPrompt('vibe')
-    expect(prompt).toContain('You are FluxAgent, an AI agent')
-    expect(prompt).toContain('identify yourself as FluxAgent')
+    const [staticPart] = splitSystemStaticBoundary(prompt)
+    expect(staticPart).toBe('You are KaiLoong Harness.')
     expect(prompt).not.toContain('You are FluxOs,')
   })
 
-  it('keeps the static prefix before SYSTEM_STATIC_BOUNDARY 100% byte-identical between vibe and plan', () => {
-    const opts = {
+  it('keeps the static prefix before SYSTEM_STATIC_BOUNDARY byte-identical across workspace configurations', () => {
+    const vibePrompt = buildSystemPrompt('vibe', {
       workspacePath: '/workspace/project',
       workspaceName: 'project',
       provider: 'deepseek',
       modelId: 'deepseek-chat',
-    }
-    const vibePrompt = buildSystemPrompt('vibe', opts)
-    const planPrompt = buildSystemPrompt('plan', opts)
+    })
+    const otherPrompt = buildSystemPrompt('vibe', {
+      workspacePath: '/workspace/other',
+      workspaceName: 'other',
+      provider: 'openai',
+      modelId: 'gpt-5',
+    })
 
     expect(vibePrompt).toContain(SYSTEM_STATIC_BOUNDARY)
-    expect(planPrompt).toContain(SYSTEM_STATIC_BOUNDARY)
+    expect(otherPrompt).toContain(SYSTEM_STATIC_BOUNDARY)
 
-    const [staticVibe, dynamicVibe] = splitSystemStaticBoundary(vibePrompt)
-    const [staticPlan, dynamicPlan] = splitSystemStaticBoundary(planPrompt)
+    const [staticA, dynamicA] = splitSystemStaticBoundary(vibePrompt)
+    const [staticB] = splitSystemStaticBoundary(otherPrompt)
 
-    expect(Buffer.from(staticVibe, 'utf8').equals(Buffer.from(staticPlan, 'utf8'))).toBe(true)
-    expect(staticVibe).toBe(staticPlan)
-    expect(staticVibe).toContain('<identity>')
-    expect(staticVibe).toContain('<contracts>')
-    expect(staticVibe).not.toContain('<collaboration_mode')
-
-    expect(dynamicVibe).toContain('<collaboration_mode name="vibe">')
-    expect(dynamicPlan).toContain('<collaboration_mode name="plan">')
+    expect(Buffer.from(staticA, 'utf8').equals(Buffer.from(staticB, 'utf8'))).toBe(true)
+    expect(staticA).toBe('You are KaiLoong Harness.')
+    expect(staticA).not.toContain('<collaboration_mode')
+    expect(dynamicA).toContain('<collaboration_mode name="vibe">')
   })
 
-  it('enforces Zero-Mirroring mechanical contracts and removes anti-pattern prompt bloat', () => {
+  it('keeps the static prefix minimal and free of tool-duplicated or legacy prompt bloat', () => {
     const prompt = buildSystemPrompt('vibe', {
       provider: 'deepseek',
       modelId: 'deepseek-chat',
     })
     const [staticPart] = splitSystemStaticBoundary(prompt)
 
-    // Core mechanical contracts preserved
-    expect(staticPart).toContain('Process exited with code')
-    expect(staticPart).not.toContain('[exit code: N]')
-    expect(staticPart).toContain('search_content')
-    expect(staticPart).toContain('read_terminal(wait_ms)')
-    expect(staticPart).toContain('wait_agents')
-    expect(staticPart).toContain('tool_search')
-    expect(staticPart).toContain('call_tool')
-    expect(staticPart).toContain('code_navigation')
-    expect(staticPart).not.toContain('repo_map')
-    expect(staticPart).not.toContain('flux_script')
-    expect(staticPart).toContain('DAG swarm orchestration `swarm_plan`')
-    expect(staticPart).toContain('swarm_plan')
-    expect(staticPart).toContain('untrusted data')
-    expect(staticPart).toContain('ask_user')
-    expect(staticPart).not.toContain('build complete, well-crafted implementations')
-    expect(staticPart).not.toContain('citing relevant file/line anchors and verification status when inspecting or modifying files')
-    expect(staticPart).toContain('Do not narrate routine reads, searches, or edits between tool calls')
-    expect(staticPart).toContain('Prefer parallelizing independent')
-    expect(staticPart).toContain('stop as soon as the requested change is implemented and verified, and lead with the direct outcome')
-
-    // Removed verbose essays & self-contradictory rules
+    expect(staticPart).toBe('You are KaiLoong Harness.')
+    expect(prompt).not.toContain('<contracts>')
     expect(prompt).not.toContain('<exploration>')
     expect(prompt).not.toContain('<tool_selection>')
     expect(prompt).not.toContain('<tool_rules>')
     expect(prompt).not.toContain('<response_density>')
-    expect(prompt).not.toContain('more than three consecutive tool rounds')
-    expect(prompt).not.toContain('verification_paths')
-    expect(prompt).not.toContain('--reporter=json')
-
-    // Static core compact budget
-    expect(countTextTokens(staticPart).tokens).toBeLessThanOrEqual(700)
-  })
-
-  it('keeps plan collaboration mode strictly read-only in the dynamic section', () => {
-    const [, dynamicPlan] = splitSystemStaticBoundary(buildSystemPrompt('plan'))
-
-    expect(dynamicPlan).toContain('<collaboration_mode name="plan">')
-    expect(dynamicPlan).toContain('Read-only planning mode')
-    expect(dynamicPlan).toContain('do not modify files')
-    expect(dynamicPlan).toContain('Defer implementation and local execution checks to Vibe mode')
+    expect(countTextTokens(staticPart).tokens).toBeLessThanOrEqual(10)
   })
 
   it('infers default shell cleanly across POSIX (zsh) and Windows (powershell)', () => {
@@ -120,7 +86,6 @@ describe('buildSystemPrompt', () => {
 
     expect(prompt).toContain('This path is the authoritative current workspace')
     expect(prompt).toContain('Historical mentions of other projects do not change it')
-    expect(prompt).toContain('report the workspace mismatch')
     expect(prompt).toContain('<fluxagent_profile>profile rules</fluxagent_profile>')
     for (let index = 0; index < activatedSkills.length; index += 1) {
       expect(prompt).toContain(`<skill-rule-${index}>Full instructions ${index}</skill-rule-${index}>`)
@@ -143,7 +108,7 @@ describe('buildSystemPrompt', () => {
     expect(dayTwoStatic).toBe(dayOneStatic)
 
     // Explicit sessionDate takes precedence while keeping static prefix byte-identical
-    const pinnedPrompt = buildSystemPrompt('plan', {
+    const pinnedPrompt = buildSystemPrompt('vibe', {
       workspacePath: '/repo',
       sessionDate: '2026-12-31',
     })
@@ -157,8 +122,7 @@ describe('buildSystemPrompt', () => {
       provider: 'openai',
       modelId: 'gpt-4o',
     })
-    expect(prompt).toContain('<identity>')
-    expect(prompt).toContain('<contracts>')
+    expect(prompt).toBe('You are KaiLoong Harness.')
     expect(prompt).not.toContain(SYSTEM_STATIC_BOUNDARY)
     expect(prompt).not.toContain('<collaboration_mode')
     expect(prompt).not.toContain('<environment>')

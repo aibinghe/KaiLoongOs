@@ -63,7 +63,7 @@ describe('subagent registry isolation', () => {
       label: 'Reviewer',
       modelTier: 'balanced',
       thinking: 'high',
-      allowedTools: ['read_file', 'search_content', 'search_files', 'list_directory', 'code_navigation'],
+      allowedTools: ['read_file', 'tool_search', 'call_tool'],
     })
     expect(reviewer.systemPrompt).toMatch(/line/i)
 

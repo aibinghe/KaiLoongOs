@@ -44,7 +44,7 @@ describe('provider wire parity frozen before adapter extraction', () => {
       return { success: true, data: '' }
     })
     const engine = new AgentEngine({ mode: 'vibe', workspacePath: '/fixture/workspace', gitEnabled: false,
-      allowedTools: ['read_file', 'apply_patch'], temperature: 0.2 }, { streamMessage, streamAbort: vi.fn() } as unknown as ToolExecutor, state)
+      allowedTools: ['run_command', 'apply_patch'], temperature: 0.2 }, { streamMessage, streamAbort: vi.fn() } as unknown as ToolExecutor, state)
     const messages = [{ role: 'system', content: 'fixture system' }, { role: 'user', content: 'fixture input' }]
     try {
       const internal = engine as any

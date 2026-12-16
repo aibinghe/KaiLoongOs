@@ -23,6 +23,10 @@
       "types": "./dist/diffCompute.d.ts",
       "import": "./dist/diffCompute.js"
     },
+    "./personalAgentProjection": {
+      "types": "./dist/personalAgentProjection.d.ts",
+      "import": "./dist/personalAgentProjection.js"
+    },
     "./requestErrorPresentation": {
       "types": "./dist/requestErrorPresentation.d.ts",
       "import": "./dist/requestErrorPresentation.js"

@@ -107,6 +107,7 @@ export const SHADOW_CHECKPOINT_EXCLUDE_PATTERNS = [
   'venv/',
   '__pycache__/',
   'coverage/',
+  '.fluxagent-rewind-*/',
   '*.fluxagent-write.lock',
   '*.pack',
   '*.asar',

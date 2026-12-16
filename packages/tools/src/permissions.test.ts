@@ -178,7 +178,7 @@ describe('PermissionPipeline', () => {
       pipeline.grantSession('write_file', { path: 'a.ts', content: 'a' })
 
       expect(pipeline.check('write_file', { path: 'b.ts', content: 'b' }).verdict).toBe('allow')
-      expect(pipeline.check('edit_file', { path: 'c.ts', old_string: 'a', new_string: 'b' }).verdict).toBe('allow')
+      expect(pipeline.check('edit_file', { path: 'c.ts', edits: [{ old_text: 'a', new_text: 'b' }] }).verdict).toBe('allow')
       expect(pipeline.check('apply_patch', { patch: '*** Begin Patch\n*** End Patch' }).verdict).toBe('allow')
     })
 
@@ -187,7 +187,7 @@ describe('PermissionPipeline', () => {
       pipeline.grantRun('write_file', { path: 'a.ts', content: 'a' })
 
       expect(pipeline.check('write_file', { path: 'b.ts', content: 'b' }).verdict).toBe('allow')
-      expect(pipeline.check('edit_file', { path: 'c.ts', old_string: 'a', new_string: 'b' }).verdict).toBe('allow')
+      expect(pipeline.check('edit_file', { path: 'c.ts', edits: [{ old_text: 'a', new_text: 'b' }] }).verdict).toBe('allow')
     })
 
     it('clears run grants independently from session grants', () => {
@@ -369,12 +369,23 @@ describe('PermissionPipeline', () => {
       expect(askPipeline.check('read_terminal', { terminal_id: 'term-1', chars: '' }).verdict).toBe('allow')
       expect(agentPipeline.check('read_terminal', { terminal_id: 'term-1' }, { capabilityProfile: 'read-only' }).verdict).toBe('allow')
 
-      // Non-empty chars requires approval in ask mode, undergoes shell security checks, and is denied in plan / read-only
+      // Non-empty chars requires approval in ask mode, undergoes shell security checks, and is denied in read-only
       expect(askPipeline.check('read_terminal', { terminal_id: 'term-1', chars: 'y\n' }).verdict).toBe('ask')
       expect(agentPipeline.check('read_terminal', { terminal_id: 'term-1', chars: 'npm publish\n' }).verdict).toBe('ask')
       expect(fullPipeline.check('read_terminal', { terminal_id: 'term-1', chars: 'rm -rf /\n' }).verdict).toBe('deny')
       expect(fullPipeline.check('read_terminal', { terminal_id: 'term-1', chars: 'ls\n' }, { capabilityProfile: 'read-only' }).verdict).toBe('deny')
-      expect(agentPipeline.check('read_terminal', { terminal_id: 'term-1', chars: 'ls\n' }, { mode: 'plan' } as any).verdict).toBe('deny')
+      // Consolidated terminal tool enforces identical AST danger checks and read-only stdin blocks
+      expect(fullPipeline.check('terminal', { action: 'write', terminal_id: 'term-1', input: 'rm -rf /\n' }).verdict).toBe('deny')
+      expect(fullPipeline.check('terminal', { action: 'read', terminal_id: 'term-1', chars: 'rm -rf /\n' }).verdict).toBe('deny')
+      expect(fullPipeline.check('terminal', { action: 'write', terminal_id: 'term-1', input: 'ls\n' }, { capabilityProfile: 'read-only' }).verdict).toBe('deny')
+      expect(fullPipeline.check('terminal', { action: 'read', terminal_id: 'term-1', chars: 'ls\n' }, { capabilityProfile: 'read-only' }).verdict).toBe('deny')
+      expect(askPipeline.check('terminal', { action: 'write', terminal_id: 'term-1', input: 'touch a.tmp\n' }).verdict).toBe('ask')
+      expect(askPipeline.check('read_file', { path: '.ssh/secret.png' }).verdict).toBe('deny')
+      // Strictly read-only shell commands auto-allow even in ask policy, while mutating commands still ask
+      expect(askPipeline.check('run_command', { command: 'ls -la' }).verdict).toBe('allow')
+      expect(askPipeline.check('run_command', { command: 'git status --short' }).verdict).toBe('allow')
+      expect(askPipeline.check('run_command', { command: 'rg foo src' }).verdict).toBe('allow')
+      expect(askPipeline.check('run_command', { command: 'touch foo.txt' }).verdict).toBe('ask')
     })
 
     it('denies sensitive credential paths in search_content/search_files and guards protected targets in apply_patch', () => {

@@ -56,7 +56,7 @@ function stream(reply: (input: ModelInput, signal?: AbortSignal) => string | Pro
   })
 }
 async function spawn(f: ReturnType<typeof fixture>) {
-  const receipt = await f.engine.dispatchTool('spawn_agent', { name: '通信验证', agent_type: 'worker', objective: 'Do the initial task' })
+  const receipt = await f.engine.dispatchTool('agent', { action: 'spawn', name: '通信验证', agent_type: 'worker', objective: 'Do the initial task' })
   return String(receipt).match(/Agent ID: ([\w-]+)/)![1]
 }
 async function wait(f: ReturnType<typeof fixture>, id: string) {
@@ -77,10 +77,10 @@ describe('durable child message delivery', () => {
     const f = fixture(); const model = stream()
     const id = await spawn(f); await wait(f, id)
     const requestsBefore = model.mock.calls.length
-    const args = { agent_id: id, message: 'VERIFY_THE_OLD_ACCOUNT', message_id: 'parent-request-1' }
-    const accepted = JSON.parse(await f.engine.dispatchTool('send_agent_message', args))
+    const args = { action: 'message', agent_id: id, message: 'VERIFY_THE_OLD_ACCOUNT', message_id: 'parent-request-1' }
+    const accepted = JSON.parse(await f.engine.dispatchTool('agent', args))
     expect(accepted).toMatchObject({ agentId: id, messageId: args.message_id, state: 'queued', sourceWorkRunId: 'parent-run' })
-    expect(JSON.parse(await f.engine.dispatchTool('send_agent_message', args))).toEqual(accepted)
+    expect(JSON.parse(await f.engine.dispatchTool('agent', args))).toEqual(accepted)
     expect(model.mock.calls).toHaveLength(requestsBefore)
     expect(() => f.controller.message(id, 'root-session', 'collision', { messageId: f.controller.get(id, 'root-session').executionId })).toThrow('existing transcript')
     expect(() => f.controller.message(id, 'another-session', 'intrusion', { messageId: args.message_id })).toThrow('not found')
@@ -91,8 +91,8 @@ describe('durable child message delivery', () => {
     expect(persisted.turns.filter((turn: AgentTurn) => turn.id === args.message_id)).toHaveLength(1)
     expect(persisted.messages![0]).toMatchObject({ state: 'committed', executionId })
     expect(persisted.messages![0]).not.toHaveProperty('message')
-    expect(JSON.parse(await f.engine.dispatchTool('send_agent_message', args))).toMatchObject({ state: 'committed', executionId })
-    const detail = JSON.parse(await f.engine.dispatchTool('read_agent', { agent_id: id }))
+    expect(JSON.parse(await f.engine.dispatchTool('agent', args))).toMatchObject({ state: 'committed', executionId })
+    const detail = JSON.parse(await f.engine.dispatchTool('agent', { action: 'read', agent_id: id }))
     expect(detail.messages).toHaveLength(1)
     expect(detail.messages[0]).not.toHaveProperty('contentHash')
   })
@@ -126,7 +126,7 @@ describe('durable child message delivery', () => {
     }))
     const id = await spawn(f); await ready
     f.controller.message(id, 'root-session', 'RETAIN_AFTER_CANCEL', { messageId: 'cancel-message' })
-    await f.engine.dispatchTool('cancel_agent', { agent_id: id })
+    await (f.engine as unknown as { orchestration: { dispatchTool(name: string, args: Record<string, unknown>): Promise<string> } }).orchestration.dispatchTool('cancel_agent', { agent_id: id })
     expect(f.controller.read(id, 'root-session').messages![0].state).toBe('queued')
     await f.runtime.destroy()
     model.mockRestore(); const resumedModel = stream()
@@ -162,7 +162,7 @@ describe('durable child message delivery', () => {
     const receipt = f.engine.followupChildAgent(id, 'Cancel before starting')
     const next = String(receipt).match(/Execution ID: ([\w-]+)/)![1]
     expect(f.controller.get(id, 'root-session').executionId).toBe(previous)
-    await f.engine.dispatchTool('cancel_agent', { agent_id: id })
+    await (f.engine as unknown as { orchestration: { dispatchTool(name: string, args: Record<string, unknown>): Promise<string> } }).orchestration.dispatchTool('cancel_agent', { agent_id: id })
     expect(f.runtime.subAgentTaskManager.getTask(previous)?.runtimeTask.status).toBe('completed')
     expect(f.runtime.subAgentTaskManager.getTask(next)?.runtimeTask.status).toBe('stopped')
     expect(model.mock.calls).toHaveLength(before)

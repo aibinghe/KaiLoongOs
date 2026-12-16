@@ -26,7 +26,6 @@ import { SubAgentTaskManager } from './subAgentTaskManager'
 import { ChildAgentController, type ChildLaunch } from './childAgentController'
 import { SwarmTaskBoard } from './swarmTaskBoard'
 import { WorkspaceCasStore } from './workspaceCasStore'
-import { AGENT_CONTROL_TOOLS } from '../agentOrchestrator'
 import type { SubAgentBudgetConfig } from '../subAgentBudget'
 import { DefaultAgentStateProvider, type AgentRuntimeConfig } from './stateProvider'
 import { readCachedModelDiscovery } from '@fluxos/models/modelDiscovery'
@@ -371,7 +370,7 @@ export function createAgentRuntime(options: CreateAgentRuntimeOptions): AgentRun
         child.engine.setAllowedTools(next.parentConfig.allowedTools)
         // Nested spawning and interactive blocking prompts are disabled at execution on child workers.
         child.engine.setDisabledTools([
-          ...AGENT_CONTROL_TOOLS,
+          'agent',
           'swarm_plan',
           'ask_user',
           'present_workflow',
@@ -425,7 +424,7 @@ export function createAgentRuntime(options: CreateAgentRuntimeOptions): AgentRun
               redirectUrl: `http://127.0.0.1:${persistedOAuth.callbackPort ?? 33418}/oauth/callback`,
               clientMetadata: {
                 redirect_uris: [`http://127.0.0.1:${persistedOAuth.callbackPort ?? 33418}/oauth/callback`],
-                client_name: 'FluxAgent',
+                client_name: 'KaiLoong Harness',
                 grant_types: ['authorization_code', 'refresh_token'],
                 response_types: ['code'],
                 token_endpoint_auth_method: 'none',

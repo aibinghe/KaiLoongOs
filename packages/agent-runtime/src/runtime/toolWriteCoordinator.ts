@@ -112,8 +112,8 @@ export function isPureReadOnlyShellCommand(call: ToolCall, tool: AgentTool): boo
 }
 
 function resources(call: ToolCall, tool: AgentTool, scope: ToolWriteScope): Resource[] {
-  if (isCancellationControl(tool)) {
-    const terminal = tool.name === 'kill_terminal'
+  if (isCancellationControl(tool, call)) {
+    const terminal = tool.name === 'terminal' || tool.name === 'kill_terminal'
     const id = terminal
       ? (typeof call.arguments.terminal_id === 'string'
           ? call.arguments.terminal_id.trim()
@@ -123,7 +123,7 @@ function resources(call: ToolCall, tool: AgentTool, scope: ToolWriteScope): Reso
       : (typeof call.arguments.agent_id === 'string' ? call.arguments.agent_id.trim() : '')
     return [{ kind: 'control', target: terminal ? 'terminal' : 'agent', id }]
   }
-  if (tool.access.source === 'builtin' && tool.name === 'write_terminal') {
+  if (tool.access.source === 'builtin' && (tool.name === 'terminal' || tool.name === 'write_terminal')) {
     const id = typeof call.arguments.terminal_id === 'string'
       ? call.arguments.terminal_id.trim()
       : typeof call.arguments.session_id === 'string'
@@ -191,12 +191,26 @@ function resources(call: ToolCall, tool: AgentTool, scope: ToolWriteScope): Reso
 
 export function needsWriteCoordination(tool: AgentTool, call?: ToolCall): boolean {
   if (call && isPureReadOnlyShellCommand(call, tool)) return false
+  if (call && tool.access.source === 'builtin' && tool.name === 'terminal') {
+    const action = typeof call.arguments.action === 'string' ? call.arguments.action : ''
+    const hasInput = (typeof call.arguments.chars === 'string' && call.arguments.chars.length > 0)
+      || (typeof call.arguments.input === 'string' && call.arguments.input.length > 0)
+    if (action === 'list' || (action === 'read' && !hasInput)) return false
+  }
+  if (call && tool.access.source === 'builtin' && tool.name === 'agent') {
+    const action = typeof call.arguments.action === 'string' ? call.arguments.action : ''
+    if (action === 'read' || action === 'wait' || action === 'list') return false
+  }
   return !tool.isReadOnly || tool.access.resources.some(resource => resource.access !== 'read'
     && !(resource.kind === 'memory' && resource.scope === 'run'))
 }
 
-function isCancellationControl(tool: AgentTool): boolean {
-  return tool.access.source === 'builtin' && ['kill_terminal', 'cancel_agent', 'close_agent'].includes(tool.name)
+function isCancellationControl(tool: AgentTool, call?: ToolCall): boolean {
+  if (tool.access.source !== 'builtin') return false
+  if (['kill_terminal', 'cancel_agent', 'close_agent'].includes(tool.name)) return true
+  if (tool.name === 'terminal' && call?.arguments.action === 'kill') return true
+  if (tool.name === 'agent' && call?.arguments.action === 'close') return true
+  return false
 }
 
 export function needsOperationReceipt(tool: AgentTool): boolean {
@@ -243,7 +257,7 @@ function drainWaitQueue(): void {
       waiter.cleanup()
       waiter.reject(new ToolWriteConflictError(
         'background_conflict',
-        'Write conflict: another invocation or a background command owns an overlapping resource. This call was not dispatched. Confirm the earlier work has ended with read_terminal or stop it if needed, then inspect current state before retrying.',
+        'Write conflict: another invocation or a background command owns an overlapping resource. This call was not dispatched. Confirm the earlier work has ended with call_tool({"name":"terminal","arguments":{"action":"list"}}) or stop it if needed, then inspect current state before retrying.',
       ))
       continue
     }
@@ -304,7 +318,7 @@ export function acquireToolWriteAsync(
   if (hasBackgroundCommandConflict(wanted)) {
     return Promise.reject(new ToolWriteConflictError(
       'background_conflict',
-      'Write conflict: another invocation or a background command owns an overlapping resource. This call was not dispatched. Confirm the earlier work has ended with read_terminal or stop it if needed, then inspect current state before retrying.',
+      'Write conflict: another invocation or a background command owns an overlapping resource. This call was not dispatched. Confirm the earlier work has ended with call_tool({"name":"terminal","arguments":{"action":"list"}}) or stop it if needed, then inspect current state before retrying.',
     ))
   }
   const blockedByQueued = waitQueue.some(waiter => resourceSetsOverlap(wanted, waiter.wanted))

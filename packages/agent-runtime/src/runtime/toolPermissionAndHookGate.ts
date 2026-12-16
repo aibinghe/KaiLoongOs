@@ -1,3 +1,4 @@
+import { hashText } from '@fluxos/platform/fileIO'
 import type {
   AgentConfig,
   AgentRunPhase,
@@ -20,6 +21,7 @@ import { isMcpTool, validateMcpToolArgs } from '@fluxos/extensions/mcp/toolBridg
 import { resolvePath } from '@fluxos/platform/pathUtils'
 import { parseApplyPatch } from '@fluxos/tools/applyPatch'
 import { deriveSafeCommandPrefix, type PermissionPipeline } from '@fluxos/tools/permissions'
+import { analyzeShellCommandSecurity } from '@fluxos/tools/shellSecurity'
 import { normalizeBuiltInToolArguments } from '@fluxos/tools/toolArgumentNormalization'
 import { validateToolArgs } from '@fluxos/tools/toolRegistry'
 import { compressToolResult } from '../tokenCompressor'
@@ -97,7 +99,7 @@ export class ToolPermissionAndHookGate {
       return {
         toolCallId: toolCall.id,
         name: toolCall.name,
-        output: 'Error: plan mode is read-only; spawn_agent cannot use capability_mode="full" in plan mode.',
+        output: 'Error: plan mode is read-only; agent.spawn cannot use capability_mode="full" in plan mode.',
         isError: true,
         errorKind: 'permission',
       }
@@ -106,7 +108,7 @@ export class ToolPermissionAndHookGate {
       return {
         toolCallId: toolCall.id,
         name: toolCall.name,
-        output: 'Error: plan mode is read-only; spawn_agent cannot use worktree isolation in plan mode.',
+        output: 'Error: plan mode is read-only; agent.spawn cannot use worktree isolation in plan mode.',
         isError: true,
         errorKind: 'permission',
       }
@@ -202,7 +204,7 @@ export class ToolPermissionAndHookGate {
       return {
         toolCallId: toolCall.id,
         name: toolCall.name,
-        output: 'Error: invalid deferred invocation; supply a valid tool name and an arguments object (or arguments_json). Nested discovery calls are not allowed.',
+        output: 'Error: invalid deferred invocation; supply a valid tool name and an arguments object. Nested discovery calls are not allowed.',
         isError: true,
         errorKind: 'validation',
       }
@@ -268,14 +270,14 @@ export class ToolPermissionAndHookGate {
       }
     }
 
-    const isPlanSpawnAgent = config.mode === 'plan' && toolCall.name === 'spawn_agent'
-    if ((config.mode === 'plan' || config.capabilityProfile === 'read-only') && !tool.isReadOnly && !isPlanSpawnAgent) {
+    const isReadOnlyShell = toolCall.name === 'run_command'
+      && typeof toolCall.arguments.command === 'string'
+      && analyzeShellCommandSecurity(toolCall.arguments.command).isReadOnly
+    if (config.capabilityProfile === 'read-only' && !tool.isReadOnly && !isReadOnlyShell) {
       return {
         toolCallId: toolCall.id,
         name: toolCall.name,
-        output: config.mode === 'plan'
-          ? `Error: plan mode is read-only; switch to vibe mode before using "${toolCall.name}".`
-          : `Error: permission denied — read-only capability profile prohibits "${toolCall.name}".`,
+        output: `Error: permission denied — read-only capability profile prohibits "${toolCall.name}".`,
         isError: true,
         errorKind: 'permission',
       }
@@ -300,7 +302,7 @@ export class ToolPermissionAndHookGate {
       }
     }
 
-    if (!isPlanSpawnAgent && tool.requiredMode && !tool.requiredMode.includes(config.mode)) {
+    if (tool.requiredMode && !tool.requiredMode.includes(config.mode)) {
       return {
         toolCallId: toolCall.id,
         name: toolCall.name,
@@ -342,10 +344,6 @@ export class ToolPermissionAndHookGate {
         errorKind: 'validation',
       }
     }
-    if (isPlanSpawnAgent) {
-      const planSpawnDenied = this.validatePlanModeSpawnAgent(toolCall)
-      if (planSpawnDenied) return planSpawnDenied
-    }
     return undefined
   }
 
@@ -363,10 +361,10 @@ export class ToolPermissionAndHookGate {
     }
 
     if (data?.kind === 'patch') {
-      const legacySourceNotice = storedSource
-        ? ` Read the immutable original using read_tool_result(source_id="${storedSource.id}", offset=0); expiresAt=${storedSource.expiresAt}.`
+      const sourceNotice = storedSource
+        ? ` Read the immutable original using call_tool({"name":"read_tool_result","arguments":{"source_id":"${storedSource.id}","offset":0}}); expiresAt=${storedSource.expiresAt}.`
         : ' No full output snapshot was retained within the source budget. Use a narrower query or the original file/log reader.'
-      const specialNotice = `\n… <patch path listing truncated: ${output.length} chars total; full receipt retained in the tool result. Counts and status above are complete. Inspect files before preparing remaining changes; do not blindly retry this patch.${legacySourceNotice}>`
+      const specialNotice = `\n… <patch path listing truncated: ${output.length} chars total; full receipt retained in the tool result. Counts and status above are complete. Inspect files before preparing remaining changes; do not blindly retry this patch.${sourceNotice}>`
       let previewChars = Math.max(1, maxResultChars - specialNotice.length)
       if (
         output.charCodeAt(previewChars - 1) >= 0xd800
@@ -410,10 +408,8 @@ export class ToolPermissionAndHookGate {
 
     const omittedTotal = Math.max(1, output.length - bodyText.length)
     const spillFooter = storedSource?.spillPath
-      ? `\n\n(Omitted ${omittedTotal} chars. Full output saved to: ${storedSource.spillPath}. Use search_content or read_file with offset/limit on this path to inspect.)`
-      : storedSource
-        ? `\n\n(Omitted ${omittedTotal} chars. Read the immutable original using read_tool_result(source_id="${storedSource.id}", offset=0).)`
-        : `\n\n(Omitted ${omittedTotal} chars. No full output snapshot was retained within the source budget.)`
+      ? `\n\n(Omitted ${omittedTotal} chars. Full output saved to: ${storedSource.spillPath}. Inspect with run_command using sed -n or rg on this path.)`
+      : `\n\n(Omitted ${omittedTotal} chars. No spill file was retained; re-run with a narrower filter or redirect output to a file.)`
 
     if (bodyText.length + spillFooter.length > maxResultChars) {
       let trimTo = Math.max(1, maxResultChars - spillFooter.length)
@@ -477,11 +473,24 @@ export class ToolPermissionAndHookGate {
     const executionArgs = toolCall.name === 'run_command'
       ? { ...sanitizedArgs, approved: true }
       : sanitizedArgs
+    const executor = this.host.getToolExecutor()
+    const observeCommand = toolCall.name === 'run_command' && sanitizedArgs.run_in_background !== true
+      && typeof sanitizedArgs.command === 'string' && !analyzeShellCommandSecurity(sanitizedArgs.command).isReadOnly
+    const checkpoint = async () => {
+      try { return (await executor.captureWorkspaceCheckpoint?.())?.treeHash } catch { return undefined }
+    }
+    const beforeCommand = observeCommand ? await checkpoint() : undefined
     const dispatchResult = await this.host.dispatchTool(toolCall.name, executionArgs, toolCall.id, operationSignal)
     const output = typeof dispatchResult === 'string' ? dispatchResult : dispatchResult.output
     const attachments = typeof dispatchResult === 'string' ? undefined : dispatchResult.attachments
     const retrieval = typeof dispatchResult === 'string' ? undefined : dispatchResult.retrieval
     const data = typeof dispatchResult === 'string' ? undefined : dispatchResult.data
+
+    if (observeCommand && data?.kind === 'command' && data.process.state === 'exited') {
+      const after = beforeCommand ? await checkpoint() : undefined
+      if (!beforeCommand || !after) data.workspaceDelta = null
+      else if (beforeCommand !== after) data.workspaceDelta = { before: beforeCommand, after }
+    }
 
     const isOutputFailure = typeof dispatchResult === 'string' ? false : dispatchResult.isError
     const result: ToolResult = {
@@ -515,7 +524,8 @@ export class ToolPermissionAndHookGate {
       result.changeSummary = {
         path: (toolCall.arguments.path as string) || '',
         operation: 'write',
-        ...(rawBefore === null ? { createdNewFile: true } : {}),
+        ...(rawBefore === null ? { createdNewFile: true } : { beforeVersion: hashText(before) }),
+        afterVersion: hashText(after),
         totalLines: lines.length,
         preview: lines.slice(0, 20).join('\n'),
         ...this.host.buildDiffSnapshot(before, after),
@@ -589,14 +599,15 @@ export class ToolPermissionAndHookGate {
     if (Object.prototype.hasOwnProperty.call(toolCall.arguments, '__invalid_arguments_json__')) return undefined
     if (toolCall.name === 'call_tool') return undefined
     if (toolCall.modelInvocation && disabledToolNames.has(toolCall.modelInvocation.name)) return undefined
-    const isPlanSpawnAgent = config.mode === 'plan' && toolCall.name === 'spawn_agent'
-    if ((config.mode === 'plan' || config.capabilityProfile === 'read-only') && !tool.isReadOnly && !isPlanSpawnAgent) return undefined
-    if (isPlanSpawnAgent && this.validatePlanModeSpawnAgent(toolCall)) return undefined
+    const isReadOnlyShell = toolCall.name === 'run_command'
+      && typeof toolCall.arguments.command === 'string'
+      && analyzeShellCommandSecurity(toolCall.arguments.command).isReadOnly
+    if (config.capabilityProfile === 'read-only' && !tool.isReadOnly && !isReadOnlyShell) return undefined
     if (config.allowedTools && !config.allowedTools.includes(toolCall.name) && !['tool_search', 'call_tool'].includes(toolCall.name)) {
       return undefined
     }
     if (disabledToolNames.has(toolCall.name)) return undefined
-    if (!isPlanSpawnAgent && tool.requiredMode && !tool.requiredMode.includes(config.mode)) return undefined
+    if (tool.requiredMode && !tool.requiredMode.includes(config.mode)) return undefined
     if (!this.host.hasHookRulesForEvent('PreToolUse')) {
       this.preToolHookOutcomes.set(toolCall, { evaluated: true })
       return undefined
@@ -701,12 +712,12 @@ export class ToolPermissionAndHookGate {
     const runControl = this.host.getRunControl()
     const resolvedTool = this.host.resolveToolDefinition(toolCall.name)
     const sandboxStatus = this.host.getToolExecutor().getSandboxStatus?.()
-    const isPlanReadOnlySpawn = config.mode === 'plan'
-      && toolCall.name === 'spawn_agent'
-      && this.validatePlanModeSpawnAgent(toolCall) === undefined
+    const isReadOnlyShell = toolCall.name === 'run_command'
+      && typeof toolCall.arguments.command === 'string'
+      && analyzeShellCommandSecurity(toolCall.arguments.command).isReadOnly
     const context: ToolPermissionContext = {
       trustedHostTool: resolvedTool?.access.source === 'host',
-      isReadOnly: resolvedTool?.isReadOnly === true || isPlanReadOnlySpawn,
+      isReadOnly: resolvedTool?.isReadOnly === true || isReadOnlyShell,
       capabilityProfile: config.capabilityProfile,
       sandbox: config.sandbox,
       sandboxAvailable: sandboxStatus?.available,
@@ -794,7 +805,7 @@ export class ToolPermissionAndHookGate {
     }
 
     if (result.verdict === 'allow') {
-      if (context.sandboxAvailable === false && (toolCall.name === 'run_command' || toolCall.name === 'write_terminal')) {
+      if (context.sandboxAvailable === false && (toolCall.name === 'run_command' || (toolCall.name === 'terminal' && Boolean(toolCall.arguments.chars)))) {
         toolCall.arguments = { ...toolCall.arguments, unsandboxed: true }
       }
       return null
@@ -802,8 +813,8 @@ export class ToolPermissionAndHookGate {
 
     let command = typeof toolCall.arguments.command === 'string'
       ? toolCall.arguments.command
-      : toolCall.name === 'write_terminal' && typeof toolCall.arguments.data === 'string'
-        ? toolCall.arguments.data
+      : toolCall.name === 'terminal' && typeof toolCall.arguments.chars === 'string'
+        ? toolCall.arguments.chars
         : undefined
     let singleUseOnly = patchHasDelete
       || result.bypassImmune === true
@@ -869,8 +880,8 @@ export class ToolPermissionAndHookGate {
           }
           command = typeof toolCall.arguments.command === 'string'
             ? toolCall.arguments.command
-            : toolCall.name === 'write_terminal' && typeof toolCall.arguments.data === 'string'
-              ? toolCall.arguments.data
+            : toolCall.name === 'terminal' && typeof toolCall.arguments.chars === 'string'
+              ? toolCall.arguments.chars
               : undefined
           singleUseOnly = patchHasDelete
             || result.bypassImmune === true
@@ -889,7 +900,7 @@ export class ToolPermissionAndHookGate {
           if (command && (permHook.reason === 'allow-prefix' || permHook.reason === 'always')) {
             try { permissions.grantCommandAlways(command, { persist: false }) } catch {}
           }
-          if (context.sandboxAvailable === false && (toolCall.name === 'run_command' || toolCall.name === 'write_terminal')) {
+          if (context.sandboxAvailable === false && (toolCall.name === 'run_command' || (toolCall.name === 'terminal' && Boolean(toolCall.arguments.chars)))) {
             toolCall.arguments = { ...toolCall.arguments, unsandboxed: true }
           }
           return null
@@ -909,7 +920,7 @@ export class ToolPermissionAndHookGate {
         requestId: toolCall.id,
         toolName: toolCall.name,
         path: result.protectedTarget || this.extractToolCallPath(toolCall),
-        question: toolCall.name === 'write_terminal'
+        question: toolCall.name === 'terminal' && Boolean(command)
           ? 'Allow sending this input to the terminal?'
           : result.requiresUnsandboxed
             ? 'This command requests running outside the system sandbox on the host. Allow?'
@@ -956,7 +967,7 @@ export class ToolPermissionAndHookGate {
     }
     if (
       (result.requiresUnsandboxed || context.sandboxAvailable === false)
-      && (toolCall.name === 'run_command' || toolCall.name === 'write_terminal')
+      && (toolCall.name === 'run_command' || (toolCall.name === 'terminal' && Boolean(toolCall.arguments.chars)))
     ) {
       toolCall.arguments = { ...toolCall.arguments, unsandboxed: true }
     }

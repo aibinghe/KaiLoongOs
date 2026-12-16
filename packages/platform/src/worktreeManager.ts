@@ -548,7 +548,7 @@ export async function commitWorktreeChanges(options: {
     const stagedRes = await runLocalGit(worktreePath, ['diff', '--cached', '--name-only', '-z'])
     if (stagedRes.stdout.split('\0').some(Boolean)) {
       await runLocalGit(worktreePath, [
-        '-c', 'user.name=FluxAgent Worker',
+        '-c', 'user.name=KaiLoong Harness Worker',
         '-c', 'user.email=worker@fluxagent.local',
         '-c', 'commit.gpgsign=false',
         'commit',
@@ -628,7 +628,7 @@ export async function applyWorktreePatchThreeWay(
     const stagedRes = await runLocalGit(resolvedTarget, ['diff', '--cached', '--name-only', '-z'])
     if (stagedRes.stdout.split('\0').some(Boolean)) {
       await runLocalGit(resolvedTarget, [
-        '-c', 'user.name=FluxAgent Worker',
+        '-c', 'user.name=KaiLoong Harness Worker',
         '-c', 'user.email=worker@fluxagent.local',
         '-c', 'commit.gpgsign=false',
         'commit',

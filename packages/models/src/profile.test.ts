@@ -37,6 +37,11 @@ describe('FluxOs profile', () => {
     expect(section).not.toContain('<persona')
   })
 
+  it('returns an empty prompt section for the default follow-user profile without custom fields', () => {
+    expect(buildProfileSystemPromptSection(DEFAULT_PROFILE)).toBe('')
+    expect(buildProfileSystemPromptSection({})).toBe('')
+  })
+
   it('includes custom persona prompt only when configured', () => {
     const section = buildProfileSystemPromptSection({
       defaultPersonaId: 'custom',

@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
+import { hashText } from '@fluxos/platform/fileIO'
 import { WorkspaceCheckpointStore } from './workspaceCheckpointStore'
 
 const cleanupDirs: string[] = []
@@ -12,6 +13,25 @@ afterEach(() => {
 })
 
 describe('WorkspaceCheckpointStore (Zero-Intrusion Shadow Git)', () => {
+  it('isolates concurrent captures and keeps raw CRLF bytes despite repository attributes', async () => {
+    const workspace = mkdtempSync(join(tmpdir(), 'fluxos-ckpt-ws-'))
+    const storage = mkdtempSync(join(tmpdir(), 'fluxos-ckpt-store-'))
+    cleanupDirs.push(workspace, storage)
+    const store = new WorkspaceCheckpointStore(workspace, storage)
+    writeFileSync(join(workspace, '.gitattributes'), '*.txt text eol=lf\n')
+    writeFileSync(join(workspace, 'a.txt'), 'before\r\n')
+    const [first, second] = await Promise.all([store.captureCheckpoint(), store.captureCheckpoint()])
+    expect(first).not.toBeNull()
+    expect(first!.treeHash).toBe(second!.treeHash)
+    writeFileSync(join(workspace, 'a.txt'), 'after\r\n')
+    const after = store.captureCheckpointSync()!
+    expect(store.commandChangesSync(first!.treeHash, after.treeHash)).toMatchObject([
+      { path: 'a.txt', before: 'before\r\n', afterVersion: hashText('after\r\n') },
+    ])
+    writeFileSync(join(workspace, 'image'), Buffer.from([0, 255]))
+    expect(store.commandChangesSync(after.treeHash, store.captureCheckpointSync()!.treeHash)).toBeNull()
+  })
+
   it('captures, diffs, and atomically restores modified, deleted, and newly created files without creating .git in workspace', async () => {
     const workspace = realpathSync.native(mkdtempSync(join(tmpdir(), 'fluxos-ckpt-ws-')))
     const ckptRoot = realpathSync.native(mkdtempSync(join(tmpdir(), 'fluxos-ckpt-store-')))
@@ -38,7 +58,17 @@ describe('WorkspaceCheckpointStore (Zero-Intrusion Shadow Git)', () => {
     expect(diff!.addedPaths).toEqual(['src/generated.ts'])
     expect(diff!.insertions).toBeGreaterThanOrEqual(2)
 
-    const restored = store.restoreCheckpointSync(snap!.treeHash)
+    const entries = [
+      { path: 'src/app.ts', before: store.readCheckpointText(snap!.treeHash, 'src/app.ts', hashText('export const version = 1\n'))!, afterVersion: hashText(readFileSync(join(workspace, 'src/app.ts'), 'utf8')) },
+      { path: 'src/keepOrDelete.ts', before: 'export const alive = true\n', afterVersion: null },
+      { path: 'src/generated.ts', before: null, afterVersion: hashText('export const generated = 99\n') },
+    ]
+    writeFileSync(join(workspace, 'unrelated'), 'mine')
+    expect(() => store.restoreCheckpointSync(entries, () => { throw Error('commit failed') })).toThrow('commit failed')
+    expect(existsSync(join(workspace, 'src/keepOrDelete.ts'))).toBe(false)
+    expect(readFileSync(join(workspace, 'src/generated.ts'), 'utf8')).toBe('export const generated = 99\n')
+    const restored = store.restoreCheckpointSync(entries)
+    expect(readFileSync(join(workspace, 'unrelated'), 'utf8')).toBe('mine')
     expect(restored).not.toBeNull()
     expect(restored!.skippedFiles).toEqual([])
     expect(readFileSync(join(workspace, 'src', 'app.ts'), 'utf8')).toBe('export const version = 1\n')

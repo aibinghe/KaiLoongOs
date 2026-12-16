@@ -2,6 +2,7 @@ import type { ChildProcessWithoutNullStreams } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { join, resolve as resolveNativePath } from 'node:path'
+import { PersistentShellManager } from './executor/persistentShell'
 import type { CapabilityProfile } from '@fluxos/contracts/agentTypes'
 import type {
   Memory,
@@ -163,6 +164,7 @@ export interface NodeToolExecutorOptions {
 }
 
 export class NodeToolExecutor implements ToolExecutor {
+  private readonly persistentShells = new PersistentShellManager()
   private readonly workspaceSearch = new WorkspaceSearch()
   private readonly codeNavigation = new CodeNavigationService()
   private readonly checkpointStore: WorkspaceCheckpointStore
@@ -423,7 +425,7 @@ export class NodeToolExecutor implements ToolExecutor {
   }
 
   // --- Process & terminal execution ---
-  runCommand(
+  async runCommand(
     command: string,
     cwd: string,
     env?: Record<string, string>,
@@ -434,6 +436,80 @@ export class NodeToolExecutor implements ToolExecutor {
     presentation?: RuntimeTaskPresentation,
     options?: RunCommandOptions,
   ): Promise<Result<CommandOutput>> {
+    const sandboxActive = this.getCapabilityProfile() !== 'danger-full-access'
+      && this.sandboxConfig.enabled !== false
+      && !options?.unsandboxed
+    if (options?.persistentShell && !sandboxActive) {
+      const validation = validateCommandSync(this.terminalHost, command, cwd, {
+        unsandboxed: options.unsandboxed,
+        explicitCwd: options.explicitCwd,
+        sessionId: options.sessionId,
+      })
+      if (!validation.success) {
+        return {
+          success: false,
+          error: validation.error,
+          errorKind: validation.errorKind,
+          recovery: toolRecovery(validation.errorKind, 'none'),
+        }
+      }
+      const task = this.runtimeTaskManager.createTask({
+        kind: 'shell',
+        command,
+        cwd: validation.cwd,
+        presentation,
+      })
+      const res = await this.persistentShells.run(options.sessionKey || 'default', command, {
+        cwd: validation.cwd,
+        timeoutMs: timeout,
+        signal,
+        env,
+      })
+      if (!res.data) {
+        this.runtimeTaskManager.failTask(task.id, res.error || 'Persistent shell failed')
+        return { success: false, error: res.error, errorKind: res.errorKind }
+      }
+      if (res.data.aborted) {
+        this.runtimeTaskManager.failTask(task.id, res.error || 'Command aborted')
+        return {
+          success: false,
+          error: res.error || 'Command aborted',
+          errorKind: res.errorKind || 'abort',
+          data: {
+            stdout: res.data.stdout,
+            stderr: res.data.stderr,
+            exitCode: res.data.exitCode,
+            aborted: true,
+            ...(res.data.termination ? { termination: res.data.termination } : {}),
+            cwd: res.data.cwd || validation.cwd,
+          },
+        }
+      }
+      if (!res.success) {
+        this.runtimeTaskManager.failTask(task.id, res.error || 'Persistent shell failed')
+        return { success: false, error: res.error, errorKind: res.errorKind }
+      }
+      const ok = res.data.exitCode !== null && expectedExitCodes.includes(res.data.exitCode)
+      if (res.data.timedOut) {
+        this.runtimeTaskManager.failTask(task.id, 'Command timed out')
+      } else if (ok) {
+        this.runtimeTaskManager.completeTask(task.id)
+      } else {
+        this.runtimeTaskManager.failTask(task.id, `Process exited with code ${res.data.exitCode}`)
+      }
+      return {
+        success: !res.data.timedOut,
+        data: {
+          stdout: res.data.stdout,
+          stderr: res.data.stderr,
+          exitCode: res.data.exitCode,
+          timedOut: res.data.timedOut,
+          ...(res.data.termination ? { termination: res.data.termination } : {}),
+          cwd: res.data.cwd || validation.cwd,
+        },
+        ...(res.data.timedOut ? { error: 'Command timed out', errorKind: 'timeout' as const } : {}),
+      }
+    }
     return runHostCommand(this.terminalHost, command, cwd, env, timeout, approved, signal, expectedExitCodes, presentation, options)
   }
   executeCommand(
@@ -500,7 +576,10 @@ export class NodeToolExecutor implements ToolExecutor {
   readCommandLog(taskId: string, conversationId: string, offset: number, maxBytes: number, authorize: (command: string, cwd: string) => void) {
     return readHostCommandLog(this.terminalHost, taskId, conversationId, offset, maxBytes, authorize)
   }
-  ptyKillAll(): Promise<Result<void>> { return killAllHostPtys(this.terminalHost) }
+  ptyKillAll(): Promise<Result<void>> {
+    this.persistentShells.disposeAll()
+    return killAllHostPtys(this.terminalHost)
+  }
 
   // --- HTTP & streaming transport ---
   sendMessage(url: string, headers: Record<string, string>, body: string, options: RequestOptions = {}): Promise<Result<string>> {

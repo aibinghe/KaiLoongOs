@@ -10,7 +10,6 @@ const FILE_PATH_SYNONYM_TOOLS = new Set([
   'read_file',
   'write_file',
   'edit_file',
-  'multi_edit',
   'delete_file',
   'list_directory',
   'search_files',
@@ -87,26 +86,7 @@ export function canonicalizeToolArguments(
 
   switch (toolName) {
     case 'write_file': {
-      mapSynonym(normalized, 'content', ['file_text'])
-      break
-    }
-
-    case 'edit_file': {
-      mapSynonym(normalized, 'old_content', ['old_string', 'old_str'])
-      mapSynonym(normalized, 'new_content', ['new_string', 'new_str'])
-      break
-    }
-
-    case 'multi_edit': {
-      if (Array.isArray(normalized.edits)) {
-        normalized.edits = normalized.edits.map(entry => {
-          if (!isPlainRecord(entry)) return entry
-          const nextEntry = copyOwnProperties(entry)
-          mapSynonym(nextEntry, 'old_string', ['old_content', 'old_str'])
-          mapSynonym(nextEntry, 'new_string', ['new_content', 'new_str'])
-          return nextEntry
-        })
-      }
+      mapSynonym(normalized, 'content', ['file_text', 'text'])
       break
     }
 
@@ -183,25 +163,6 @@ export function canonicalizeToolArguments(
       if (NON_POSITION_CODE_NAV_OPS.has(String(normalized.operation))) {
         delete normalized.line
         delete normalized.column
-      }
-      break
-    }
-
-    case 'call_tool': {
-      if (
-        (normalized.arguments === undefined || normalized.arguments === null)
-        && typeof normalized.arguments_json === 'string'
-        && normalized.arguments_json.trim().length > 0
-      ) {
-        try {
-          const parsed = JSON.parse(normalized.arguments_json)
-          if (isPlainRecord(parsed)) {
-            normalized.arguments = parsed
-            delete normalized.arguments_json
-          }
-        } catch {
-          // Leave malformed arguments_json intact so validation reports a clear JSON error.
-        }
       }
       break
     }

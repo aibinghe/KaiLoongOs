@@ -8,6 +8,10 @@ import {
   type ApprovalPolicy,
   type CapabilityProfile,
 } from '@fluxos/contracts/agentTypes'
+import {
+  normalizeSentinelGrantScope,
+  type SentinelGrantScope,
+} from '@fluxos/contracts/personalAgentTypes'
 import type {
   ContextCompactionState,
   ContextReservoirEntry,
@@ -34,16 +38,18 @@ import { createAgentRuntime } from './runtime/agentRuntime'
 import { createSessionId } from './runtime/sessionRegistry'
 import type { AgentRuntimeConfig } from './runtime/stateProvider'
 
-export type FluxSdkApprovalDecision = 'allow-once' | 'deny'
+export type FluxSdkApprovalDecision = SentinelGrantScope
 
 export interface FluxSdkApprovalRequest {
   requestId: string
   toolName?: string
   command?: string
   path?: string
+  input?: Record<string, unknown>
   question: string
   reason?: string
   options?: string[]
+  bypassImmune?: boolean
 }
 
 export interface FluxSdkQueryOptions {
@@ -58,6 +64,7 @@ export interface FluxSdkQueryOptions {
   approvalPolicy?: ApprovalPolicy
   capabilityProfile?: CapabilityProfile
   onApprovalRequest?: (req: FluxSdkApprovalRequest) => Promise<FluxSdkApprovalDecision> | FluxSdkApprovalDecision
+  drainSteering?: () => string[]
   systemPrompt?: string
   appendSystemPrompt?: string
   allowedTools?: string[]
@@ -120,6 +127,10 @@ export type FluxSdkEvent<TOutput = unknown> =
       event: FluxSdkSubAgentEvent
     }
   | {
+      type: 'steered'
+      instructions: string[]
+    }
+  | {
       type: 'result'
       sessionId: string
       text: string
@@ -175,6 +186,178 @@ const DEFAULT_PROVIDER_BASE_URLS: Partial<Record<FluxAgentProvider, string>> = {
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function stripShellComments(command: string): string {
+  let out = ''
+  let inSingle = false
+  let inDouble = false
+  let escaped = false
+  for (let i = 0; i < command.length; i += 1) {
+    const ch = command[i]!
+    if (escaped) {
+      out += ch
+      escaped = false
+      continue
+    }
+    if (ch === '\\' && !inSingle) {
+      out += ch
+      escaped = true
+      continue
+    }
+    if (ch === "'" && !inDouble) {
+      inSingle = !inSingle
+      out += ch
+      continue
+    }
+    if (ch === '"' && !inSingle) {
+      inDouble = !inDouble
+      out += ch
+      continue
+    }
+    if (!inSingle && !inDouble && ch === '#' && (i === 0 || /\s/.test(command[i - 1]!))) {
+      const nextNewline = command.indexOf('\n', i)
+      if (nextNewline === -1) break
+      i = nextNewline - 1
+      continue
+    }
+    out += ch
+  }
+  return out
+}
+
+function hasShellChainingOrSubstitution(command: string): boolean {
+  let inSingle = false
+  let inDouble = false
+  let escaped = false
+  for (let i = 0; i < command.length; i += 1) {
+    const ch = command[i]!
+    if (ch === '\n' || ch === '\r') return true
+    if (escaped) {
+      escaped = false
+      continue
+    }
+    if (ch === '\\' && !inSingle) {
+      escaped = true
+      continue
+    }
+    if (ch === "'" && !inDouble) {
+      inSingle = !inSingle
+      continue
+    }
+    if (ch === '"' && !inSingle) {
+      inDouble = !inDouble
+      continue
+    }
+    if (!inSingle) {
+      if (ch === '`') return true
+      if (ch === '$' && command[i + 1] === '(') return true
+    }
+    if (!inSingle && !inDouble) {
+      if (ch === ';' || ch === '|' || ch === '&') return true
+      if ((ch === '<' || ch === '>') && command[i + 1] === '(') return true
+    }
+  }
+  return false
+}
+
+/**
+ * Extracts a canonical site/target scope key (`host:<hostname>` or `path:<target>`)
+ * from an approval request and optional tool arguments so `'allow-for-site'`
+ * grants match subsequent operations on the same domain or target path.
+ */
+export function extractApprovalSiteKey(
+  req: Pick<FluxSdkApprovalRequest, 'path' | 'command' | 'toolName'>,
+  input?: Record<string, unknown>,
+  workspacePath?: string,
+): string | null {
+  const isCommandTool =
+    typeof req.command === 'string'
+    || req.toolName === 'run_command'
+    || req.toolName === 'write_terminal'
+
+  if (isCommandTool) {
+    if (typeof req.command !== 'string') return null
+    const strippedCommand = stripShellComments(req.command).trim()
+    if (!strippedCommand || hasShellChainingOrSubstitution(strippedCommand)) {
+      return null
+    }
+    const urlRegex = /https?:\/\/[^\s"'`<>]+/gi
+    const commandHosts = new Set<string>()
+    let match: RegExpExecArray | null
+    while ((match = urlRegex.exec(strippedCommand)) !== null) {
+      try {
+        const parsed = new URL(match[0])
+        if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+          const host = parsed.hostname.toLowerCase().replace(/^www\./, '')
+          if (host) commandHosts.add(host)
+        }
+      } catch {
+        // Ignore non-URL tokens
+      }
+    }
+    if (commandHosts.size !== 1) return null
+    return `host:${[...commandHosts][0]!}`
+  }
+
+  const urlCandidates: unknown[] = [
+    input?.url,
+    input?.uri,
+    input?.href,
+    input?.endpoint,
+    input?.origin,
+    input?.target,
+    req.path,
+  ]
+
+  const distinctUrlHosts = new Set<string>()
+  for (const candidate of urlCandidates) {
+    if (typeof candidate !== 'string' || !candidate.trim()) continue
+    try {
+      const parsed = new URL(candidate.trim())
+      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+        const host = parsed.hostname.toLowerCase().replace(/^www\./, '')
+        if (host) distinctUrlHosts.add(host)
+      }
+    } catch {
+      // Not a URL; continue checking other candidates
+    }
+  }
+  if (distinctUrlHosts.size > 1) return null
+  if (distinctUrlHosts.size === 1) return `host:${[...distinctUrlHosts][0]!}`
+
+  for (const hostField of [input?.host, input?.domain, input?.site]) {
+    if (typeof hostField === 'string' && hostField.trim() && !hostField.includes('/')) {
+      return `host:${hostField.trim().toLowerCase().replace(/^www\./, '')}`
+    }
+  }
+
+  if (typeof input?.to === 'string' && input.to.includes('@')) {
+    const domainPart = input.to.split('@').pop()?.trim().toLowerCase()
+    if (domainPart && !domainPart.includes(' ')) {
+      return `host:${domainPart}`
+    }
+  }
+
+  const pathCandidate =
+    req.path
+    ?? (typeof input?.path === 'string' ? input.path : undefined)
+    ?? (typeof input?.file_path === 'string' ? input.file_path : undefined)
+    ?? (typeof input?.directory === 'string' ? input.directory : undefined)
+
+  if (typeof pathCandidate === 'string' && pathCandidate.trim()) {
+    const trimmedPath = pathCandidate.trim()
+    const normalizedSlashes = trimmedPath.replace(/\\/g, '/').replace(/\/+$/, '')
+    if (!normalizedSlashes || normalizedSlashes === '.' || normalizedSlashes === './') {
+      return null
+    }
+    if (workspacePath && resolve(workspacePath, trimmedPath) === resolve(workspacePath)) {
+      return null
+    }
+    return `path:${normalizedSlashes}`
+  }
+
+  return null
 }
 
 export function validateSdkJsonSchema(
@@ -572,12 +755,26 @@ export async function* query<TOutput = unknown>(
     surfaceSystemPrompt,
   })
 
-  const channel = new AsyncEventChannel<FluxSdkEvent<TOutput>>()
+  let channel = new AsyncEventChannel<FluxSdkEvent<TOutput>>()
   let unsubscribeEngine: (() => void) | null = null
   let runPromise: Promise<AgentTurn[]> | null = null
   let externalAborted = false
   let stoppedForMaxTurns = false
   let completedAssistantTurns = 0
+  const grantedToolsForRun = new Set<string>()
+  const grantedSitesForRun = new Set<string>()
+  const toolCallInputs = new Map<string, Record<string, unknown>>()
+  const deferredSteering: string[] = []
+
+  const pullSteeringInstructions = (): string[] => {
+    if (!options.drainSteering) return []
+    const drained = options.drainSteering()
+    if (!Array.isArray(drained) || drained.length === 0) return []
+    return drained
+      .filter((item): item is string => typeof item === 'string')
+      .map(item => item.trim())
+      .filter(Boolean)
+  }
 
   const onExternalAbort = () => {
     externalAborted = true
@@ -635,17 +832,43 @@ export async function* query<TOutput = unknown>(
       ? `${prompt}\n\nIMPORTANT: Respond ONLY with valid JSON conforming to the following JSON Schema (do not include extra prose outside the JSON):\n${JSON.stringify(options.jsonSchema)}`
       : prompt
 
+    const drainAndSubmitLiveSteering = () => {
+      if (
+        stoppedForMaxTurns
+        || externalAborted
+        || options.signal?.aborted
+        || (options.maxTurns !== undefined && completedAssistantTurns >= options.maxTurns)
+      ) {
+        return
+      }
+      const midTurnSteer = pullSteeringInstructions()
+      if (midTurnSteer.length === 0) return
+      const accepted: string[] = []
+      for (const instruction of midTurnSteer) {
+        if (runtime.engine.submitSteeringMessage(instruction)) {
+          accepted.push(instruction)
+        } else {
+          deferredSteering.push(instruction)
+        }
+      }
+      if (accepted.length > 0) {
+        channel.push({ type: 'steered', instructions: accepted })
+      }
+    }
+
     unsubscribeEngine = runtime.engine.subscribe((agentEvent: AgentEventType) => {
       if (agentEvent.type === 'stream:delta' && agentEvent.text) {
         channel.push({ type: 'text_delta', delta: agentEvent.text })
       } else if (agentEvent.type === 'stream:thinking_delta' && agentEvent.text) {
         channel.push({ type: 'thinking_delta', delta: agentEvent.text })
       } else if (agentEvent.type === 'tool:call') {
+        const clonedInput = { ...agentEvent.toolCall.arguments }
+        toolCallInputs.set(agentEvent.toolCall.id, clonedInput)
         channel.push({
           type: 'tool_start',
           toolCallId: agentEvent.toolCall.id,
           name: agentEvent.toolCall.name,
-          input: { ...agentEvent.toolCall.arguments },
+          input: clonedInput,
         })
       } else if (agentEvent.type === 'tool:result') {
         channel.push({
@@ -655,6 +878,7 @@ export async function* query<TOutput = unknown>(
           output: agentEvent.toolResult.output,
           isError: Boolean(agentEvent.toolResult.isError),
         })
+        drainAndSubmitLiveSteering()
       } else if (
         agentEvent.type === 'subagent:start'
         || agentEvent.type === 'subagent:progress'
@@ -676,27 +900,63 @@ export async function* query<TOutput = unknown>(
         ) {
           stoppedForMaxTurns = true
           runtime.engine.abort()
+        } else {
+          drainAndSubmitLiveSteering()
         }
       } else if (agentEvent.type === 'ask:user' && agentEvent.requestId) {
         const requestId = agentEvent.requestId
         const isPermissionPrompt = agentEvent.options?.includes('deny') ?? false
         if (isPermissionPrompt) {
+          const toolInput = toolCallInputs.get(requestId)
           const approvalRequest: FluxSdkApprovalRequest = {
             requestId,
             toolName: agentEvent.toolName,
             command: agentEvent.command,
             path: agentEvent.path,
+            ...(toolInput ? { input: toolInput } : {}),
             question: agentEvent.question,
             reason: agentEvent.reason,
             options: agentEvent.options ? [...agentEvent.options] : undefined,
+            ...(agentEvent.bypassImmune ? { bypassImmune: true } : {}),
           }
-          void Promise.resolve()
-            .then(() => (options.onApprovalRequest ? options.onApprovalRequest(approvalRequest) : 'deny'))
-            .catch((): FluxSdkApprovalDecision => 'deny')
-            .then(decision => {
-              const normalized: FluxSdkApprovalDecision = decision === 'allow-once' ? 'allow-once' : 'deny'
-              runtime.engine.submitAskUserResponse(normalized, requestId)
+          const toolKey = approvalRequest.toolName?.trim() || ''
+          const siteKey = extractApprovalSiteKey(approvalRequest, toolInput, workspacePath)
+          const scopedSiteKey = toolKey && siteKey ? `${toolKey}:${siteKey}` : null
+          const isSingleUseOnly =
+            approvalRequest.bypassImmune === true
+            || (
+              Array.isArray(approvalRequest.options)
+              && approvalRequest.options.length > 0
+              && approvalRequest.options.every(opt => opt === 'allow-once' || opt === 'deny')
+            )
+
+          if (
+            !isSingleUseOnly
+            && (
+              (toolKey && grantedToolsForRun.has(toolKey))
+              || (scopedSiteKey && grantedSitesForRun.has(scopedSiteKey))
+            )
+          ) {
+            setImmediate(() => {
+              runtime.engine.submitAskUserResponse('allow-once', requestId)
             })
+          } else {
+            void Promise.resolve()
+              .then(() => (options.onApprovalRequest ? options.onApprovalRequest(approvalRequest) : 'deny'))
+              .catch((): FluxSdkApprovalDecision => 'deny')
+              .then(decision => {
+                const normalized = normalizeSentinelGrantScope(decision)
+                if (!isSingleUseOnly) {
+                  if ((normalized === 'allow-for-task' || normalized === 'always-allow') && toolKey) {
+                    grantedToolsForRun.add(toolKey)
+                  } else if (normalized === 'allow-for-site' && scopedSiteKey) {
+                    grantedSitesForRun.add(scopedSiteKey)
+                  }
+                }
+                const engineDecision = normalized === 'deny' ? 'deny' : 'allow-once'
+                runtime.engine.submitAskUserResponse(engineDecision, requestId)
+              })
+          }
         } else {
           setImmediate(() => {
             runtime.engine.submitAskUserResponse(NO_INTERACTIVE_USER_MESSAGE, requestId)
@@ -714,6 +974,7 @@ export async function* query<TOutput = unknown>(
 
     let runTurns: AgentTurn[] = []
     let runFailure: unknown = undefined
+    const turnCountBeforeInitialRun = runtime.engine.getSession().turns.length
 
     runPromise = runtime.engine.run(effectivePrompt)
     void runPromise.then(
@@ -727,7 +988,7 @@ export async function* query<TOutput = unknown>(
           return
         }
         if (stoppedForMaxTurns && isAbortLikeError(error, options.signal)) {
-          runTurns = runtime.engine.getSession().turns
+          runTurns = runtime.engine.getSession().turns.slice(turnCountBeforeInitialRun)
           channel.close()
           return
         }
@@ -748,6 +1009,61 @@ export async function* query<TOutput = unknown>(
     }
 
     await runtime.engine.waitUntilIdle()
+
+    while (!externalAborted && !options.signal?.aborted && !stoppedForMaxTurns) {
+      if (options.maxTurns !== undefined && completedAssistantTurns >= options.maxTurns) {
+        break
+      }
+      const postTurnSteer = [...deferredSteering.splice(0), ...pullSteeringInstructions()]
+      if (postTurnSteer.length === 0) {
+        break
+      }
+
+      yield { type: 'steered', instructions: postTurnSteer }
+
+      channel = new AsyncEventChannel<FluxSdkEvent<TOutput>>()
+      const joinedSteer = postTurnSteer.join('\n\n')
+      const continuationPrompt = options.jsonSchema
+        ? `${joinedSteer}\n\nIMPORTANT: Respond ONLY with valid JSON conforming to the following JSON Schema (do not include extra prose outside the JSON):\n${JSON.stringify(options.jsonSchema)}`
+        : joinedSteer
+
+      let continuationTurns: AgentTurn[] = []
+      runFailure = undefined
+      const turnCountBeforeContinuation = runtime.engine.getSession().turns.length
+      runPromise = runtime.engine.run(continuationPrompt)
+      void runPromise.then(
+        turns => {
+          continuationTurns = turns
+          channel.close()
+        },
+        error => {
+          if (externalAborted || options.signal?.aborted) {
+            channel.fail(toAbortError(options.signal))
+            return
+          }
+          if (stoppedForMaxTurns && isAbortLikeError(error, options.signal)) {
+            continuationTurns = runtime.engine.getSession().turns.slice(turnCountBeforeContinuation)
+            channel.close()
+            return
+          }
+          runFailure = error
+          channel.fail(error)
+        },
+      )
+
+      for await (const event of channel) {
+        yield event
+      }
+
+      if (externalAborted || options.signal?.aborted) {
+        throw toAbortError(options.signal)
+      }
+      if (runFailure !== undefined) {
+        throw runFailure
+      }
+      runTurns = [...runTurns, ...continuationTurns]
+      await runtime.engine.waitUntilIdle()
+    }
 
     if (persistSession) {
       const now = Date.now()

@@ -12,6 +12,14 @@ export { ConversationEventStoreV2 } from './conversationEventStoreV2'
 export { ConversationRepositoryV2 } from './conversationRepositoryV2'
 export { ConversationInteractionStoreV2 } from './conversationInteractionStoreV2'
 export { ConversationRuntimeRepositoryV2, persistedConversationFromProjectionV2 } from './conversationRuntimeRepositoryV2'
+export {
+  SessionTreeStoreV3,
+  getSessionTreePath,
+  listSessionLineagesV3,
+  projectSessionTreePath,
+  readSessionLineageV3,
+} from './sessionTreeStoreV3'
+export type { SessionTreeOpenOptionsV3 } from './sessionTreeStoreV3'
 export { projectConversationEvents } from './conversationProjections'
 export { workspaceIdForPath, planConversationRuntimeEvents, portablePathRefsForToolValue } from './conversationRuntimeEvents'
 export {

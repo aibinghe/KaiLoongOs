@@ -22,6 +22,8 @@ function createWorkspaceFixture(protocol: 'messages' | 'responses' | 'chat/compl
   tempDirs.push(root)
   writeFileSync(join(root, 'alpha.ts'), 'export const alpha = 10\n')
   writeFileSync(join(root, 'beta.ts'), 'export const beta = 20\n')
+  writeFileSync(join(root, 'alpha.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47]))
+  writeFileSync(join(root, 'beta.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47]))
 
   const executor = new NodeToolExecutor(root)
   const provider = protocol === 'messages' ? 'anthropic' : 'openai'
@@ -62,11 +64,13 @@ describe('StreamingToolScheduler & AgentEngine mid-stream speculative execution'
         releaseStreamTail = resolve
       })
 
-      const originalReadRange = executor.readFileRange!.bind(executor)
-      const readSpy = vi.spyOn(executor, 'readFileRange').mockImplementation(async (...args) => {
-        readStartedMidStream = true
-        releaseStreamTail()
-        return originalReadRange(...args)
+      const originalDispatch = (engine as any).dispatchTool.bind(engine)
+      const readSpy = vi.spyOn(engine as any, 'dispatchTool').mockImplementation(async (...args: any[]) => {
+        if (args[0] === 'read_file') {
+          readStartedMidStream = true
+          releaseStreamTail()
+        }
+        return originalDispatch(...args)
       })
 
       let round = 0
@@ -76,7 +80,7 @@ describe('StreamingToolScheduler & AgentEngine mid-stream speculative execution'
         if (round === 1) {
           if (protocol === 'messages') {
             emit({ type: 'content_block_start', index: 0, content_block: { type: 'tool_use', id: 'tc-1', name: 'read_file', input: {} } })
-            emit({ type: 'content_block_delta', index: 0, delta: { type: 'input_json_delta', partial_json: '{"path":"alpha.ts"}' } })
+            emit({ type: 'content_block_delta', index: 0, delta: { type: 'input_json_delta', partial_json: '{"path":"alpha.png"}' } })
             emit({ type: 'content_block_stop', index: 0 })
             await streamTailGate
             expect(readStartedMidStream).toBe(true)
@@ -86,21 +90,21 @@ describe('StreamingToolScheduler & AgentEngine mid-stream speculative execution'
             emit({
               type: 'response.output_item.done',
               output_index: 0,
-              item: { type: 'function_call', call_id: 'tc-1', name: 'read_file', arguments: '{"path":"alpha.ts"}' },
+              item: { type: 'function_call', call_id: 'tc-1', name: 'read_file', arguments: '{"path":"alpha.png"}' },
             })
             await streamTailGate
             expect(readStartedMidStream).toBe(true)
             emit({
               type: 'response.completed',
               response: {
-                output: [{ type: 'function_call', call_id: 'tc-1', name: 'read_file', arguments: '{"path":"alpha.ts"}' }],
+                output: [{ type: 'function_call', call_id: 'tc-1', name: 'read_file', arguments: '{"path":"alpha.png"}' }],
               },
             })
           } else {
             emit({
               choices: [{
                 delta: {
-                  tool_calls: [{ index: 0, id: 'tc-1', type: 'function', function: { name: 'read_file', arguments: '{"path":"alpha.ts"}' } }],
+                  tool_calls: [{ index: 0, id: 'tc-1', type: 'function', function: { name: 'read_file', arguments: '{"path":"alpha.png"}' } }],
                 },
                 finish_reason: null,
               }],
@@ -109,7 +113,7 @@ describe('StreamingToolScheduler & AgentEngine mid-stream speculative execution'
             emit({
               choices: [{
                 delta: {
-                  tool_calls: [{ index: 1, id: 'tc-2', type: 'function', function: { name: 'read_file', arguments: '{"path":"beta.ts"}' } }],
+                  tool_calls: [{ index: 1, id: 'tc-2', type: 'function', function: { name: 'read_file', arguments: '{"path":"beta.png"}' } }],
                 },
                 finish_reason: null,
               }],
@@ -138,27 +142,29 @@ describe('StreamingToolScheduler & AgentEngine mid-stream speculative execution'
         return { success: true, data: '' }
       })
 
-      const turns = await engine.run('Inspect alpha.ts')
+      const turns = await engine.run('Inspect alpha.png')
       expect(readStartedMidStream).toBe(true)
       // Must NOT re-execute the already-started speculative read after the stream ends
       expect(readSpy).toHaveBeenCalledTimes(protocol === 'chat/completions' ? 2 : 1)
       const toolResults = turns.flatMap(t => t.toolResults ?? [])
-      expect(toolResults[0]?.output).toContain('export const alpha = 10')
+      expect(toolResults[0]?.output).toContain('Loaded image alpha.png')
     },
   )
 
-  it('enforces a strict read-after-write barrier so reads after edit_file wait for the write', async () => {
+  it('enforces a strict read-after-write barrier so reads after write_file wait for the write', async () => {
     const { root, executor, engine } = createWorkspaceFixture('messages')
     const executionOrder: string[] = []
-    const origReadRange = executor.readFileRange!.bind(executor)
+    const origDispatch = (engine as any).dispatchTool.bind(engine)
     const origWrite = executor.writeFile.bind(executor)
 
-    vi.spyOn(executor, 'readFileRange').mockImplementation(async (path, ...rest) => {
-      executionOrder.push(`read:${path.endsWith('alpha.ts') ? 'alpha' : 'other'}`)
-      return origReadRange(path, ...rest)
+    vi.spyOn(engine as any, 'dispatchTool').mockImplementation(async (name: string, args: Record<string, unknown>, ...rest: any[]) => {
+      if (name === 'read_file') {
+        executionOrder.push(`read:${String(args.path).includes('alpha') ? 'alpha' : 'beta'}`)
+      }
+      return origDispatch(name, args, ...rest)
     })
     vi.spyOn(executor, 'writeFile').mockImplementation(async (path, content, meta) => {
-      executionOrder.push('write:alpha')
+      executionOrder.push('write:gamma')
       return origWrite(path, content, meta)
     })
 
@@ -169,23 +175,22 @@ describe('StreamingToolScheduler & AgentEngine mid-stream speculative execution'
       if (round === 1) {
         // 0: speculative read
         emit({ type: 'content_block_start', index: 0, content_block: { type: 'tool_use', id: 'c0', name: 'read_file', input: {} } })
-        emit({ type: 'content_block_delta', index: 0, delta: { type: 'input_json_delta', partial_json: '{"path":"alpha.ts"}' } })
+        emit({ type: 'content_block_delta', index: 0, delta: { type: 'input_json_delta', partial_json: '{"path":"alpha.png"}' } })
         emit({ type: 'content_block_stop', index: 0 })
         await new Promise(r => setTimeout(r, 15))
         // Read #0 already ran mid-stream
         expect(executionOrder).toEqual(['read:alpha'])
 
-        // 1: mutating edit_file -> triggers barrier!
-        emit({ type: 'content_block_start', index: 1, content_block: { type: 'tool_use', id: 'c1', name: 'edit_file', input: {} } })
+        // 1: mutating write_file -> triggers barrier!
+        emit({ type: 'content_block_start', index: 1, content_block: { type: 'tool_use', id: 'c1', name: 'write_file', input: {} } })
         emit({
           type: 'content_block_delta',
           index: 1,
           delta: {
             type: 'input_json_delta',
             partial_json: JSON.stringify({
-              path: 'alpha.ts',
-              old_content: 'export const alpha = 10',
-              new_content: 'export const alpha = 99',
+              path: 'gamma.ts',
+              content: 'export const gamma = 99\n',
             }),
           },
         })
@@ -193,7 +198,7 @@ describe('StreamingToolScheduler & AgentEngine mid-stream speculative execution'
 
         // 2: read_file AFTER barrier -> MUST NOT execute mid-stream!
         emit({ type: 'content_block_start', index: 2, content_block: { type: 'tool_use', id: 'c2', name: 'read_file', input: {} } })
-        emit({ type: 'content_block_delta', index: 2, delta: { type: 'input_json_delta', partial_json: '{"path":"alpha.ts"}' } })
+        emit({ type: 'content_block_delta', index: 2, delta: { type: 'input_json_delta', partial_json: '{"path":"beta.png"}' } })
         emit({ type: 'content_block_stop', index: 2 })
         await new Promise(r => setTimeout(r, 15))
         expect(executionOrder).toEqual(['read:alpha'])
@@ -208,15 +213,15 @@ describe('StreamingToolScheduler & AgentEngine mid-stream speculative execution'
       return { success: true, data: '' }
     })
 
-    const turns = await engine.run('Read, edit, and re-read alpha.ts')
-    expect(executionOrder).toEqual(['read:alpha', 'write:alpha', 'read:alpha'])
-    expect(readFileSync(join(root, 'alpha.ts'), 'utf8')).toBe('export const alpha = 99\n')
+    const turns = await engine.run('Read, patch, and re-read')
+    expect(executionOrder).toEqual(['read:alpha', 'write:gamma', 'read:beta'])
+    expect(readFileSync(join(root, 'gamma.ts'), 'utf8')).toBe('export const gamma = 99\n')
 
     const results = turns.flatMap(t => t.toolResults ?? [])
     expect(results.map(r => r.toolCallId)).toEqual(['c0', 'c1', 'c2'])
-    expect(results[0]?.output).toContain('export const alpha = 10')
+    expect(results[0]?.output).toContain('Loaded image alpha.png')
     expect(results[1]?.isError).toBe(false)
-    expect(results[2]?.output).toContain('export const alpha = 99')
+    expect(results[2]?.output).toContain('Loaded image beta.png')
   })
 
   it('caps concurrent mid-stream executions at maxParallelToolCalls and aborts cleanly on discard()', async () => {
@@ -253,7 +258,7 @@ describe('StreamingToolScheduler & AgentEngine mid-stream speculative execution'
           index: i,
           id: `read-${i}`,
           name: 'read_file',
-          argumentsJson: JSON.stringify({ path: `file-${i}.ts` }),
+          argumentsJson: JSON.stringify({ path: `file-${i}.png` }),
         }),
       ).toBe(true)
     }
@@ -277,15 +282,15 @@ describe('StreamingToolScheduler & AgentEngine mid-stream speculative execution'
     engine.subscribe(ev => observedEvents.push(ev.type))
 
     let speculativeSignal: AbortSignal | undefined
-    vi.spyOn(executor, 'searchFiles').mockImplementation((_pattern, _dir, opts) => {
-      speculativeSignal = opts?.signal
+    vi.spyOn(engine as any, 'dispatchTool').mockImplementation((_name: string, _args: unknown, _id: string, signal?: AbortSignal) => {
+      speculativeSignal = signal
       return new Promise(resolve => {
-        opts?.signal?.addEventListener('abort', () => resolve({ success: false, error: 'aborted' }), { once: true })
+        signal?.addEventListener('abort', () => resolve({ isError: true, errorKind: 'abort', output: 'aborted' }), { once: true })
       })
     })
     vi.spyOn(executor, 'streamMessage').mockImplementation(async (_url, _headers, _body, onLine) => {
-      onLine(`data: ${JSON.stringify({ type: 'content_block_start', index: 0, content_block: { type: 'tool_use', id: ' orphan-1', name: 'search_files', input: {} } })}`)
-      onLine(`data: ${JSON.stringify({ type: 'content_block_delta', index: 0, delta: { type: 'input_json_delta', partial_json: '{"pattern":"*.ts"}' } })}`)
+      onLine(`data: ${JSON.stringify({ type: 'content_block_start', index: 0, content_block: { type: 'tool_use', id: ' orphan-1', name: 'read_file', input: {} } })}`)
+      onLine(`data: ${JSON.stringify({ type: 'content_block_delta', index: 0, delta: { type: 'input_json_delta', partial_json: '{"path":"alpha.png"}' } })}`)
       onLine(`data: ${JSON.stringify({ type: 'content_block_stop', index: 0 })}`)
       await new Promise(r => setTimeout(r, 10))
       return { success: false, status: 500, error: 'upstream stream terminated abruptly' }

@@ -46,12 +46,12 @@ function checkSelfKillPidGuard(cmd: string, args: readonly string[]): string | n
       }
       if (a === '--') {
         for (const rest of args.slice(i + 1)) {
-          if (matchesProtectedPid(rest)) return 'Cannot terminate FluxAgent host process'
+          if (matchesProtectedPid(rest)) return 'Cannot terminate KaiLoong Harness host process'
         }
         break
       }
       if (matchesProtectedPid(a)) {
-        return 'Cannot terminate FluxAgent host process'
+        return 'Cannot terminate KaiLoong Harness host process'
       }
     }
   }
@@ -60,10 +60,10 @@ function checkSelfKillPidGuard(cmd: string, args: readonly string[]): string | n
     for (let i = 0; i < args.length; i += 1) {
       const a = args[i]!
       if ((a === '-P' || a === '--parent') && args[i + 1] && matchesProtectedPid(args[i + 1]!)) {
-        return 'Cannot terminate FluxAgent host process'
+        return 'Cannot terminate KaiLoong Harness host process'
       }
       if (!a.startsWith('-') && matchesProtectedPid(a)) {
-        return 'Cannot terminate FluxAgent host process'
+        return 'Cannot terminate KaiLoong Harness host process'
       }
     }
   }
@@ -71,7 +71,7 @@ function checkSelfKillPidGuard(cmd: string, args: readonly string[]): string | n
   if (cmd === 'taskkill' || cmd === 'taskkill.exe') {
     for (let i = 0; i < args.length; i += 1) {
       if (args[i]!.toLowerCase() === '/pid' && args[i + 1] && matchesProtectedPid(args[i + 1]!)) {
-        return 'Cannot terminate FluxAgent host process'
+        return 'Cannot terminate KaiLoong Harness host process'
       }
     }
   }
@@ -79,7 +79,7 @@ function checkSelfKillPidGuard(cmd: string, args: readonly string[]): string | n
   if (cmd === 'stop-process' || cmd === 'spps') {
     for (let i = 0; i < args.length; i += 1) {
       if (/^-(?:id)\b/i.test(args[i]!) && args[i + 1] && matchesProtectedPid(args[i + 1]!)) {
-        return 'Cannot terminate FluxAgent host process'
+        return 'Cannot terminate KaiLoong Harness host process'
       }
     }
   }

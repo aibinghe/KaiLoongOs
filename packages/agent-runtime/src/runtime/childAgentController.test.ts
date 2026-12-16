@@ -35,9 +35,9 @@ function streamModel(reply: (input: any) => { text?: string; tools?: Array<{ nam
   })
 }
 async function spawn(f: ReturnType<typeof fixture>, name: string, mode: 'full' | 'read_only', objective = 'Do the task') {
-  const receipt = await f.engine.dispatchTool('spawn_agent', { name, agent_type: 'worker', capability_mode: mode, objective })
+  const receipt = await f.engine.dispatchTool('agent', { action: 'spawn', name, agent_type: 'worker', capability_mode: mode, objective })
   const id = String(receipt).match(/Agent ID: ([\w-]+)/)![1]
-  await f.engine.dispatchTool('wait_agents', { agent_ids: [id], mode: 'all', timeout_ms: 3000 })
+  await f.engine.dispatchTool('agent', { action: 'wait', agent_ids: [id], mode: 'all', timeout_ms: 3000 })
   return id
 }
 
@@ -47,12 +47,12 @@ describe('named shared-runtime children', () => {
     f.engine.setSubAgentBudget({ maxParallelPerSession: 1 })
     streamModel(() => ({ text: 'done' }))
     const receipts = await Promise.allSettled(['first', 'second', 'third'].map(name =>
-      f.engine.dispatchTool('spawn_agent', { name, agent_type: 'worker', capability_mode: 'read_only', objective: 'Read only fixture' })))
+      f.engine.dispatchTool('agent', { action: 'spawn', name, agent_type: 'worker', capability_mode: 'read_only', objective: 'Read only fixture' })))
     const admitted = receipts.filter(receipt => receipt.status === 'fulfilled')
     expect(admitted).toHaveLength(1)
     expect(receipts.filter(receipt => receipt.status === 'rejected' && String(receipt.reason).includes('subagent_parallel_budget'))).toHaveLength(2)
     const id = String((admitted[0] as PromiseFulfilledResult<unknown>).value).match(/Agent ID: ([\w-]+)/)![1]
-    await f.engine.dispatchTool('wait_agents', { agent_ids: [id], mode: 'all', timeout_ms: 3000 })
+    await f.engine.dispatchTool('agent', { action: 'wait', agent_ids: [id], mode: 'all', timeout_ms: 3000 })
     expect(await spawn(f, 'fourth', 'read_only')).toMatch(/^agent-/)
   })
 
@@ -61,7 +61,7 @@ describe('named shared-runtime children', () => {
     f.engine.setSubAgentBudget({ maxParallelPerSession: 1 })
     streamModel(() => ({ text: 'done' }))
     vi.spyOn(f.engine.subAgentTaskManager, 'startTask').mockImplementationOnce(() => { throw new Error('fixture start failure') })
-    await expect(f.engine.dispatchTool('spawn_agent', { name: 'retry-name', agent_type: 'worker', capability_mode: 'read_only', objective: 'Fixture' })).rejects.toThrow('fixture start failure')
+    await expect(f.engine.dispatchTool('agent', { action: 'spawn', name: 'retry-name', agent_type: 'worker', capability_mode: 'read_only', objective: 'Fixture' })).rejects.toThrow('fixture start failure')
     expect(await spawn(f, 'retry-name', 'read_only')).toMatch(/^agent-/)
   })
   it.each([
@@ -71,7 +71,7 @@ describe('named shared-runtime children', () => {
     const f = fixture()
     f.engine.setSubAgentBudget(budget)
     writeFileSync(join(f.path, 'budget.txt'), 'test')
-    const transport = streamModel(() => ({ tools: [{ name: 'read_file', args: { path: 'budget.txt' } }] }))
+    const transport = streamModel(() => ({ tools: [{ name: 'run_command', args: { command: 'cat budget.txt' } }] }))
     const id = await spawn(f, '有界', 'read_only')
     expect(transport).toHaveBeenCalledTimes(1)
     expect(f.engine.getChildAgentController().get(id, 'root-session').lastOutcome).toBe('failed')
@@ -108,6 +108,21 @@ describe('named shared-runtime children', () => {
     expect(childCapabilityProfile('read_only', 'danger-full-access')).toBe('read-only')
   })
 
+  it('blocks the consolidated agent gateway inside a child even with the parent wire prefix', async () => {
+    const f = fixture()
+    let denied = false
+    streamModel(input => {
+      const result = input.messages.find((m: any) => m.role === 'tool')
+      if (result) {
+        denied = /disabled|permission denied/i.test(result.content)
+        return { text: 'Finished child.' }
+      }
+      return { tools: [{ name: 'call_tool', args: { name: 'agent', arguments: { action: 'list' } } }] }
+    })
+    await spawn(f, 'scoped', 'full')
+    expect(denied).toBe(true)
+  })
+
   it('uses the full engine to write a real file and preserves transcript, name, color and follow-up identity', async () => {
     const f = fixture()
     streamModel(input => {
@@ -117,11 +132,11 @@ describe('named shared-runtime children', () => {
         return { text: 'Follow-up used my previous result.' }
       }
       if (input.messages.some((m: any) => m.role === 'tool' && m.content?.includes('COMMAND_VERIFIED'))) return { text: 'File written and verified' }
-      if (input.messages.some((m: any) => m.role === 'tool' && m.content?.includes('written'))) return { tools: [{ name: 'run_command', args: { command: 'test -s child-output.txt && echo COMMAND_VERIFIED', display_kind: 'check', display_title: '验证子代理产物' } }] }
-      return { tools: [{ name: 'write_file', args: { path: 'child-output.txt', content: 'REAL_CHILD_WRITE' } }] }
+      if (input.messages.some((m: any) => m.role === 'tool' && m.content?.includes('child-output.txt'))) return { tools: [{ name: 'run_command', args: { command: 'test -s child-output.txt && echo COMMAND_VERIFIED' } }] }
+      return { tools: [{ name: 'write_file', args: { path: 'child-output.txt', content: 'REAL_CHILD_WRITE\n' } }] }
     })
     const id = await spawn(f, '星河', 'full')
-    expect(readFileSync(join(f.path, 'child-output.txt'), 'utf8')).toBe('REAL_CHILD_WRITE')
+    expect(readFileSync(join(f.path, 'child-output.txt'), 'utf8')).toBe('REAL_CHILD_WRITE\n')
     const controller = f.engine.getChildAgentController()
     const detail = controller.read(id, 'root-session', 0, 100)
     expect(detail.agent).toMatchObject({ name: '星河', roleId: 'worker', roleLabel: 'Worker', mode: 'full', state: 'idle', lastOutcome: 'completed', reasoning: { enabled: true, effort: 'high' } })
@@ -146,7 +161,7 @@ describe('named shared-runtime children', () => {
     let calls = 0
     streamModel(input => {
       expect(input.tools.some((tool: any) => tool.function?.name === 'write_file')).toBe(true)
-      if (++calls === 1) return { tools: [{ name: 'write_file', args: { path: 'forbidden.txt', content: 'no' } }] }
+      if (++calls === 1) return { tools: [{ name: 'write_file', args: { path: 'forbidden.txt', content: 'no\n' } }] }
       expect(JSON.stringify(input.messages)).toContain('read-only')
       return { text: 'Read-only mode correctly rejected the requested write.' }
     })
@@ -160,17 +175,17 @@ describe('named shared-runtime children', () => {
   it('routes child approval to the exact session and resumes the waiting execution', async () => {
     const f = fixture()
     f.engine.setApprovalPolicy('ask')
-    streamModel(input => input.messages.some((message: any) => message.role === 'tool' && message.content?.includes('written'))
-      ? { text: 'Approved write finished.' } : { tools: [{ name: 'write_file', args: { path: 'approved.txt', content: 'approved' } }] })
-    const receipt = await f.engine.dispatchTool('spawn_agent', { name: '问津', agent_type: 'worker', capability_mode: 'full', objective: 'Write after approval' })
+    streamModel(input => input.messages.some((message: any) => message.role === 'tool' && message.content?.includes('approved.txt'))
+      ? { text: 'Approved write finished.' } : { tools: [{ name: 'write_file', args: { path: 'approved.txt', content: 'approved\n' } }] })
+    const receipt = await f.engine.dispatchTool('agent', { action: 'spawn', name: '问津', agent_type: 'worker', capability_mode: 'full', objective: 'Write after approval' })
     const id = receipt.match(/Agent ID: ([\w-]+)/)![1]
     const controller = f.engine.getChildAgentController()
     await vi.waitFor(() => expect(controller.get(id, 'root-session').pendingRequests).toHaveLength(1))
     const request = controller.get(id, 'root-session').pendingRequests[0]
     expect(() => controller.respond(id, 'wrong-session', request.id, 'allow-once')).toThrow()
     expect(controller.respond(id, 'root-session', request.id, 'allow-once')).toBe(true)
-    await f.engine.dispatchTool('wait_agents', { agent_ids: [id], mode: 'all', timeout_ms: 3000 })
-    expect(readFileSync(join(f.path, 'approved.txt'), 'utf8')).toBe('approved')
+    await f.engine.dispatchTool('agent', { action: 'wait', agent_ids: [id], mode: 'all', timeout_ms: 3000 })
+    expect(readFileSync(join(f.path, 'approved.txt'), 'utf8')).toBe('approved\n')
   })
 
   it('interrupts an active child without destroying its identity and continues it later', async () => {
@@ -186,11 +201,11 @@ describe('named shared-runtime children', () => {
       requestStarted()
       return new Promise(resolve => options?.signal?.addEventListener('abort', () => resolve({ success: false, error: 'Aborted' }), { once: true }))
     })
-    const receipt = await f.engine.dispatchTool('spawn_agent', { name: '停云', agent_type: 'research', capability_mode: 'read_only', objective: 'Wait for interruption' })
+    const receipt = await f.engine.dispatchTool('agent', { action: 'spawn', name: '停云', agent_type: 'research', capability_mode: 'read_only', objective: 'Wait for interruption' })
     const id = receipt.match(/Agent ID: ([\w-]+)/)![1]
     await started
     f.engine.getChildAgentController().interrupt(id, 'root-session')
-    await f.engine.dispatchTool('wait_agents', { agent_ids: [id], mode: 'all', timeout_ms: 3000 })
+    await f.engine.dispatchTool('agent', { action: 'wait', agent_ids: [id], mode: 'all', timeout_ms: 3000 })
     expect(f.engine.getChildAgentController().get(id, 'root-session')).toMatchObject({ name: '停云', state: 'idle', lastOutcome: 'interrupted' })
     mock.mockRestore(); streamModel(() => ({ text: 'Continued after interruption.' }))
     const followup = f.engine.followupChildAgent(id, 'Continue now')
@@ -232,7 +247,7 @@ describe('named shared-runtime children', () => {
   it('rejects unnamed production delegation instead of silently using the old execution loop', async () => {
     const f = fixture()
     const fetch = vi.spyOn(globalThis, 'fetch')
-    await expect(f.engine.dispatchTool('spawn_agent', { agent_type: 'worker', objective: 'No identity' })).rejects.toThrow('name')
+    await expect(f.engine.dispatchTool('agent', { action: 'spawn', agent_type: 'worker', objective: 'No identity' })).rejects.toThrow('name')
     expect(f.runtime.subAgentTaskManager.listTasks()).toEqual([])
     expect(fetch).not.toHaveBeenCalled()
   })
@@ -245,14 +260,14 @@ describe('named shared-runtime children', () => {
     const followup = f.engine.followupChildAgent(id, 'second execution')
     const execution = followup.match(/Execution ID: ([a-zA-Z0-9_-]+)/)![1]
     await f.runtime.subAgentTaskManager.waitForTasks({ agentIds: [execution], mode: 'all', timeoutMs: 3000 })
-    await f.engine.dispatchTool('detach_agent', { agent_id: id })
+    await f.engine.orchestration.dispatchTool('detach_agent', { agent_id: id })
     expect(f.runtime.subAgentTaskManager.getTask(execution)?.joinPolicy).toBe('detached')
     expect(f.runtime.subAgentTaskManager.getTask(firstExecution)?.joinPolicy).toBe('required')
-    const waited = await f.engine.dispatchTool('wait_agents', { agent_ids: [id], include_results: true })
+    const waited = await f.engine.dispatchTool('agent', { action: 'wait', agent_ids: [id], include_results: true })
     expect(waited).toContain('finished')
     expect(waited).toContain('- agentId: ' + id)
     expect(waited).toContain('executionId: ' + execution)
-    const read = await f.engine.dispatchTool('read_agent', { agent_id: execution })
+    const read = await f.engine.dispatchTool('agent', { action: 'read', agent_id: execution })
     expect(JSON.parse(String(read)).agent.agentId).toBe(id)
     expect(JSON.parse(String(read)).agent.executionId).toBe(execution)
     const retry = f.engine.retrySubAgentTask(id)
@@ -265,7 +280,7 @@ describe('named shared-runtime children', () => {
 
   it('fences duplicate concurrent launches before a child record exists', async () => {
     const f = fixture(); streamModel(() => ({ text: 'done' }))
-    const launches = await Promise.allSettled([1, 2].map(() => f.engine.dispatchTool('spawn_agent', { name: '同名', agent_type: 'worker', objective: 'Run once' })))
+    const launches = await Promise.allSettled([1, 2].map(() => f.engine.dispatchTool('agent', { action: 'spawn', name: '同名', agent_type: 'worker', objective: 'Run once' })))
     expect(launches.filter(result => result.status === 'fulfilled')).toHaveLength(1)
     expect(f.runtime.subAgentTaskManager.listTasks()).toHaveLength(1)
   })
@@ -293,7 +308,7 @@ describe('named shared-runtime children', () => {
     let rounds = 0
     streamModel(input => {
       expect(input.tools.some((tool: any) => tool.function?.name === 'write_file')).toBe(false)
-      if (++rounds === 1) return { tools: [{ name: 'write_file', args: { path: 'forbidden-followup.txt', content: 'no' } }] }
+      if (++rounds === 1) return { tools: [{ name: 'write_file', args: { path: 'forbidden-followup.txt', content: 'no\n' } }] }
       return { text: 'continued with reduced permissions' }
     })
     const followup = f.engine.followupChildAgent(id, 'Work with reduced authority')
@@ -310,11 +325,11 @@ describe('named shared-runtime children', () => {
     streamModel(input => {
       workingRequests++
       expect(input.max_tokens ?? input.max_completion_tokens).toBe(256)
-      return { tools: [{ name: 'read_file', args: { path: 'budget-source.txt' } }] }
+      return { tools: [{ name: 'run_command', args: { command: 'cat budget-source.txt' } }] }
     })
-    const receipt = await f.engine.dispatchTool('spawn_agent', { name: '有界', agent_type: 'bounded_role_fixture', objective: 'Read source' })
+    const receipt = await f.engine.dispatchTool('agent', { action: 'spawn', name: '有界', agent_type: 'bounded_role_fixture', objective: 'Read source' })
     const id = String(receipt).match(/Agent ID: ([a-zA-Z0-9_-]+)/)![1]
-    await f.engine.dispatchTool('wait_agents', { agent_ids: [id], timeout_ms: 3000 })
+    await f.engine.dispatchTool('agent', { action: 'wait', agent_ids: [id], timeout_ms: 3000 })
     const child = f.engine.getChildAgentController().get(id, 'root-session')
     expect(workingRequests).toBe(1)
     expect(child.lastOutcome).toBe('partial')
@@ -326,22 +341,22 @@ describe('named shared-runtime children', () => {
     writeFileSync(join(f.path, 'source.txt'), 'source')
     registerAgent({ id: 'parent_limit_fixture', label: 'Parent bounded', description: 'Parent bounded', systemPrompt: 'Read', maxTurns: 3, maxParallel: 3 })
     let requests = 0
-    streamModel(() => { requests++; return { tools: [{ name: 'read_file', args: { path: 'source.txt' } }] } })
-    const receipt = await f.engine.dispatchTool('spawn_agent', { name: '守界', agent_type: 'parent_limit_fixture', objective: 'Read' })
+    streamModel(() => { requests++; return { tools: [{ name: 'run_command', args: { command: 'cat source.txt' } }] } })
+    const receipt = await f.engine.dispatchTool('agent', { action: 'spawn', name: '守界', agent_type: 'parent_limit_fixture', objective: 'Read' })
     const id = String(receipt).match(/Agent ID: ([a-zA-Z0-9_-]+)/)![1]
-    await f.engine.dispatchTool('wait_agents', { agent_ids: [id], timeout_ms: 3000 })
+    await f.engine.dispatchTool('agent', { action: 'wait', agent_ids: [id], timeout_ms: 3000 })
     expect(requests).toBe(1)
     expect(f.engine.getChildAgentController().get(id, 'root-session').finalText).toContain('Stopped after 1 tool rounds')
   })
   it('rejects a completed-looking answer when role evidence requirements are unmet', async () => {
     const f = fixture(); streamModel(() => ({ text: 'An unverified claim' }))
-    registerAgent({ id: 'evidence_role_fixture', label: 'Evidence', description: 'Evidence role', systemPrompt: 'Verify sources', maxTurns: 4, maxParallel: 1, requiredToolCalls: { read_file: 1 } })
-    const receipt = await f.engine.dispatchTool('spawn_agent', { name: '求证', agent_type: 'evidence_role_fixture', objective: 'Verify before reporting' })
+    registerAgent({ id: 'evidence_role_fixture', label: 'Evidence', description: 'Evidence role', systemPrompt: 'Verify sources', maxTurns: 4, maxParallel: 1, requiredToolCalls: { run_command: 1 } })
+    const receipt = await f.engine.dispatchTool('agent', { action: 'spawn', name: '求证', agent_type: 'evidence_role_fixture', objective: 'Verify before reporting' })
     const id = String(receipt).match(/Agent ID: ([a-zA-Z0-9_-]+)/)![1]
-    await f.engine.dispatchTool('wait_agents', { agent_ids: [id], timeout_ms: 3000 })
+    await f.engine.dispatchTool('agent', { action: 'wait', agent_ids: [id], timeout_ms: 3000 })
     const child = f.engine.getChildAgentController().get(id, 'root-session')
     expect(child.lastOutcome).toBe('partial')
-    expect(child.error).toContain('read_file (0/1)')
+    expect(child.error).toContain('run_command (0/1)')
     expect(f.runtime.subAgentTaskManager.getTask(child.executionId)?.runtimeTask.status).toBe('failed')
   })
 
@@ -353,9 +368,9 @@ describe('named shared-runtime children', () => {
         if (options?.signal?.aborted) resolve({ success: false, error: 'Aborted' })
         else options?.signal?.addEventListener('abort', () => resolve({ success: false, error: 'Aborted' }), { once: true })
       }))
-    const receipt = await f.engine.dispatchTool('spawn_agent', { name: '时限', agent_type: 'deadline_role_fixture', objective: 'Do not hang' })
+    const receipt = await f.engine.dispatchTool('agent', { action: 'spawn', name: '时限', agent_type: 'deadline_role_fixture', objective: 'Do not hang' })
     const id = String(receipt).match(/Agent ID: ([a-zA-Z0-9_-]+)/)![1]
-    await f.engine.dispatchTool('wait_agents', { agent_ids: [id], timeout_ms: 3000 })
+    await f.engine.dispatchTool('agent', { action: 'wait', agent_ids: [id], timeout_ms: 3000 })
     const child = f.engine.getChildAgentController().get(id, 'root-session')
     expect(child).toMatchObject({ state: 'idle', lastOutcome: 'failed' })
     expect(child.error).toContain('model request timed out after 15ms')
@@ -381,7 +396,8 @@ describe('named shared-runtime children', () => {
         : { text: 'Implemented in isolated worktree.' }
     })
 
-    const receipt = await f.engine.dispatchTool('spawn_agent', {
+    const receipt = await f.engine.dispatchTool('agent', {
+      action: 'spawn',
       name: '分支工兵',
       agent_type: 'worker',
       capability_mode: 'full',
@@ -390,7 +406,7 @@ describe('named shared-runtime children', () => {
     })
     expect(String(receipt)).toContain('[isolated Git worktree]')
     const id = String(receipt).match(/Agent ID: ([a-zA-Z0-9_-]+)/)![1]
-    const waitOutput = String(await f.engine.dispatchTool('wait_agents', { agent_ids: [id], timeout_ms: 5000 }))
+    const waitOutput = String(await f.engine.dispatchTool('agent', { action: 'wait', agent_ids: [id], timeout_ms: 5000 }))
 
     const child = f.engine.getChildAgentController().get(id, 'root-session')
     expect(child.isolation).toBe('worktree')
@@ -437,16 +453,16 @@ describe('named shared-runtime children', () => {
       round += 1
       const serialized = JSON.stringify(input.messages)
       if (round === 1) {
-        return { tools: [{ name: 'read_file', args: { path: 'shared.ts' } }] }
+        return { tools: [{ name: 'tool_search', args: { query: 'memory' } }] }
       }
       if (round === 2) {
-        expect(serialized).toContain('seed = 7')
+        expect(serialized).toContain('memory')
         return { text: 'ROUND_ONE_CLEAN_INSPECTION_DONE' }
       }
       if (round === 3) {
         // Must have restored Round 1 transcript turns onto the recreated runtime
         expect(serialized).toContain('ROUND_ONE_CLEAN_INSPECTION_DONE')
-        return { tools: [{ name: 'read_file', args: { path: 'shared.ts' } }] }
+        return { tools: [{ name: 'run_command', args: { command: 'cat shared.ts' } }] }
       }
       if (round === 4) {
         expect(serialized).not.toContain('ENOENT')
@@ -456,7 +472,8 @@ describe('named shared-runtime children', () => {
       return { text: 'ROUND_TWO_FOLLOWUP_WRITE_DONE' }
     })
 
-    const spawnOut = await f.engine.dispatchTool('spawn_agent', {
+    const spawnOut = await f.engine.dispatchTool('agent', {
+      action: 'spawn',
       name: '复用了无痕分支',
       agent_type: 'worker',
       capability_mode: 'full',
@@ -464,7 +481,7 @@ describe('named shared-runtime children', () => {
       objective: 'Inspect shared.ts without editing',
     })
     const id = String(spawnOut).match(/Agent ID: ([a-zA-Z0-9_-]+)/)![1]
-    await f.engine.dispatchTool('wait_agents', { agent_ids: [id], timeout_ms: 5000 })
+    await f.engine.dispatchTool('agent', { action: 'wait', agent_ids: [id], timeout_ms: 5000 })
 
     const controller = f.engine.getChildAgentController()
     const afterRound1 = controller.get(id, 'root-session')
@@ -494,7 +511,7 @@ describe('named shared-runtime children', () => {
         'data: ' + JSON.stringify({
           choices: [{
             delta: {
-              tool_calls: [{ index: 0, id: 'tc-r', type: 'function', function: { name: 'read_file', arguments: '{"path":"r.txt"}' } }],
+              tool_calls: [{ index: 0, id: 'tc-r', type: 'function', function: { name: 'run_command', arguments: '{"command":"cat r.txt"}' } }],
             },
             finish_reason: 'tool_calls',
           }],
@@ -525,13 +542,13 @@ describe('named shared-runtime children', () => {
         return { text: 'Implemented feature.ts.' }
       }
       if (step === 3) {
-        return { tools: [{ name: 'read_file', args: { path: 'feature.ts' } }] }
+        return { tools: [{ name: 'run_command', args: { command: 'cat feature.ts' } }] }
       }
       if (step === 4) {
         return {
           tools: [{
             name: 'edit_file',
-            args: { path: 'feature.ts', old_content: 'ok = true', new_content: 'ok = false' },
+            args: { path: 'feature.ts', edits: [{ old_text: 'export const ok = true', new_text: 'export const ok = false' }], overwrite_unread: true },
           }],
         }
       }
@@ -593,13 +610,13 @@ describe('named shared-runtime children', () => {
       callCounts.set(convId, round)
       if (url.endsWith('/responses')) {
         const output = round === 1
-          ? [{ type: 'function_call', call_id: 'r-' + round, name: 'read_file', arguments: '{"path":"target.ts"}' }]
+          ? [{ type: 'function_call', call_id: 'r-' + round, name: 'run_command', arguments: '{"command":"cat target.ts"}' }]
           : [{ type: 'message', content: [{ type: 'output_text', text: 'target.ts:1 reviewed cleanly with zero defects.' }] }]
         onLine(`data: ${JSON.stringify({ type: 'response.completed', response: { id: 'resp-' + round, status: 'completed', output, usage: { input_tokens: 20, output_tokens: 10 } } })}`)
         return { success: true, data: '' }
       }
       const delta = round === 1
-        ? { tool_calls: [{ index: 0, id: 'r-' + round, type: 'function', function: { name: 'read_file', arguments: '{"path":"target.ts"}' } }] }
+        ? { tool_calls: [{ index: 0, id: 'r-' + round, type: 'function', function: { name: 'run_command', arguments: '{"command":"cat target.ts"}' } }] }
         : { content: 'target.ts:1 reviewed cleanly with zero defects.' }
       const hasTools = 'tool_calls' in delta
       onLine(`data: ${JSON.stringify({ choices: [{ delta, finish_reason: hasTools ? 'tool_calls' : 'stop' }], usage: { prompt_tokens: 20, completion_tokens: 10 } })}`)
@@ -607,23 +624,25 @@ describe('named shared-runtime children', () => {
       return { success: true, data: '' }
     })
 
-    const reviewerSpawn = await engine.dispatchTool('spawn_agent', {
+    const reviewerSpawn = await engine.dispatchTool('agent', {
+      action: 'spawn',
       name: '审阅官',
       agent_type: 'reviewer',
       objective: 'Review target.ts',
     })
     const reviewerId = String(reviewerSpawn).match(/Agent ID: ([\w-]+)/)![1]
-    await engine.dispatchTool('wait_agents', { agent_ids: [reviewerId], mode: 'all', timeout_ms: 5000 })
+    await engine.dispatchTool('agent', { action: 'wait', agent_ids: [reviewerId], mode: 'all', timeout_ms: 5000 })
 
     runtime.engine.setAvailableModelPresets(['gpt-6.2-astra', 'gpt-6.2-astra-mini', 'gpt-5-mini'])
-    const verifierSpawn = await engine.dispatchTool('spawn_agent', {
+    const verifierSpawn = await engine.dispatchTool('agent', {
+      action: 'spawn',
       name: '快检员',
       agent_type: 'verifier',
       model: 'gpt-6.2-astra-mini',
       objective: 'Check target.ts',
     })
     const verifierId = String(verifierSpawn).match(/Agent ID: ([\w-]+)/)![1]
-    await engine.dispatchTool('wait_agents', { agent_ids: [verifierId], mode: 'all', timeout_ms: 5000 })
+    await engine.dispatchTool('agent', { action: 'wait', agent_ids: [verifierId], mode: 'all', timeout_ms: 5000 })
 
     const controller = runtime.engine.getChildAgentController()!
     const reviewerSnap = controller.get(reviewerId, 'openai-root')

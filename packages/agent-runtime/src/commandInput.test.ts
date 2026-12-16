@@ -54,17 +54,12 @@ describe('command input normalization', () => {
     } finally { h.engine.destroy() }
   })
 
-  it.each([
-    [{ display_kind: 'check' }, { kind: 'check', title: 'Verify execution result' }],
-    [{ display_title: '自定义工作' }, { kind: 'work', title: '自定义工作' }],
-    [{ preview_url: 'http://localhost:3000' }, { kind: 'service', title: 'Run local service' }],
-    [{ display_kind: null, display_title: null, env: null }, { kind: 'work', title: 'Run task step' }],
-  ])('uses structured intent for omitted presentation fields: %j', async (overrides, expected) => {
+  it('accepts nullable optional env and uses default work presentation', async () => {
     const h = harness()
     try {
-      const result = await h.execute({ id: 'call', name: 'run_command', arguments: { command: 'fixture', run_in_background: true, ...overrides } })
+      const result = await h.execute({ id: 'call', name: 'run_command', arguments: { command: 'fixture', run_in_background: true, env: null } })
       expect(result.isError).toBe(false)
-      expect(h.startBackgroundCommand.mock.calls[0]![4]).toMatchObject(expected)
+      expect(h.startBackgroundCommand.mock.calls[0]![4]).toMatchObject({ kind: 'work', title: 'Run task step' })
     } finally { h.engine.destroy() }
   })
 

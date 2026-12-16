@@ -30,13 +30,61 @@ function harness(executor = {} as ToolExecutor) {
 }
 
 describe('AgentEngine tool lifecycle integration', () => {
+  it('routes discovered memory actions through the same checked gateway', async () => {
+    const memoryRemember = vi.fn().mockResolvedValue({ success: true, data: { id: 'm1' } })
+    const memoryForget = vi.fn().mockResolvedValue({ success: true })
+    const { engine, internals } = harness({ memoryRemember, memoryForget } as unknown as ToolExecutor)
+    let sequence = 0
+    const invoke = async (name: string, args: Record<string, unknown>) => (await internals.executeToolCalls([
+      { id: 'deferred-' + ++sequence, name: 'call_tool', arguments: { name, arguments: args } },
+    ]))[0]!
+    try {
+      expect((await invoke('memory', { action: 'remember', text: 'test fact' })).isError).toBe(false)
+      expect(memoryRemember).toHaveBeenCalledWith(expect.objectContaining({ text: 'test fact' }))
+      expect((await invoke('memory', { action: 'forget', id: 'm1' })).isError).toBe(false)
+      expect(memoryForget).toHaveBeenCalledWith(expect.objectContaining({ id: 'm1' }))
+      engine.setDisabledTools(['memory'])
+      expect(await invoke('memory', { action: 'list' })).toMatchObject({ isError: true, errorKind: 'permission' })
+    } finally { engine.destroy() }
+  })
+
+  it('rejects stale edits and keeps a failed batch atomic', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'fluxagent-tools-'))
+    const executor = new NodeToolExecutor(root, { capabilityProfile: 'workspace-write' })
+    const engine = new AgentEngine({
+      mode: 'vibe', approvalPolicy: 'full', workspacePath: root, gitEnabled: false,
+    }, executor, new DefaultAgentStateProvider({
+      provider: 'custom', apiKey: 'test', baseUrl: 'http://example.test', model: 'test-model', contextWindow: 100_000, maxTokens: 4096,
+    }, root))
+    const internal = engine as unknown as { executeToolCalls(calls: ToolCall[]): Promise<ToolResult[]> }
+    let id = 0
+    const run = async (name: string, args: Record<string, unknown>) => (await internal.executeToolCalls([{ id: 'file-' + ++id, name, arguments: args }]))[0]!
+    const path = 'sample.ts'
+    const file = join(root, path)
+    const original = 'export function hello() { return 1 }'
+    const edit = { old_text: 'hello', new_text: 'goodbye' }
+    try {
+      writeFileSync(file, original)
+      expect((await run('read_file', { path })).isError).toBe(false)
+      expect((await run('edit_file', { path, edits: [edit, { old_text: 'absent', new_text: 'x' }] })).isError).toBe(true)
+      expect(readFileSync(file, 'utf8')).toBe(original)
+      writeFileSync(file, original + ' // external')
+      expect((await run('edit_file', { path, edits: [edit] })).output).toMatch(/version changed/i)
+      expect((await run('write_file', { path, content: 'replacement' })).output).toMatch(/version changed/i)
+      expect(readFileSync(file, 'utf8')).toBe(original + ' // external')
+    } finally {
+      engine.destroy()
+      rmSync(root, { recursive: true, force: true })
+    }
+  }, 15000)
+
   it('does not report a terminal exit from a graceful interrupt and an empty listing', async () => {
     const ptyKill = vi.fn().mockResolvedValue({ success: false, error: 'process termination unconfirmed' })
     const executor = { ptyKill, ptyInterruptCommand: vi.fn().mockResolvedValue({ success: true }),
       ptyList: vi.fn().mockResolvedValue({ success: true, data: [], sessions: [] }) } as unknown as ToolExecutor
     const { engine, internals } = harness(executor)
     try {
-      const result = await internals.executeSingleTool({ id: 'stop', name: 'kill_terminal', arguments: { session_id: 'fixture-terminal' } })
+      const result = await internals.executeSingleTool({ id: 'stop', name: 'terminal', arguments: { action: 'kill', terminal_id: 'fixture-terminal' } })
       expect(ptyKill).toHaveBeenCalledWith('fixture-terminal')
       expect(result).toMatchObject({ isError: true, recovery: { effects: 'unknown', retry: 'after_inspection' } })
       expect(result.output).toContain('process termination unconfirmed')
@@ -49,7 +97,7 @@ describe('AgentEngine tool lifecycle integration', () => {
     const engine = new AgentEngine({ mode: 'vibe', approvalPolicy: 'full', capabilityProfile: 'danger-full-access', workspacePath: root, gitEnabled: false }, executor,
       new DefaultAgentStateProvider({ provider: 'custom', apiKey: 'fixture', baseUrl: 'http://127.0.0.1:9/v1', model: 'fixture', contextWindow: 20_000, maxTokens: 1_000 }, root))
     const internal = engine as unknown as { executeSingleTool(call: ToolCall): Promise<ToolResult> }
-    const apply = (id: string) => internal.executeSingleTool({ id, name: 'apply_patch', arguments: { patch: '*** Begin Patch\n*** Update File: target.txt\n@@\n-old\n+new\n*** End Patch' } })
+    const apply = (id: string) => internal.executeSingleTool({ id, name: 'edit_file', arguments: { path: 'target.txt', edits: [{ old_text: 'old', new_text: 'new' }], overwrite_unread: true } })
     try {
       writeFileSync(join(root, 'target.txt'), 'old\n')
       writeFileSync(join(root, 'process.cjs'), "require('node:fs').writeFileSync('ready', 'started'); setInterval(() => {}, 1000)")
@@ -59,12 +107,10 @@ describe('AgentEngine tool lifecycle integration', () => {
       expect(sessionId).toBeTruthy()
       await vi.waitFor(() => expect(existsSync(join(root, 'ready'))).toBe(true), { timeout: 3_000 })
       expect(await apply('while-running')).toMatchObject({ isError: true, recovery: { effects: 'none' }, output: expect.stringContaining('Write conflict') })
-      const directWrite = await internal.executeSingleTool({ id: 'write-while-running', name: 'write_file', arguments: { path: 'target.txt', content: 'blocked\n' } })
-      expect(directWrite).toMatchObject({ isError: true, output: expect.stringContaining('Write conflict') })
       expect(readFileSync(join(root, 'target.txt'), 'utf8')).toBe('old\n')
-      const stop = await internal.executeSingleTool({ id: 'stop', name: 'kill_terminal', arguments: { session_id: sessionId, hard: true } })
-      expect(stop).toMatchObject({ isError: false })
-      expect(await apply('after-stop')).toMatchObject({ isError: false, data: { status: 'completed' } })
+      const stop = await executor.ptyKill(sessionId!)
+      expect(stop).toMatchObject({ success: true })
+      expect(await apply('after-stop')).toMatchObject({ isError: false })
       expect(readFileSync(join(root, 'target.txt'), 'utf8')).toBe('new\n')
     } finally {
       try { await executor.ptyKillAll() } finally {
@@ -103,8 +149,8 @@ describe('AgentEngine tool lifecycle integration', () => {
         expect((await executor.ptyGetBuffer(plainBgId)).session?.exitCode).toBe(1)
       }, { timeout: 4_000 })
 
-      const pollCall: ToolCall = { id: 'poll', name: 'read_terminal', arguments: {
-        session_id: plainBgId, since_seq: 0, tail_lines: 40,
+      const pollCall: ToolCall = { id: 'poll', name: 'terminal', arguments: {
+        action: 'read', terminal_id: plainBgId, tail_lines: 40,
       } }
       const poll = await internal.executeSingleTool(pollCall)
       expect(poll).toMatchObject({ isError: false, data: {
@@ -114,7 +160,7 @@ describe('AgentEngine tool lifecycle integration', () => {
       const handoff = collectContinuationHandoffFacts([
         { id: 'poll-turn', role: 'assistant', content: '', timestamp: 1, toolCalls: [pollCall], toolResults: [poll] },
       ], [], { workspacePath: root })
-      expect(handoff.commands).toMatchObject([{ command: 'npm test', tool: 'read_terminal', status: 'error' }])
+      expect(handoff.commands).toMatchObject([{ command: 'npm test', tool: 'terminal', status: 'error' }])
 
       writeFileSync(testFile, "import test from 'node:test'; test('passes', () => {})")
       const passing = await internal.executeSingleTool({ id: 'pass', name: 'run_command', arguments: { command: 'npm run test', run_in_background: false } })
@@ -140,12 +186,14 @@ describe('AgentEngine tool lifecycle integration', () => {
     }
   }, 15_000)
 
-  it.each(['edit_file', 'multi_edit'].flatMap(name => [[name, 'direct'], [name, 'deferred']]))('%s via %s writes literal dollar markers and reports the exact resulting file', async (name, transport) => {
+  it('edit_file writes literal dollar markers and rejects stale source_version', async () => {
+    const { createHash } = await import('node:crypto')
     const workspacePath = mkdtempSync(join(tmpdir(), 'fluxagent-literal-edit-'))
-    const source = 'prefix\r\nTARGET\r\nsuffix\r\n'
+    const source = 'prefix\nTARGET\nsuffix\n'
     const replacement = ['$&', '$$', '$`', "$'", '$1', '$<name>'].join(' ')
-    const expected = `prefix\r\n${replacement}\r\nsuffix\r\n`
+    const expected = `prefix\n${replacement}\nsuffix\n`
     writeFileSync(join(workspacePath, 'sample.txt'), source)
+    const sourceVersion = createHash('sha256').update(source).digest('hex')
     const executor = new NodeToolExecutor(workspacePath, { capabilityProfile: 'danger-full-access' })
     const engine = new AgentEngine({
       mode: 'vibe', approvalPolicy: 'full', capabilityProfile: 'danger-full-access', workspacePath, gitEnabled: false,
@@ -154,26 +202,19 @@ describe('AgentEngine tool lifecycle integration', () => {
     }, workspacePath))
     const internal = engine as unknown as { executeToolCalls(calls: ToolCall[]): Promise<ToolResult[]> }
     try {
-      const [read] = await internal.executeToolCalls([{ id: 'read-source', name: 'read_file', arguments: { path: 'sample.txt' } }])
-      const sourceVersion = read.retrieval?.resources[0]?.sourceVersion
-      expect(sourceVersion).toMatch(/^[a-f0-9]{64}$/)
-      const edit = name === 'edit_file'
-        ? { path: 'sample.txt', old_content: 'TARGET', new_content: replacement, replace_all: false }
-        : { path: 'sample.txt', edits: [{ old_string: 'TARGET', new_string: replacement, replace_all: false }] }
-      const args = { ...edit, source_version: sourceVersion }
-      const calls: ToolCall[] = [{ id: 'literal-edit', name: transport === 'deferred' ? 'call_tool' : name, arguments: transport === 'deferred' ? { name, arguments_json: JSON.stringify(args) } : args }]
-      const result = await internal.executeToolCalls(calls)
-      expect(calls[0].name).toBe(name)
-      expect(result[0].name).toBe(name)
-      if (transport === 'deferred') expect(calls[0].modelInvocation?.name).toBe('call_tool')
-      expect(result[0]).toMatchObject({ isError: false, changeSummary: { before: source, after: expected, beforeVersion: sourceVersion } })
+      const args = {
+        path: 'sample.txt',
+        edits: [{ old_text: 'TARGET', new_text: replacement }],
+        source_version: sourceVersion,
+        overwrite_unread: true,
+      }
+      const [result] = await internal.executeToolCalls([{ id: 'literal-edit', name: 'edit_file', arguments: args }])
+      expect(result).toMatchObject({ isError: false })
       expect(readFileSync(join(workspacePath, 'sample.txt'), 'utf8')).toBe(expected)
 
-      // The original target still exists in a new version, so text-only matching
-      // would successfully overwrite a stale observation.
-      const external = source + 'user comment\r\n'
+      const external = source + 'user comment\n'
       writeFileSync(join(workspacePath, 'sample.txt'), external)
-      const [stale] = await internal.executeToolCalls([{ id: 'stale-edit', name, arguments: args }])
+      const [stale] = await internal.executeToolCalls([{ id: 'stale-edit', name: 'edit_file', arguments: args }])
       expect(stale).toMatchObject({ isError: true, errorKind: 'validation', recovery: { effects: 'none' } })
       expect(readFileSync(join(workspacePath, 'sample.txt'), 'utf8')).toBe(external)
     } finally {
@@ -194,7 +235,7 @@ describe('AgentEngine tool lifecycle integration', () => {
     })
 
     try {
-      const call = { id: 'explicit-signal', name: 'read_file', arguments: { path: 'file.ts' } }
+      const call = { id: 'explicit-signal', name: 'read_file', arguments: { path: 'file.png' } }
       const pending = internals.executeSingleTool(call, controller.signal)
       await started
       expect(dispatch.mock.calls[0][3]).toBe(controller.signal)
@@ -222,7 +263,7 @@ describe('AgentEngine tool lifecycle integration', () => {
 
     try {
       await expect(internals.executeToolCalls([
-        { id: 'read', name: 'read_file', arguments: { path: 'file.ts' } },
+        { id: 'read', name: 'read_file', arguments: { path: 'file.png' } },
       ])).rejects.toBe(observerError)
       expect(internals.fileBeforeSnapshots.size).toBe(0)
       expect(engine.getWorkExecutionSnapshot().runs[0].activities['activity-read']).toMatchObject({

@@ -40,8 +40,7 @@ describe('SYSTEM_STATIC_BOUNDARY, Zero-Break Subagent Prefix Forking & Cache-Awa
 
     // Static prefix is 100% byte-identical across different workspaces & profiles
     expect(staticA).toBe(staticB)
-    expect(staticA).toContain('<identity>')
-    expect(staticA).toContain('<contracts>')
+    expect(staticA).toBe('You are KaiLoong Harness.')
     expect(dynamicA).toContain('/workspace/alpha')
     expect(dynamicB).toContain('/workspace/beta')
   })
@@ -87,7 +86,7 @@ describe('SYSTEM_STATIC_BOUNDARY, Zero-Break Subagent Prefix Forking & Cache-Awa
           emit({
             type: 'content_block_start',
             index: 0,
-            content_block: { type: 'tool_use', id: 'p-spawn', name: 'spawn_agent', input: {} },
+            content_block: { type: 'tool_use', id: 'p-spawn', name: 'call_tool', input: {} },
           })
           emit({
             type: 'content_block_delta',
@@ -95,11 +94,13 @@ describe('SYSTEM_STATIC_BOUNDARY, Zero-Break Subagent Prefix Forking & Cache-Awa
             delta: {
               type: 'input_json_delta',
               partial_json: JSON.stringify({
-                name: 'cache-reader',
-                agent_type: 'worker',
-                capability_mode: 'read_only',
-                objective: 'Inspect notes.md without mutating anything',
-                fork_context: true,
+                name: 'agent',
+                arguments: {
+                  action: 'spawn',
+                  name: 'cache-reader',
+                  agent_type: 'worker',
+                  objective: 'Inspect notes.md without mutating anything',
+                },
               }),
             },
           })
@@ -120,8 +121,8 @@ describe('SYSTEM_STATIC_BOUNDARY, Zero-Break Subagent Prefix Forking & Cache-Awa
             delta: {
               type: 'input_json_delta',
               partial_json: JSON.stringify({
-                name: 'wait_agents',
-                arguments_json: JSON.stringify({ mode: 'all', include_results: true, timeout_ms: 5000 }),
+                name: 'agent',
+                arguments: { action: 'wait', mode: 'all', timeout_ms: 500 },
               }),
             },
           })
@@ -140,11 +141,11 @@ describe('SYSTEM_STATIC_BOUNDARY, Zero-Break Subagent Prefix Forking & Cache-Awa
       childBodies.push(parsed)
       childTurn += 1
       if (childTurn === 1) {
-        // Attempt nested spawn_agent (must be rejected by permission check even though schema is preserved!)
+        // Attempt nested agent spawn (must be rejected by permission check even though schema is preserved!)
         emit({
           type: 'content_block_start',
           index: 0,
-          content_block: { type: 'tool_use', id: 'c-nested-spawn', name: 'spawn_agent', input: {} },
+          content_block: { type: 'tool_use', id: 'c-nested-spawn', name: 'call_tool', input: {} },
         })
         emit({
           type: 'content_block_delta',
@@ -152,9 +153,13 @@ describe('SYSTEM_STATIC_BOUNDARY, Zero-Break Subagent Prefix Forking & Cache-Awa
           delta: {
             type: 'input_json_delta',
             partial_json: JSON.stringify({
-              name: 'illegal-grandchild',
-              agent_type: 'worker',
-              objective: 'Should be blocked',
+              name: 'agent',
+              arguments: {
+                action: 'spawn',
+                name: 'illegal-grandchild',
+                agent_type: 'worker',
+                objective: 'Should be blocked',
+              },
             }),
           },
         })
@@ -190,12 +195,11 @@ describe('SYSTEM_STATIC_BOUNDARY, Zero-Break Subagent Prefix Forking & Cache-Awa
         ? m.content.map((b: any) => `${b.text ?? ''}${b.content ?? ''}`).join('\n')
         : '').join('\n')
     expect(allTextContent).toContain('<subagent_directive name="cache-reader" role="worker">')
-    // 3. fork_context=true seeded parent's initial user message into child's prefix
-    expect(allTextContent).toContain('Delegate inspection of notes.md')
-    // 4. Child nested spawn_agent was blocked with permission error
+    // 3. Child nested agent spawn was blocked
     const round2Messages = JSON.stringify(childBodies[1]!.messages)
     expect(round2Messages).toContain('"is_error":true')
-    expect(round2Messages).toContain('permission')
+    expect(round2Messages).toContain('disabled for this request')
+    expect(round2Messages).not.toContain('A named child runtime is required')
   })
 
   it('respects provider-specific cache TTLs (5m Anthropic vs 30m OpenAI/DeepSeek), never prunes mid-history while hot even above 85%, and prunes in Phase 1 compaction', async () => {
@@ -381,13 +385,13 @@ describe('SYSTEM_STATIC_BOUNDARY, Zero-Break Subagent Prefix Forking & Cache-Awa
     await defaultInternal.callModel()
     const beforeDefault = bodies[0]!
     const beforeNames = beforeDefault.tools.map(t => t.function!.name)
-    expect(beforeNames).not.toContain('git_commit')
-    expect(beforeNames).not.toContain('list_memories')
+    expect(beforeNames).not.toContain('memory')
+    expect(beforeNames).not.toContain('tasks')
 
     const [searchDefault] = await defaultInternal.executeToolCalls([{
       id: 'ts-default',
       name: 'tool_search',
-      arguments: { query: 'select:git_commit,list_memories' },
+      arguments: { query: 'select:memory,tasks' },
     }])
     expect(searchDefault.isError).toBe(false)
     expect(defaultEngine.getPromotedToolNames()).toEqual([])
@@ -399,12 +403,12 @@ describe('SYSTEM_STATIC_BOUNDARY, Zero-Break Subagent Prefix Forking & Cache-Awa
 
     // Invoke discovered deferred tool through structured call_tool({ name, arguments })
     const [invokedDeferred] = await defaultInternal.executeToolCalls([{
-      id: 'ct-list-memories',
+      id: 'ct-memory-list',
       name: 'call_tool',
-      arguments: { name: 'list_memories', arguments: {} },
+      arguments: { name: 'memory', arguments: { action: 'list' } },
     }])
     expect(invokedDeferred.isError).toBe(false)
-    expect(invokedDeferred.name).toBe('list_memories')
+    expect(invokedDeferred.name).toBe('memory')
 
     // 2. Explicit opt-in (promoteDiscoveredToolsToTopLevel: true): appends discovered tools after resident prefix
     const optInEngine = new AgentEngine(
@@ -413,7 +417,7 @@ describe('SYSTEM_STATIC_BOUNDARY, Zero-Break Subagent Prefix Forking & Cache-Awa
       provider,
     )
     engines.push(optInEngine)
-    optInEngine.restoreFromTurns([{ id: 'u1', role: 'user', content: 'Promote git tools explicitly', timestamp: 1 }])
+    optInEngine.restoreFromTurns([{ id: 'u1', role: 'user', content: 'Promote deferred tools explicitly', timestamp: 1 }])
 
     const optInInternal = optInEngine as unknown as {
       callModel: () => Promise<any>
@@ -428,16 +432,16 @@ describe('SYSTEM_STATIC_BOUNDARY, Zero-Break Subagent Prefix Forking & Cache-Awa
     const searchOptIn = await optInInternal.executeSingleTool({
       id: 'ts-optin',
       name: 'tool_search',
-      arguments: { query: 'select:git_commit,list_memories' },
+      arguments: { query: 'select:memory,web' },
     })
     expect(searchOptIn.isError).toBe(false)
-    expect(optInEngine.getPromotedToolNames()).toEqual(['git_commit', 'list_memories'])
+    expect(optInEngine.getPromotedToolNames()).toEqual(['memory', 'web'])
 
     await optInInternal.callModel()
     const afterOptIn = bodies[3]!
     const afterOptInNames = afterOptIn.tools.map(t => t.function!.name)
     expect(afterOptInNames.slice(0, beforeNames.length)).toEqual(beforeNames)
-    expect(afterOptInNames.slice(beforeNames.length)).toEqual(['git_commit', 'list_memories'])
+    expect(afterOptInNames.slice(beforeNames.length)).toEqual(['memory', 'web'])
     expect(afterOptIn.prompt_cache_key).toBe(beforeOptIn.prompt_cache_key)
   })
 })

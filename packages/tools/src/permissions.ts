@@ -68,7 +68,13 @@ function extractTargetPathsForTool(toolName: string, args: Record<string, unknow
 }
 
 function isMutatingReadTerminal(toolName: string, args: Record<string, unknown>): boolean {
-  return toolName === 'read_terminal' && typeof args.chars === 'string' && args.chars.length > 0
+  if (toolName === 'read_terminal') return typeof args.chars === 'string' && args.chars.length > 0
+  if (toolName === 'terminal' && args.action === 'read') return typeof args.chars === 'string' && args.chars.length > 0
+  return false
+}
+
+function isTerminalWriteTool(toolName: string, args: Record<string, unknown>): boolean {
+  return toolName === 'write_terminal' || (toolName === 'terminal' && args.action === 'write')
 }
 
 interface WatchedPolicyFileCache {
@@ -253,21 +259,20 @@ export class PermissionPipeline {
     const capabilityProfile: CapabilityProfile = context.capabilityProfile
       ?? (this.approvalPolicy === 'full' ? 'danger-full-access' : 'workspace-write')
     const hasTerminalStdinChars = isMutatingReadTerminal(toolName, args)
-    const isPlanOrReadOnlyContext =
-      capabilityProfile === 'read-only'
-      || (context as ToolPermissionContext & { mode?: unknown }).mode === 'plan'
+    const isTerminalWrite = isTerminalWriteTool(toolName, args)
+    const isReadOnlyContext = capabilityProfile === 'read-only'
 
-    if ((toolName === 'write_terminal' || hasTerminalStdinChars) && isPlanOrReadOnlyContext) {
+    if ((isTerminalWrite || hasTerminalStdinChars) && isReadOnlyContext) {
       return decide({
         verdict: 'deny',
-        reason: 'Writing stdin to a terminal session is prohibited in plan or read-only mode',
+        reason: 'Writing stdin to a terminal session is prohibited in read-only mode',
         bypassImmune: true,
       })
     }
 
     const isCommandTool = toolName === 'run_command'
       || toolName === 'start_background_command'
-      || toolName === 'write_terminal'
+      || isTerminalWrite
       || hasTerminalStdinChars
 
     const cmdText = isCommandTool ? this.commandText(args) : ''
@@ -308,7 +313,7 @@ export class PermissionPipeline {
     }
 
     // 5. Protected path & credential safety checks (bypass-immune to blanket group:file-write grants!)
-    const isReadTool = toolName === 'read_file' || toolName === 'search_content' || toolName === 'search_files'
+    const isReadTool = toolName === 'read_file' || toolName === 'code_navigation' || toolName === 'search_content' || toolName === 'search_files'
     if (isReadTool) {
       const readCandidates = [
         extractTargetPathFromArgs(args),
@@ -471,7 +476,11 @@ export class PermissionPipeline {
     }
 
     // 10. Mode-Based Decision (Sandbox-Aware!)
-    if (this.approvalPolicy === 'ask' && this.requiresApproval(toolName, args)) {
+    if (
+      this.approvalPolicy === 'ask'
+      && this.requiresApproval(toolName, args)
+      && !(isCommandTool && commandAnalysis?.isReadOnly)
+    ) {
       return decide({ verdict: 'ask', reason: 'Request approval mode: confirm file changes, commands, and external actions' })
     }
 
@@ -552,6 +561,19 @@ export class PermissionPipeline {
   private requiresApproval(toolName: string, args: Record<string, unknown> = {}): boolean {
     if (toolName.includes('__')) return true
     if (isMutatingReadTerminal(toolName, args)) return true
+    if (toolName === 'terminal') {
+      const action = String(args.action ?? '')
+      if (action === 'write' || action === 'kill') return true
+      if (action === 'read' && typeof args.chars === 'string' && args.chars.length > 0) return true
+      return false
+    }
+    if (toolName === 'memory') {
+      const action = String(args.action ?? '')
+      return action === 'remember' || action === 'forget'
+    }
+    if (toolName === 'agent') {
+      return String(args.action ?? '') === 'close'
+    }
     return [
       'write_file',
       'edit_file',
@@ -621,11 +643,13 @@ export class PermissionPipeline {
   private commandText(args: Record<string, unknown>): string {
     const value = typeof args.command === 'string'
       ? args.command
-      : typeof args.data === 'string'
-        ? args.data
-        : typeof args.chars === 'string'
-          ? args.chars
-          : ''
+      : typeof args.input === 'string'
+        ? args.input
+        : typeof args.data === 'string'
+          ? args.data
+          : typeof args.chars === 'string'
+            ? args.chars
+            : ''
     return value.trim()
   }
 

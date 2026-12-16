@@ -29,5 +29,7 @@ export * from './modelUsage'
 export * from './childAgentTypes'
 export * from './hookTypes'
 export * from './swarmTypes'
+export * from './personalAgentTypes'
+export * from './sessionTreeTypes'
 
 export type { ToolAccessContract, ToolResourceAccess, HostToolPolicy, ToolPermissionContext } from './toolAccess'

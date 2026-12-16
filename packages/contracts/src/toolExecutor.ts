@@ -231,6 +231,7 @@ export interface RunCommandOptions {
   promoteOnYield?: boolean
   sessionKey?: string
   sessionId?: string
+  persistentShell?: boolean
 }
 
 export interface StartBackgroundCommandOptions {

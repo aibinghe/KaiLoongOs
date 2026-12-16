@@ -71,7 +71,7 @@ function validMeta(value: unknown): value is ConversationMeta {
     && typeof meta.workspacePath === 'string'
     && typeof meta.createdAt === 'number'
     && typeof meta.updatedAt === 'number'
-    && (meta.mode === 'vibe' || meta.mode === 'plan')
+    && meta.mode === 'vibe'
     && typeof meta.model === 'string'
     && typeof meta.provider === 'string'
     && typeof meta.turnCount === 'number'
@@ -86,7 +86,7 @@ function toMeta(value: Partial<PersistedConversation> | Partial<ConversationMeta
     workspacePath: typeof value.workspacePath === 'string' && value.workspacePath ? value.workspacePath : fallback.workspacePath,
     createdAt: typeof value.createdAt === 'number' ? value.createdAt : fallback.createdAt,
     updatedAt: typeof value.updatedAt === 'number' ? value.updatedAt : fallback.updatedAt,
-    mode: value.mode === 'plan' ? 'plan' : value.mode === 'vibe' ? 'vibe' : fallback.mode,
+    mode: value.mode === 'vibe' ? 'vibe' : fallback.mode,
     model: typeof value.model === 'string' ? value.model : fallback.model,
     provider: typeof value.provider === 'string' ? value.provider : fallback.provider,
     turnCount: typeof value.turnCount === 'number' ? Math.max(0, Math.floor(value.turnCount)) : fallback.turnCount,
@@ -203,7 +203,7 @@ function applyPrefixMetadata(state: CatalogScanState, source: string, id: string
     workspacePath: extractJsonString(metadata, 'workspacePath') || fallback.workspacePath,
     createdAt: extractJsonNumber(metadata, 'createdAt') ?? fallback.createdAt,
     updatedAt: extractJsonNumber(metadata, 'updatedAt') ?? updatedAt,
-    mode: extractJsonString(metadata, 'mode') === 'plan' ? 'plan' : fallback.mode,
+    mode: extractJsonString(metadata, 'mode') === 'vibe' ? 'vibe' : fallback.mode,
     model: extractJsonString(metadata, 'model') || fallback.model,
     provider: extractJsonString(metadata, 'provider') || fallback.provider,
     turnCount: extractJsonNumber(metadata, 'turnCount') ?? fallback.turnCount,

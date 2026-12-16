@@ -26,53 +26,39 @@ function fillNullable(schema: Schema, value: unknown): unknown {
 }
 
 const validCases: Array<[string, Record<string, unknown>]> = [
-  ['write_file', { path: 'a.txt', content: '' }],
-  ['edit_file', { path: 'a.txt', old_content: 'remove', new_content: '' }],
-  ['multi_edit', { path: 'a.txt', edits: [{ old_string: 'remove', new_string: '' }] }],
-  ['create_tasks', { tasks: [{ title: 'Task', description: '', priority: 'minor', dependencies: [] }] }],
-  ['run_command', { command: 'fixture', env: [], run_in_background: false }],
-  ['run_command', { command: 'fixture', env: [{ name: 'EMPTY', value: '' }] }],
-  ['web_search', { query: 'fixture', domains: [], exclude_domains: [] }],
-  ['search_content', { pattern: 'fixture' }],
-  ['search_content', { pattern: 'needle', glob: '*.ts' }],
-  ['list_directory', { path: '.' }],
-  ['list_directory', {}],
-  ['list_directory', { path: '' }],
+  ['write_file', { path: 'a.txt', content: 'hello' }],
+  ['edit_file', { path: 'a.txt', edits: [{ old_text: 'a', new_text: 'b' }] }],
+  ['read_file', { path: 'a.png' }],
+  ['ask_user', { question: 'Proceed?' }],
+  ['tool_search', { query: 'terminal' }],
+  ['call_tool', { name: 'terminal', arguments: { action: 'list' } }],
+  ['run_command', { command: 'fixture', cwd: '.', timeout: 5000 }],
+  ['web', { action: 'search', query: 'fixture', domains: [] }],
+  ['terminal', { action: 'read', terminal_id: 'term-1' }],
+  ['memory', { action: 'list' }],
+  ['agent', { action: 'list' }],
+  ['use_skill', { skill: 'demo' }],
 ]
 const invalidCases: Array<[string, Record<string, unknown>]> = [
-  ['write_file', { path: 'a.txt' }],
-  ['write_file', { path: 'a.txt', content: null }],
-  ['write_file', { path: '', content: '' }],
-  ['edit_file', { path: 'a.txt', old_content: 'remove' }],
-  ['edit_file', { path: 'a.txt', old_content: 'remove', new_content: null }],
-  ['edit_file', { path: 'a.txt', old_content: '', new_content: 'x' }],
-  ['multi_edit', { path: 'a.txt', edits: [] }],
-  ['multi_edit', { path: 'a.txt', edits: null }],
-  ['multi_edit', { path: 'a.txt', edits: [{ old_string: 'x' }] }],
-  ['multi_edit', { path: 'a.txt', edits: [{ old_string: 'x', new_string: null }] }],
-  ['multi_edit', { path: 'a.txt', edits: [{ old_string: '', new_string: 'x' }] }],
+  ['write_file', {}],
+  ['write_file', { path: '', content: 'x' }],
+  ['write_file', { path: null, content: 'x' }],
+  ['edit_file', { path: 'a.txt', edits: [] }],
   ['read_file', {}],
   ['read_file', { path: '' }],
   ['read_file', { path: null }],
-  ['search_files', { pattern: '*.ts', path: '' }],
-  ['search_content', {}],
-  ['search_content', { pattern: '' }],
-  ['search_content', { pattern: 'needle', path: '' }],
-  ['search_content', { pattern: 'needle', glob: '' }],
+  ['ask_user', {}],
+  ['ask_user', { question: '' }],
+  ['tool_search', {}],
+  ['tool_search', { query: '' }],
   ['run_command', { command: '' }],
   ['run_command', { command: null }],
   ['run_command', { command: 'fixture', cwd: '' }],
-  ['run_command', { command: 'fixture', display_title: '' }],
   ['run_command', { command: 'fixture', timeout: '' }],
-  ['run_command', { command: 'fixture', expected_exit_codes: [] }],
-  ['apply_patch', { patch: '' }],
-  ['web_fetch', { urls: [] }],
-  ['web_fetch', { urls: [''] }],
-  ['create_tasks', { tasks: [] }],
-  ['create_tasks', { tasks: [{ title: '', description: '', priority: 'minor' }] }],
-  ['read_terminal', { session_id: '' }],
-  ['git_commit', { message: '' }],
-  ['git_revert', { revision: '' }],
+  ['web', { action: 'fetch', urls: [] }],
+  ['web', { action: 'fetch', urls: [''] }],
+  ['terminal', { action: 'read', terminal_id: '' }],
+  ['use_skill', { skill: '' }],
 ]
 
 describe('field presence and explicit constraints', () => {
@@ -89,23 +75,12 @@ describe('field presence and explicit constraints', () => {
     for (const schema of schemas(name)) expect(validateSchemaValue(schema, fillNullable(schema, args)).valid).toBe(false)
   })
   it('distinguishes missing, explicit null and empty string without inherited parameters', () => {
-    expect(validateToolArgs('write_file', { path: 'a', content: undefined })).toEqual({ valid: false, error: 'Missing required parameter: content' })
-    expect(validateToolArgs('write_file', { path: 'a', content: null })).toEqual({ valid: false, error: 'Invalid type for content: expected string' })
-    expect(validateToolArgs('write_file', Object.assign(Object.create({ content: 'inherited' }), { path: 'a' }))).toEqual({ valid: false, error: 'Missing required parameter: content' })
-    expect(validateToolArgs('edit_file', { path: 'a', old_content: 'x', new_content: '', replace_all: null })).toEqual({ valid: true })
+    expect(validateToolArgs('write_file', { path: undefined, content: 'x' })).toEqual({ valid: false, error: 'Missing required parameter: path' })
+    expect(validateToolArgs('write_file', { path: null, content: 'x' })).toEqual({ valid: false, error: 'Invalid type for path: expected string' })
+    expect(validateToolArgs('write_file', Object.assign(Object.create({ path: 'inherited', content: 'x' }), {}))).toEqual({ valid: false, error: 'Missing required parameter: path' })
+    expect(validateToolArgs('run_command', { command: 'echo hi', cwd: null })).toEqual({ valid: true })
   })
-  it('normalizes RL-native list_directory and search_content defaults cleanly', () => {
-    for (const args of [{}, { path: '' }, { path: null }]) {
-      expect(normalizeBuiltInToolArguments('list_directory', args)).toMatchObject({ path: '.' })
-      expect(validateToolArgs('list_directory', args)).toEqual({ valid: true })
-    }
-    expect(normalizeBuiltInToolArguments('search_content', { pattern: 'needle', include: '*.ts' })).toMatchObject({
-      pattern: 'needle',
-      path: '.',
-      glob: '*.ts',
-    })
-  })
-  it.each(invalidCases.filter(([name]) => ['search_content', 'read_file'].includes(name)))('does not normalize invalid %s arguments into valid ones: %j', (name, args) => {
+  it.each(invalidCases.filter(([name]) => ['write_file', 'read_file', 'run_command'].includes(name)))('does not normalize invalid %s arguments into valid ones: %j', (name, args) => {
     const normalized = normalizeBuiltInToolArguments(name, args)
     expect(validateToolArgs(name, normalized).valid).toBe(false)
   })

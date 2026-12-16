@@ -551,8 +551,8 @@ function navigation(workspace: string, request: WorkerNavigationRequest): Worker
   const capturedAt = new Date().toISOString(); const targetLanguage = language(target)
   if (targetLanguage === 'unsupported') return { operation: request.operation, status: 'unsupported', language: 'unsupported', path: target, workspaceRoot: root,
     locations: [], inferredProject: false, capturedAt, filesAnalyzed: 0, total: 0, totalIsExact: false, truncated: false,
-    issues: ['unsupported_language'], warning: 'Navigation supports TS/JS (built-in TypeScript compiler) and other languages via an external LSP server. Use search_content with a literal query for text evidence.',
-    fallback: { tool: 'search_content', path: target, semantic: false } }
+    issues: ['unsupported_language'], warning: 'Navigation supports TS/JS (built-in TypeScript compiler) and other languages via an external LSP server. Use run_command with rg -F for literal text evidence.',
+    fallback: { tool: 'run_command', path: target, semantic: false } }
   if (targetLanguage !== 'typescript' && targetLanguage !== 'javascript') {
     const sourceText = sources.readFile(target)
     if (sourceText === undefined) throw new NavigationError('Source file is unavailable', 'environment')
@@ -575,8 +575,8 @@ function navigation(workspace: string, request: WorkerNavigationRequest): Worker
       totalIsExact: false,
       truncated: false,
       issues: ['lsp_unavailable'],
-      warning: `No language server is available for ${targetLanguage}. Use search_content for text search.`,
-      fallback: { tool: 'search_content', path: target, semantic: false },
+      warning: `No language server is available for ${targetLanguage}. Use run_command with rg for text search.`,
+      fallback: { tool: 'run_command', path: target, semantic: false },
     }
   }
   const sourceText = sources.readFile(target)

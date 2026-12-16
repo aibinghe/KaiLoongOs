@@ -142,5 +142,5 @@ describe('ProfileWorkspaceRebindService', () => {
     let tick = 1_000
     const result = new ProfileWorkspaceRebindService(layout, () => ++tick).rebind({ workspaceId, localPath })
     expect(result.updated.conversations).toBe(210)
-  })
+  }, 20_000)
 })

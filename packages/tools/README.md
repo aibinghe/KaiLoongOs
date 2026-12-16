@@ -8,6 +8,10 @@ Tool execution, search, memory, permissions and runtime processes.
 
 Use the declared package exports. Source belongs to this package; do not import sibling source or build directories. See [package architecture](../../docs/architecture/packages.md) for ownership and dependency rules.
 
+## Model-facing tool contract
+
+See the [current catalog and examples](../../docs/architecture/tool-discovery.md). The model reads files and images with `read_file`, edits a single file with `edit_file.edits`, and invokes multi-file `apply_patch` through discovery or a supported native Responses input. The executor also provides lower-level host services. Only registered tools appear in discovery or model requests.
+
 ## Bounded file and result continuation
 
 `read_file` keeps its numbered line view and offers an exact UTF-8 byte mode: start with `{path, byte_offset: 0}`, then use the returned `nextOffset` and `source_version`. Offsets are zero-based and end offsets are exclusive. Byte mode preserves BOM, CRLF and Unicode without cutting code points; it rejects invalid UTF-8 and offsets inside a character. Do not combine byte parameters with line `offset`/`limit`. Byte pages default to 16 KiB and cap at 32 KiB; nonzero offsets require the initial version.
@@ -18,7 +22,9 @@ The Node adapter rechecks canonical capability paths on every byte page and vali
 
 Output limits cover successful and failed calls, including thrown exceptions. Original execution status and receipts remain separate from successful reading of the evidence. Computer evidence cannot enter this generic store because doing so would bypass its special persistence redaction. Sources are process-local inspection aids, not durable artifacts. These byte/text limits do not measure model tokens or complete serialized request size.
 
-## Stable workspace search pages
+## Host workspace search pages
+
+The following search helpers are executor services. For model-driven workspace search use `run_command` with `rg` or `find`.
 
 `search_files` and `search_content` perform one ripgrep capture per fresh query. Pass the returned `nextCursor` as `cursor` with the same query, canonical scope, mode and filters; omit `offset`. The page size may change. Cursor pages deserialize only selected saved records and do not start another process. `offset` skips entries in a **new** scan and must not be used for stable continuation.
 
@@ -36,7 +42,8 @@ This scheduling rule is not a sandbox or a workspace-wide lock. An explicitly ba
 
 ## Command outcomes
 
-`run_command.expected_exit_codes` defaults to `[0]`. An invocation may explicitly allow a query's no-match exit, for example `[0, 1]` for `grep`; the runtime never guesses success from the executable's name. The list accepts 1–16 integer codes in 0–255 (duplicates are harmless). Foreground and background runtime-task views apply the same invocation policy.
+The default expected exit code is zero. Host command results record their expected codes and actual process outcome separately.
+
 
 `Result<CommandOutput>.success` describes whether execution/capture returned a result; a captured nonzero exit or signal is retained with its actual code or signal. Spawn/capture failures, timeout and cancellation remain explicit. A missing exit code is `null`, never a fabricated `0` or `1`. Timeout/abort can finish after a bounded cleanup attempt without a confirmed child close; `exitCode: null` records this uncertainty rather than proving termination.
 
@@ -46,9 +53,7 @@ These are execution facts, not task acceptance. They do not prove the objective,
 
 ## Command input schema
 
-The model-facing `env` parameter uses `[{"name":"KEY","value":"text"}]` entries in ordinary OpenAI, strict OpenAI and Anthropic schemas. This represents nonempty overrides with closed objects; arbitrary-key dictionaries are not part of the current tool interface. The executor API still receives a native string record after validation. Empty values and Unicode are preserved; exact duplicate names use the last value. Empty names, names containing `=`/NUL, values containing NUL and undeclared entry fields are rejected. Platform environment-name rules still apply.
-
-Only `command` is semantically required for a command invocation. `display_kind`, `display_title` and `display_detail` are optional. Strict-format optional fields are nullable, since that protocol still requires every schema key to be present. The host uses the supplied category/title when present, a service category for a valid localhost preview URL, or generic work labels otherwise; it does not infer safety or claim the objective from shell text. Both foreground and background runtime tasks receive the resolved presentation.
+The six model-facing fields are `command`, `cwd`, `timeout`, `yield_time_ms`, `tty` and `run_in_background`. Only `command` is required. A strict provider may require nullable optional fields. The lower-level executor also supports environment overrides.
 
 Schema required fields are checked by own-property presence. An explicit null is accepted only when its property schema permits it; built-in runtime admission also accepts null for optional parameters as strict-protocol omission. Inherited JavaScript properties never satisfy required fields or closed-object membership.
 
@@ -56,11 +61,9 @@ Schema required fields are checked by own-property presence. An explicit null is
 
 Missing own keys or `undefined` are absent. A required string set to `null` is a type error, not a missing value. Every supplied non-null value, including `""`, passes through its field schema; optional fields cannot bypass type, enum or length constraints with an empty string.
 
-`write_file.content` allows `""` to write exactly zero bytes. `edit_file.new_content` and `multi_edit.edits[].new_string` allow `""` to delete the exact matched text. Old text must be nonempty; every edit requires both old and new string fields. Prefix stripping rejects non-strings instead of turning missing replacements into deletions. Multi-edit still preflights all steps and writes once with the existing concurrent-change hash check.
+`write_file.content` allows `""` to write exactly zero bytes. An empty `edit_file.edits[].new_text` deletes the matched text. Each edit requires nonempty `old_text` and a string `new_text`. The executor prepares the entire sequence in memory and checks the source hash before publishing once.
 
-Paths, commands, patch text, search patterns, identifiers, titles and required instructions have explicit nonempty constraints. A path is not trimmed, so legal names containing spaces keep their bytes. `list_directory` requires a path (`"."` means root). Optional search paths may be omitted/null for the workspace root; an explicit empty path is invalid. `file_pattern` is the declared search filter; no `glob` alias is accepted.
-
-Required work lists (`multi_edit.edits`, `create_tasks.tasks`, `web_fetch.urls`) must contain an item. Git path lists and expected exit codes retain their existing nonempty constraints. Empty optional collections such as `env`, task dependencies and search-domain filters mean no extra entries. Single and batch task descriptions may be empty when the title fully states the work; titles remain nonempty. These constraints are emitted in ordinary OpenAI, strict OpenAI and Anthropic schemas and checked locally; this is not a claim of live-provider conformance.
+`edit_file.edits`, `tasks` creation batches and `web` fetch URL lists must contain at least one item. Task descriptions default to the title and priorities default to `medium`.
 
 ## Structured patch locations
 
@@ -104,7 +107,7 @@ The worker only reads canonical workspace paths and its installed compiler decla
 
 The host allows at most two compiler workers per executor, imposes a 10-second watchdog and a 256 MiB V8 old-generation limit, and terminates workers after success, abort or timeout. This is resource isolation, not an OS security sandbox or a promise about total RSS. Source capture permits 2 MiB per file, 16 MiB in total and 2000 files including compiler/config inputs; inventory caps at 50000 entries. Over-budget requests fail explicitly and should be scoped to a smaller project.
 
-Unsupported languages return `status: unsupported` with a `search_content` fallback suggestion. No semantic operation or automatic fallback search is claimed; the caller must choose a literal text query, whose matches remain text evidence. Node, compiled worker and temporary Electron ASAR coverage are separate from an installed-product validation. Packaging must include the compiler runtime and unpack the worker plus its runtime dependencies.
+Unsupported languages return `status: unsupported` with a `run_command` suggestion for literal search with `rg`. No semantic operation or automatic fallback search is claimed; the caller must choose a literal text query, whose matches remain text evidence. Node, compiled worker and temporary Electron ASAR coverage are separate from an installed-product validation. Packaging must include the compiler runtime and unpack the worker plus its runtime dependencies.
 
 ## Process ownership and log continuation
 

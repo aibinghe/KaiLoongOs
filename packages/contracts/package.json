@@ -51,6 +51,10 @@
       "types": "./dist/modelSurfaceTypes.d.ts",
       "import": "./dist/modelSurfaceTypes.js"
     },
+    "./personalAgentTypes": {
+      "types": "./dist/personalAgentTypes.d.ts",
+      "import": "./dist/personalAgentTypes.js"
+    },
     "./pluginTypes": {
       "types": "./dist/pluginTypes.d.ts",
       "import": "./dist/pluginTypes.js"
@@ -66,6 +70,10 @@
     "./sandboxTypes": {
       "types": "./dist/sandboxTypes.d.ts",
       "import": "./dist/sandboxTypes.js"
+    },
+    "./sessionTreeTypes": {
+      "types": "./dist/sessionTreeTypes.d.ts",
+      "import": "./dist/sessionTreeTypes.js"
     },
     "./skillTypes": {
       "types": "./dist/skillTypes.d.ts",

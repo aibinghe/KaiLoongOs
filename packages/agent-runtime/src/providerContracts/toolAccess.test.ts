@@ -3,17 +3,15 @@ import { getToolsForMode } from '@fluxos/tools/toolRegistry'
 import { toolsToAnthropicFormat, toolsToOpenAIFormat } from '@fluxos/models/toolSchemas'
 
 describe('declared tool catalog contracts', () => {
-  it.each(['plan', 'vibe'] as const)('preserves the legitimate %s tool surface across protocol adapters', mode => {
-    const expected = getToolsForMode(mode).map(tool => tool.name)
-    const chat = toolsToOpenAIFormat(getToolsForMode(mode)) as Array<{ function: { name: string } }>
-    const messages = toolsToAnthropicFormat(getToolsForMode(mode)) as Array<{ name: string }>
+  it('preserves the legitimate vibe tool surface across protocol adapters', () => {
+    const tools = getToolsForMode('vibe')
+    const expected = tools.map(tool => tool.name)
+    const chat = toolsToOpenAIFormat(tools) as Array<{ function: { name: string } }>
+    const messages = toolsToAnthropicFormat(tools) as Array<{ name: string }>
     expect(chat.map(tool => tool.function.name)).toEqual(expected)
     expect(messages.map(tool => tool.name)).toEqual(expected)
-    for (const name of ['read_file', 'search_content', 'tool_search', 'ask_user', 'read_agent']) expect(expected).toContain(name)
-    if (mode === 'vibe') for (const name of ['apply_patch', 'run_command', 'spawn_agent', 'write_file']) expect(expected).toContain(name)
-    else {
-      const planAllowedStateful = new Set(['create_tasks', 'update_task', 'add_task_dependency', 'remove_task_dependency', 'spawn_agent'])
-      expect(getToolsForMode(mode).every(tool => tool.isReadOnly || planAllowedStateful.has(tool.name))).toBe(true)
+    for (const name of ['run_command', 'edit_file', 'write_file', 'read_file', 'ask_user', 'tool_search', 'call_tool', 'terminal', 'web', 'memory', 'agent', 'use_skill']) {
+      expect(expected).toContain(name)
     }
   })
 })

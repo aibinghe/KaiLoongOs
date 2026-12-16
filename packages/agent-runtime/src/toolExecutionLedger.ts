@@ -3,15 +3,8 @@ import { copyToolResultDetails } from '@fluxos/contracts/toolResultData'
 
 const REUSABLE_READ_TOOLS = new Set([
   'read_file',
-  'list_directory',
-  'search_files',
-  'search_content',
-  'web_search',
-  'web_fetch',
-  'git_status',
-  'git_diff',
-  'git_log',
-  'git_show',
+  'code_navigation',
+  'web',
 ])
 
 export class ToolExecutionLedger {

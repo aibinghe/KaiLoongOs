@@ -286,13 +286,9 @@ function extractReadFileCallMetadata(
   sourceVersion?: string
 } | null {
   let args: Record<string, unknown> = call?.arguments ?? {}
-  if (call?.name === 'call_tool' && typeof args.name === 'string' && args.name === 'read_file' && typeof args.arguments_json === 'string') {
-    try {
-      const parsed: unknown = JSON.parse(args.arguments_json)
-      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-        args = parsed as Record<string, unknown>
-      }
-    } catch { /* ignore malformed gateway args */ }
+  if (call?.name === 'call_tool' && args.name === 'read_file' && args.arguments
+    && typeof args.arguments === 'object' && !Array.isArray(args.arguments)) {
+    args = args.arguments as Record<string, unknown>
   }
   const argPath = typeof args.path === 'string' && args.path.trim() ? args.path.trim() : undefined
   const retrievalPath = result.retrieval?.operation === 'read_file' && typeof result.retrieval.resources?.[0]?.path === 'string' && result.retrieval.resources[0].path.trim()

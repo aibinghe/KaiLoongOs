@@ -1,15 +1,16 @@
 import { execFile, execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import {
-  existsSync,
+  existsSync, linkSync, lstatSync, mkdtempSync, readFileSync, renameSync, rmSync,
   mkdirSync,
   realpathSync,
   statSync,
   unlinkSync,
   writeFileSync,
 } from 'node:fs'
+import { hashText } from '@fluxos/platform/fileIO'
 import { homedir, tmpdir } from 'node:os'
-import { isAbsolute, join, relative, resolve } from 'node:path'
+import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { SHADOW_CHECKPOINT_EXCLUDE_PATTERNS } from './workspacePathPolicy'
 
 export interface WorkspaceCheckpointReceipt {
@@ -33,7 +34,7 @@ export interface WorkspaceCheckpointRestoreResult {
   skippedFiles: string[]
 }
 
-const HEX_TREE_RE = /^[0-9a-f]{40,64}$/i
+const HEX_TREE_RE = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i
 
 export function defaultCheckpointsRoot(): string {
   return join(tmpdir(), 'fluxagent-checkpoints')
@@ -82,13 +83,15 @@ function isUnsafeBroadRoot(canonicalPath: string): boolean {
 function buildShadowGitEnv(shadowGitDir: string, workTreePath?: string): NodeJS.ProcessEnv {
   return {
     ...process.env,
+    GIT_INDEX_FILE: join(shadowGitDir, 'index'),
     GIT_DIR: shadowGitDir,
     ...(workTreePath ? { GIT_WORK_TREE: workTreePath } : {}),
     GIT_TERMINAL_PROMPT: '0',
     GIT_CONFIG_NOSYSTEM: '1',
-    GIT_AUTHOR_NAME: 'FluxAgent',
+    GIT_CONFIG_GLOBAL: process.platform === 'win32' ? 'NUL' : '/dev/null',
+    GIT_AUTHOR_NAME: 'KaiLoong Harness',
     GIT_AUTHOR_EMAIL: 'checkpoint@fluxagent.local',
-    GIT_COMMITTER_NAME: 'FluxAgent',
+    GIT_COMMITTER_NAME: 'KaiLoong Harness',
     GIT_COMMITTER_EMAIL: 'checkpoint@fluxagent.local',
     GIT_CONFIG_COUNT: '3',
     GIT_CONFIG_KEY_0: 'core.fsmonitor',
@@ -191,52 +194,44 @@ export class WorkspaceCheckpointStore {
     const excludeDir = join(this.shadowGitDir, 'info')
     mkdirSync(excludeDir, { recursive: true, mode: 0o700 })
     writeFileSync(join(excludeDir, 'exclude'), SHADOW_CHECKPOINT_EXCLUDE_PATTERNS, 'utf8')
+    // Content hashes must describe disk bytes, including CRLF and any BOM.
+    writeFileSync(join(excludeDir, 'attributes'), '* -text -filter -ident -working-tree-encoding\n', 'utf8')
     return true
   }
 
   async captureCheckpoint(): Promise<WorkspaceCheckpointReceipt | null> {
     if (!this.ensureInitializedSync()) return null
-    const env = buildShadowGitEnv(this.shadowGitDir, this.workspaceRoot)
-    const added = await execGitAsync(['add', '-A', '--', '.', ':(exclude)**/.git'], {
-      cwd: this.workspaceRoot,
-      env,
-      timeoutMs: 5_000,
-    })
-    if (!added.ok) return null
-    const written = await execGitAsync(['write-tree'], {
-      cwd: this.workspaceRoot,
-      env: buildShadowGitEnv(this.shadowGitDir),
-      timeoutMs: 3_000,
-    })
-    const treeHash = written.stdout.trim()
-    if (!written.ok || !HEX_TREE_RE.test(treeHash)) return null
-    return {
-      treeHash,
-      capturedAt: Date.now(),
-      shadowGitDir: this.shadowGitDir,
+    // Parallel sessions share objects, never a mutable index between add and write-tree.
+    const scratch = mkdtempSync(join(this.shadowGitDir, 'capture-'))
+    try {
+      const env = { ...buildShadowGitEnv(this.shadowGitDir, this.workspaceRoot), GIT_INDEX_FILE: join(scratch, 'index') }
+      const cwd = this.workspaceRoot
+      const added = await execGitAsync(['add', '-A', '--', '.', ':(exclude)**/.git'], { cwd, env })
+      if (!added.ok) return null
+      const written = await execGitAsync(['write-tree'], { cwd, env, timeoutMs: 3000 })
+      const treeHash = written.stdout.trim()
+      if (!written.ok || !HEX_TREE_RE.test(treeHash)) return null
+      return { treeHash, capturedAt: Date.now(), shadowGitDir: this.shadowGitDir }
+    } finally {
+      rmSync(scratch, { recursive: true, force: true })
     }
   }
 
   captureCheckpointSync(): WorkspaceCheckpointReceipt | null {
     if (!this.ensureInitializedSync()) return null
-    const env = buildShadowGitEnv(this.shadowGitDir, this.workspaceRoot)
-    const added = execGitSyncSafe(['add', '-A', '--', '.', ':(exclude)**/.git'], {
-      cwd: this.workspaceRoot,
-      env,
-      timeoutMs: 5_000,
-    })
-    if (!added.ok) return null
-    const written = execGitSyncSafe(['write-tree'], {
-      cwd: this.workspaceRoot,
-      env: buildShadowGitEnv(this.shadowGitDir),
-      timeoutMs: 3_000,
-    })
-    const treeHash = written.stdout.trim()
-    if (!written.ok || !HEX_TREE_RE.test(treeHash)) return null
-    return {
-      treeHash,
-      capturedAt: Date.now(),
-      shadowGitDir: this.shadowGitDir,
+    // Parallel sessions share objects, never a mutable index between add and write-tree.
+    const scratch = mkdtempSync(join(this.shadowGitDir, 'capture-'))
+    try {
+      const env = { ...buildShadowGitEnv(this.shadowGitDir, this.workspaceRoot), GIT_INDEX_FILE: join(scratch, 'index') }
+      const cwd = this.workspaceRoot
+      const added = execGitSyncSafe(['add', '-A', '--', '.', ':(exclude)**/.git'], { cwd, env })
+      if (!added.ok) return null
+      const written = execGitSyncSafe(['write-tree'], { cwd, env, timeoutMs: 3000 })
+      const treeHash = written.stdout.trim()
+      if (!written.ok || !HEX_TREE_RE.test(treeHash)) return null
+      return { treeHash, capturedAt: Date.now(), shadowGitDir: this.shadowGitDir }
+    } finally {
+      rmSync(scratch, { recursive: true, force: true })
     }
   }
 
@@ -253,9 +248,8 @@ export class WorkspaceCheckpointStore {
 
   diffTreesSync(fromTree: string, toTree?: string): WorkspaceCheckpointDiff | null {
     if (!this.hasTreeSync(fromTree)) return null
-    const targetTree = toTree && this.hasTreeSync(toTree)
-      ? toTree
-      : this.captureCheckpointSync()?.treeHash
+    if (toTree !== undefined && !this.hasTreeSync(toTree)) return null
+    const targetTree = toTree ?? this.captureCheckpointSync()?.treeHash
     if (!targetTree) return null
     if (fromTree === targetTree) {
       return {
@@ -318,60 +312,173 @@ export class WorkspaceCheckpointStore {
     }
   }
 
-  restoreCheckpointSync(treeHash: string): WorkspaceCheckpointRestoreResult | null {
-    if (!this.hasTreeSync(treeHash)) return null
-    const diff = this.diffTreesSync(treeHash)
-    if (!diff) return null
-    if (diff.filesChanged.length === 0) {
-      return { restoredFiles: [], deletedNewFiles: [], skippedFiles: [] }
+  private readonly commandChanges = new Map<string, readonly WorkspaceCommandChange[]>()
+
+  /** Read only recorded command boundaries. Never diff a past command against the current disk. */
+  commandChangesSync(before: string, after: string): readonly WorkspaceCommandChange[] | null {
+    const key = before + ':' + after
+    const cached = this.commandChanges.get(key)
+    if (cached) return cached
+    if (!HEX_TREE_RE.test(before) || !HEX_TREE_RE.test(after)) return null
+    const env = buildShadowGitEnv(this.shadowGitDir)
+    const raw = execGitSyncSafe(['diff-tree', '--no-renames', '-r', '-z', '--raw', '--no-abbrev', before, after], { env })
+    if (!raw.ok) return null
+    const tokens = raw.stdout.split('\0')
+    const records: Array<{ path: string; from: string; to: string; mode: number }> = []
+    const ids = new Set<string>()
+    if (tokens.length > 257) return null
+    for (let i = 0; i < tokens.length - 1; i += 2) {
+      const match = /^:(000000|100644|100755) (000000|100644|100755) ([0-9a-f]+) ([0-9a-f]+) [AMD]$/.exec(tokens[i]!)
+      const path = tokens[i + 1]!
+      if (!match || !safeRelativePath(path) || path.includes('\ufffd')) return null
+      const [, oldMode, newMode, from, to] = match
+      if (oldMode !== '000000' && newMode !== '000000' && oldMode !== newMode) return null
+      records.push({ path, from: from!, to: to!, mode: oldMode === '100755' ? 0o700 : 0o600 })
+      for (const id of [from!, to!]) if (!/^0+$/.test(id)) ids.add(id)
     }
-
-    const deletedNewFiles: string[] = []
-    const skippedFiles: string[] = []
-
-    // Remove files created after `treeHash`
-    for (const relPath of diff.addedPaths) {
-      const fullPath = resolve(this.workspaceRoot, relPath)
-      const relCheck = relative(this.workspaceRoot, fullPath)
-      if (!relCheck || relCheck.startsWith('..') || isAbsolute(relCheck)) {
-        skippedFiles.push(relPath)
-        continue
+    if (!records.length) return []
+    const blobs = new Map<string, string>()
+    try {
+      const output = execFileSync('git', ['cat-file', '--batch'], {
+        env, input: [...ids].join('\n') + '\n', timeout: 5000, maxBuffer: 8 * 1024 * 1024,
+        stdio: ['pipe', 'pipe', 'pipe'],
+      })
+      let offset = 0
+      for (const id of ids) {
+        const newline = output.indexOf(10, offset)
+        const [oid, kind, size] = output.toString('ascii', offset, newline).split(' ')
+        if (oid !== id || kind !== 'blob' || !size || !/^\d+$/.test(size)) return null
+        const data = output.subarray(newline + 1, newline + 1 + Number(size))
+        const text = data.toString('utf8')
+        if (data.length !== Number(size) || data.includes(0) || !Buffer.from(text).equals(data)) return null
+        blobs.set(id, text)
+        offset = newline + 2 + data.length
       }
-      try {
-        if (existsSync(fullPath)) {
-          unlinkSync(fullPath)
+    } catch { return null }
+    const changes = records.map(({ path, from, to, mode }) => ({
+      path, mode, before: blobs.get(from) ?? null,
+      afterVersion: blobs.has(to) ? hashText(blobs.get(to)!) : null,
+    }))
+    // Keep only a bounded number of small immutable diffs for the timeline.
+    if (raw.stdout.length + [...blobs.values()].reduce((n, text) => n + text.length, 0) <= 256 * 1024) {
+      if (this.commandChanges.size >= 32) this.commandChanges.delete(this.commandChanges.keys().next().value!)
+      this.commandChanges.set(key, changes)
+    }
+    return changes
+  }
+
+  /** Recover an oversized pre-image only when the receipt authenticates its bytes. */
+  readCheckpointText(tree: string, path: string, version: string): string | undefined {
+    if (!HEX_TREE_RE.test(tree) || !safeRelativePath(path)) return undefined
+    const blob = execGitSyncSafe(['cat-file', 'blob', tree + ':' + path], {
+      env: buildShadowGitEnv(this.shadowGitDir),
+    })
+    return blob.ok && hashText(blob.stdout) === version ? blob.stdout : undefined
+  }
+
+  /** A tree is evidence, never authority to overwrite the entire working directory. */
+  restoreCheckpointSync(entries: readonly WorkspaceRestoreEntry[], commit?: () => void): WorkspaceCheckpointRestoreResult {
+    if (!entries.length || isUnsafeBroadRoot(this.workspaceRoot)) throw new Error('No verified file changes to restore')
+    const seen = new Set<string>()
+    const plan = entries.map(entry => {
+      if (!safeRelativePath(entry.path) || seen.has(entry.path)) throw new Error('Invalid rewind path: ' + entry.path)
+      seen.add(entry.path)
+      const path = join(this.workspaceRoot, entry.path)
+      const check = () => {
+        if (realpathSync.native(dirname(path)) !== dirname(path)) throw new Error('Rewind path changed: ' + entry.path)
+        const file = lstatSync(path, { throwIfNoEntry: false })
+        if (file && (!file.isFile() || file.nlink !== 1)) throw new Error('Unsafe rewind target: ' + entry.path)
+        if ((file ? fileVersion(path) : null) !== entry.afterVersion) {
+          throw new Error('File changed outside this edit. Rewind cancelled: ' + entry.path)
         }
-        deletedNewFiles.push(relPath)
-      } catch {
-        skippedFiles.push(relPath)
+        return file
+      }
+      const initial = check()
+      return { ...entry, path, check, mode: initial ? initial.mode & 0o777 : entry.mode === 0o700 ? 0o700 : 0o600 }
+    })
+    const staged: Array<{ directory: string; path: string; moved: boolean; installed: boolean; keep: boolean }> = []
+    try {
+      // Prepare every replacement before moving the first original. Same-directory links
+      // publish exclusively, so a concurrent create cannot be silently overwritten.
+      for (const item of plan) {
+        item.check()
+        const directory = mkdtempSync(join(dirname(item.path), '.fluxagent-rewind-'))
+        staged.push({ directory, path: item.path, moved: false, installed: false, keep: false })
+        if (item.before !== null) {
+          writeFileSync(join(directory, 'next'), item.before, { flag: 'wx', mode: item.mode, flush: true })
+        }
+      }
+      for (const [i, item] of plan.entries()) {
+        const state = staged[i]!
+        if (item.check()) {
+          const original = join(state.directory, 'original')
+          renameSync(item.path, original)
+          state.moved = true
+          if (!lstatSync(original).isFile() || fileVersion(original) !== item.afterVersion) {
+            throw new Error('Rewind conflict: ' + item.path)
+          }
+        }
+        if (item.before !== null) {
+          linkSync(join(state.directory, 'next'), item.path)
+          state.installed = true
+        }
+      }
+      commit?.()
+    } catch (error) {
+      const retained: string[] = []
+      for (const [i, state] of Array.from(staged.entries()).reverse()) {
+        try {
+          if (realpathSync.native(dirname(state.path)) !== dirname(state.path)) throw new Error('Parent changed')
+          if (state.installed) {
+            const published = lstatSync(state.path)
+            const prepared = lstatSync(join(state.directory, 'next'))
+            if (published.ino !== prepared.ino || published.dev !== prepared.dev
+              || fileVersion(state.path) !== hashText(plan[i]!.before!)) throw new Error('Concurrent edit')
+            unlinkSync(state.path)
+          }
+          if (state.moved) linkSync(join(state.directory, 'original'), state.path)
+        } catch {
+          state.keep = true
+          retained.push(state.directory)
+        }
+      }
+      if (retained.length) throw new Error('Rewind interrupted by another edit. Backups retained at ' + retained.join(', '), { cause: error })
+      throw error
+    } finally {
+      for (const state of staged) {
+        if (state.keep) continue
+        try {
+          if (realpathSync.native(dirname(state.path)) === dirname(state.path)) {
+            rmSync(state.directory, { recursive: true, force: true })
+          }
+        } catch { /* A cleanup failure must not change the committed result. */ }
       }
     }
-
-    // Read target tree into shadow index and materialize modified/deleted blobs
-    const env = buildShadowGitEnv(this.shadowGitDir, this.workspaceRoot)
-    const readTree = execGitSyncSafe(['read-tree', treeHash], {
-      cwd: this.workspaceRoot,
-      env,
-      timeoutMs: 4_000,
-    })
-    if (!readTree.ok) return null
-
-    const checkout = execGitSyncSafe(['checkout-index', '-f', '-a'], {
-      cwd: this.workspaceRoot,
-      env,
-      timeoutMs: 6_000,
-    })
-    if (!checkout.ok) return null
-
-    const restoredFiles = [
-      ...diff.modifiedPaths,
-      ...diff.deletedPaths,
-      ...deletedNewFiles,
-    ]
     return {
-      restoredFiles,
-      deletedNewFiles,
-      skippedFiles,
+      restoredFiles: entries.map(entry => entry.path),
+      deletedNewFiles: entries.filter(entry => entry.before === null).map(entry => entry.path),
+      skippedFiles: [],
     }
   }
+}
+
+export interface WorkspaceCommandChange extends WorkspaceRestoreEntry { readonly mode: number }
+
+export interface WorkspaceRestoreEntry {
+  readonly mode?: number
+  /** Canonical workspace-relative path, with '/' separators. */
+  readonly path: string
+  /** Null means that this operation created the file. */
+  readonly before: string | null
+  /** Null means that this operation deleted the file. */
+  readonly afterVersion: string | null
+}
+
+function fileVersion(path: string): string {
+  return createHash('sha256').update(readFileSync(path)).digest('hex')
+}
+
+function safeRelativePath(path: string): boolean {
+  return !isAbsolute(path) && !path.includes('\\') && ![...path].some(char => char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127)
+    && path.split('/').every(part => !!part && part !== '.' && part !== '..' && part.toLowerCase() !== '.git')
 }

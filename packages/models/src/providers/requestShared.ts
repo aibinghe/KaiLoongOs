@@ -32,7 +32,7 @@ export function requestHeaders(config: APIConfig, protocol: ModelProtocol, trace
   // Existing Messages turn routes did not include OpenRouter attribution; summaries did.
   if (effectiveProvider === 'openrouter' && (!anthropic || !turn)) {
     headers['HTTP-Referer'] = 'https://fluxagent.dev'
-    headers['X-Title'] = 'FluxAgent'
+    headers['X-Title'] = 'KaiLoong Harness'
   }
   return headers
 }

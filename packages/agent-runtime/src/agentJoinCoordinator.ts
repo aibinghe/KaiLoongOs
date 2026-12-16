@@ -50,7 +50,7 @@ export class AgentJoinCoordinator {
   formatRequiredContext(tasks: JoinTaskView[]): string {
     const lines = [
       'The main model attempted to finalize before all required child results were resolved and consumed.',
-      'Do not submit the final answer yet. Call wait_agents with mode=all for running IDs; retry failed work with spawn_agent(retry_of), or detach_agent to explicitly release obsolete work. Cancellation alone is not success. If all children are terminal, consume the pending completion deliveries and synthesize their results.',
+      'Resolve required children before finalizing. Invoke call_tool with name "agent" and arguments { "action": "wait", "mode": "all" } for running children. To retry failed work use action "spawn" with retry_of, name, agent_type and objective. If all children are terminal, consume the pending completion deliveries and synthesize their results.',
       'Required child results needing attention:',
     ]
     for (const task of tasks) {

@@ -115,7 +115,7 @@ function semanticToolItem(
       ...base,
       id: scopedId('command-execution', toolCallId),
       kind: 'command_execution',
-      payload: { command, exitCode: result?.data?.kind === 'command' && result.data.process.state === 'exited' ? result.data.process.exitCode : undefined, output, requiresReview: true },
+      payload: { command, exitCode: result?.data?.kind === 'command' && result.data.process?.state === 'exited' ? result.data.process.exitCode : undefined, output, requiresReview: true },
     }
   }
   return null

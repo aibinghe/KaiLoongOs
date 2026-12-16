@@ -1,7 +1,7 @@
 import type { ToolAccessContract } from './toolAccess'
 import type { SandboxConfig } from './sandboxTypes'
 
-export type AgentMode = 'vibe' | 'plan'
+export type AgentMode = 'vibe'
 
 export type ApprovalPolicy = 'ask' | 'agent' | 'full'
 
@@ -274,7 +274,7 @@ export interface ToolCall {
 export interface ChangeSummary {
   path: string
   operation: 'write' | 'edit' | 'delete'
-  /** True when `write_file` created a file that did not exist before the run started. */
+  /** True when `write_file` created a file that did not exist immediately before this write. */
   createdNewFile?: boolean
   /** Exact UTF-8 versions observed before and published by a targeted edit. */
   beforeVersion?: string
@@ -287,8 +287,8 @@ export interface ChangeSummary {
   /**
    * Full before and after snapshots for inline diff rendering.
    *
-   * Populated by AgentEngine on successful write_file / edit_file /
-   * multi_edit / delete_file when both sides are within MAX_DIFF_INPUT_BYTES
+   * Populated by AgentEngine on successful write_file or edit_file
+   * when both sides are within MAX_DIFF_INPUT_BYTES
    * (128 KB / 2,500 lines) — bigger files fall back to the lightweight oldPreview/preview
    * heuristics so we never bloat chat metadata. Both are optional; the diff
    * UI gracefully degrades when either is missing.
@@ -384,12 +384,10 @@ export const TASK_ID_PREFIXES: Record<TaskPriority, string> = {
 
 export const MODE_LABELS: Record<AgentMode, string> = {
   vibe: 'Vibe',
-  plan: 'Plan',
 }
 
 export const MODE_DESCRIPTIONS: Record<AgentMode, string> = {
   vibe: 'Fast execution — AI works from planning through implementation',
-  plan: 'Plan first — review the approach before execution',
 }
 
 export const APPROVAL_POLICY_LABELS: Record<ApprovalPolicy, string> = {

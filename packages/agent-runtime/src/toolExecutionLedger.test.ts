@@ -12,8 +12,8 @@ function result(toolCall: ToolCall, output = 'source'): ToolResult {
 
 describe('ToolExecutionLedger', () => {
   it('uses canonical argument ordering for signatures', () => {
-    expect(toolCallSignature(call('a', 'search_content', { path: 'src', pattern: 'Agent' })))
-      .toBe(toolCallSignature(call('b', 'search_content', { pattern: 'Agent', path: 'src' })))
+    expect(toolCallSignature(call('a', 'code_navigation', { path: 'src/a.ts', operation: 'documentSymbols' })))
+      .toBe(toolCallSignature(call('b', 'code_navigation', { operation: 'documentSymbols', path: 'src/a.ts' })))
   })
 
   it('executes sequential reads again so changed state is visible', async () => {

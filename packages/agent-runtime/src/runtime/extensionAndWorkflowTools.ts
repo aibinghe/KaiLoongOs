@@ -1,3 +1,4 @@
+import { decodeDeferredToolCall } from '@fluxos/tools/toolDiscovery'
 import { randomUUID } from 'node:crypto'
 import type {
   AgentConfig,
@@ -26,7 +27,7 @@ import { planModelProtocols } from '@fluxos/models/modelProtocol'
 import { getModelProviderAdapter } from '@fluxos/models/modelProvider'
 import type { ModelSurface } from '@fluxos/models/modelSurface'
 import { toolsToAnthropicFormat } from '@fluxos/models/toolSchemas'
-import { getToolByName, getToolsForMode } from '@fluxos/tools/toolRegistry'
+import { getToolByName, getToolsForMode, requiredActionFields } from '@fluxos/tools/toolRegistry'
 import { formatWebSources } from '@fluxos/tools/webSourceStore'
 import type { ApprovalCoordinator } from './approvalCoordinator'
 import type { AgentRunControl } from './runControl'
@@ -128,23 +129,14 @@ export class ExtensionAndWorkflowTools {
     const disabled = this.host.getDisabledToolNames()
     return getMcpAgentTools(mcpClient).filter(tool => !disabled.has(tool.name)
       && (!config.allowedTools || config.allowedTools.includes(tool.name))
-      && ((config.mode !== 'plan' && config.capabilityProfile !== 'read-only') || tool.isReadOnly))
+      && (config.capabilityProfile !== 'read-only' || tool.isReadOnly))
   }
 
   toolDiscoveryCatalog() {
     const config = this.host.getConfig()
     const disabledList = this.host.modelDisabledToolNames()
     const builtins = getToolsForMode(config.mode, { disabledTools: disabledList })
-      .filter(tool => tool.name !== 'tool_search' && tool.name !== 'call_tool')
-    if (
-      config.mode === 'plan'
-      && !disabledList.includes('spawn_agent')
-      && (!config.allowedTools || config.allowedTools.includes('spawn_agent'))
-      && !builtins.some(tool => tool.name === 'spawn_agent')
-    ) {
-      const spawnTool = getToolByName('spawn_agent')
-      if (spawnTool) builtins.push(spawnTool)
-    }
+      .filter(tool => tool.access.exposure === 'deferred')
     const schemas = toolsToAnthropicFormat(builtins) as Array<{ input_schema: Record<string, unknown> }>
     return [
       ...builtins.map((tool, index) => ({
@@ -163,40 +155,8 @@ export class ExtensionAndWorkflowTools {
   }
 
   decodeModelToolCall(call: ToolCall): ToolCall {
-    if (call.name !== 'call_tool') return call
-    const envelope = call.arguments
-    if (!envelope || typeof envelope !== 'object' || Array.isArray(envelope)) return call
-    const unexpected = Object.keys(envelope).find(key => key !== 'name' && key !== 'arguments' && key !== 'arguments_json')
-    if (unexpected) return call
-    if (typeof envelope.name !== 'string' || !envelope.name.trim() || envelope.name !== envelope.name.trim()) return call
-    if (envelope.name === 'call_tool' || envelope.name === 'tool_search') return call
-
-    let decodedArgs: Record<string, unknown> | undefined
-    if (envelope.arguments !== undefined) {
-      if (typeof envelope.arguments === 'object' && envelope.arguments !== null && !Array.isArray(envelope.arguments)) {
-        decodedArgs = { ...(envelope.arguments as Record<string, unknown>) }
-      } else {
-        return call
-      }
-    } else if (envelope.arguments_json !== undefined) {
-      if (typeof envelope.arguments_json !== 'string' || !envelope.arguments_json.trim()) return call
-      try {
-        const parsed: unknown = JSON.parse(envelope.arguments_json)
-        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return call
-        decodedArgs = parsed as Record<string, unknown>
-      } catch {
-        return call
-      }
-    } else {
-      decodedArgs = {}
-    }
-
-    return {
-      ...call,
-      name: envelope.name,
-      arguments: decodedArgs,
-      modelInvocation: call.modelInvocation ?? { name: call.name, arguments: { ...envelope } },
-    }
+    // Keep a malformed envelope intact for a validation result with the original call id.
+    try { return decodeDeferredToolCall(call) } catch { return call }
   }
 
   resolvePromotedExternalTools(residentTools: readonly AgentTool[]): AgentTool[] {
@@ -228,8 +188,8 @@ export class ExtensionAndWorkflowTools {
     const allTurns = this.host.getFullConversationTurns()
     for (const turn of allTurns) {
       for (const tc of turn.toolCalls ?? []) {
-        if (tc.name === 'use_skill' && typeof tc.arguments.skill_id === 'string' && tc.arguments.skill_id.trim()) {
-          useSkillCalls.set(toolInvocationKey(tc.id, tc.operationIdentity), tc.arguments.skill_id.trim())
+        if (tc.name === 'use_skill' && typeof tc.arguments.skill === 'string' && tc.arguments.skill.trim()) {
+          useSkillCalls.set(toolInvocationKey(tc.id, tc.operationIdentity), tc.arguments.skill.trim())
         }
       }
     }
@@ -248,7 +208,8 @@ export class ExtensionAndWorkflowTools {
     }
   }
 
-  private formatCompactSchemaType(prop: Record<string, unknown> | undefined): string {
+  private formatCompactSchemaType(prop: Record<string, unknown> | undefined, depth = 0): string {
+    if (depth > 3) return '…'
     if (!prop || typeof prop !== 'object') return 'unknown'
     if (Array.isArray(prop.enum) && prop.enum.length > 0) {
       return prop.enum.slice(0, 8).map(v => JSON.stringify(v)).join(' | ')
@@ -258,9 +219,18 @@ export class ExtensionAndWorkflowTools {
       : Array.isArray(prop.type)
         ? prop.type.filter((t): t is string => typeof t === 'string').join(' | ')
         : ''
+    if (rawType === 'object' && prop.properties && typeof prop.properties === 'object') {
+      const required = Array.isArray(prop.required) ? prop.required : []
+      const fields = Object.entries(prop.properties).slice(0, 16).map(([name, child]) =>
+        `${name}${required.includes(name) ? '' : '?'}: ${this.formatCompactSchemaType(child, depth + 1)}`)
+      return '{ ' + fields.join(', ') + ' }'
+    }
+    if (Array.isArray(prop.anyOf)) {
+      return prop.anyOf.slice(0, 6).map(child => this.formatCompactSchemaType(child, depth + 1)).join(' | ')
+    }
     if (rawType === 'array') {
       const itemType = prop.items && typeof prop.items === 'object'
-        ? this.formatCompactSchemaType(prop.items as Record<string, unknown>)
+        ? this.formatCompactSchemaType(prop.items as Record<string, unknown>, depth + 1)
         : 'unknown'
       return `${itemType.includes(' ') ? `(${itemType})` : itemType}[]`
     }
@@ -289,7 +259,10 @@ export class ExtensionAndWorkflowTools {
         return `${paramName}${opt}: ${this.formatCompactSchemaType(paramSchema)}`
       })
       const sig = paramFields.length > 0 ? `{ ${paramFields.join(', ')} }` : '{}'
-      return `- ${tool.name} [${tool.serverName}] — ${boundedDesc}\n  arguments: ${sig}`
+      const actions = Object.entries(requiredActionFields(tool.name))
+        .map(([action, fields]) => `${action}(${fields.join(', ')})`)
+      const requirements = actions.length ? '\n  required by action: ' + actions.join(', ') : ''
+      return `- ${tool.name} [${tool.serverName}] — ${boundedDesc}\n  arguments: ${sig}${requirements}`
     })
     return [header, ...entries].join('\n')
   }
@@ -574,14 +547,13 @@ export class ExtensionAndWorkflowTools {
     switch (name) {
       case 'web_search': {
         if (typeof executor.webSearch !== 'function') {
-          return toolFailure('Error: web_search is not available in this runtime', 'environment', 'none')
+          return toolFailure('Error: web.search is not available in this runtime', 'environment', 'none')
         }
         const query = String(args.query || '').trim()
         if (!query) return toolFailure('Error: query is required', 'validation', 'none')
         const response = await executor.webSearch({
           query,
-          additional_queries: args.additional_queries,
-          limit: args.limit,
+          limit: args.max_results,
           region: args.region,
           freshness: args.freshness,
           domains: args.domains,
@@ -607,7 +579,7 @@ export class ExtensionAndWorkflowTools {
 
       case 'web_fetch': {
         if (typeof executor.webFetch !== 'function') {
-          return toolFailure('Error: web_fetch is not available in this runtime', 'environment', 'none')
+          return toolFailure('Error: web.fetch is not available in this runtime', 'environment', 'none')
         }
         const urls = Array.isArray(args.urls) ? args.urls.map(String).filter(Boolean) : []
         if (urls.length === 0) return toolFailure('Error: urls is required', 'validation', 'none')
@@ -619,7 +591,7 @@ export class ExtensionAndWorkflowTools {
 
       case 'call_tool':
         return toolFailure(
-          'Invalid deferred invocation. Supply a valid tool name and an arguments object (or arguments_json); nested discovery calls are not allowed.',
+          'Invalid deferred invocation. Supply a valid tool name and an arguments object; nested discovery calls are not allowed.',
           'validation',
           'none',
         )
@@ -640,7 +612,7 @@ export class ExtensionAndWorkflowTools {
           const selected = requestedNames
             .map(req => catalogByLower.get(req.toLowerCase()))
             .filter((entry): entry is NonNullable<typeof entry> => Boolean(entry))
-          matches = selected.length > 0 ? selected.slice(0, Math.max(limit, selected.length)) : searchMcpTools(catalog, query.slice('select:'.length), limit)
+          matches = selected.length > 0 ? selected.slice(0, limit) : searchMcpTools(catalog, query.slice('select:'.length), limit)
         } else {
           matches = searchMcpTools(catalog, query, limit)
         }
@@ -894,8 +866,7 @@ export class ExtensionAndWorkflowTools {
             requestId: toolCallId,
             question: args.question as string,
             options: args.options as string[] | undefined,
-            reason: args.reason as string | undefined,
-            command: args.command as string | undefined,
+            reason: args.context as string | undefined,
           },
         }, { signal: operationSignal, cancelDecision: 'deny' })
         this.host.getResolvedAskUserResponses().set(toolCallId, response)
@@ -908,9 +879,9 @@ export class ExtensionAndWorkflowTools {
       }
 
       case 'use_skill': {
-        const skillId = String(args.skill_id || '').trim()
+        const skillId = String(args.skill || '').trim()
         const reason = args.reason as string | undefined
-        if (!skillId) return toolFailure('Error: skill_id is required', 'validation', 'none')
+        if (!skillId) return toolFailure('Error: skill is required', 'validation', 'none')
         const skill = config.enabledSkills?.find(candidate => candidate.id === skillId || candidate.name === skillId || candidate.command === skillId)
         if (!skill) return toolFailure(`Error: skill "${skillId}" is not enabled for this session`, 'permission', 'none')
         const activated = this.host.getActivatedRunSkills()

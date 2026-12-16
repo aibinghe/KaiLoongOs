@@ -114,10 +114,16 @@ describe('createAgentRuntime runtime tasks', () => {
   })
 
   it('keeps surface guidance beside the user profile across runtime creation', () => {
-    const prompt = composeRuntimeProfileSystemPrompt(DEFAULT_PROFILE, '<desktop_experience>plain-language work</desktop_experience>')
+    const defaultPrompt = composeRuntimeProfileSystemPrompt(DEFAULT_PROFILE, '<desktop_experience>plain-language work</desktop_experience>')
+    expect(defaultPrompt).toBe('<desktop_experience>plain-language work</desktop_experience>')
 
-    expect(prompt).toContain('<fluxagent_profile>')
-    expect(prompt).toContain('<desktop_experience>plain-language work</desktop_experience>')
+    const configuredPrompt = composeRuntimeProfileSystemPrompt(
+      { ...DEFAULT_PROFILE, customInstructions: 'Prefer concise checklists.' },
+      '<desktop_experience>plain-language work</desktop_experience>',
+    )
+    expect(configuredPrompt).toContain('<fluxagent_profile>')
+    expect(configuredPrompt).toContain('Prefer concise checklists.')
+    expect(configuredPrompt).toContain('<desktop_experience>plain-language work</desktop_experience>')
   })
 
   it('uses one unique conversation identity across the engine and registry', async () => {

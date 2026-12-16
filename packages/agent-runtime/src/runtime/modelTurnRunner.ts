@@ -30,7 +30,7 @@ import { exchangeModelRequest, getModelProviderAdapter } from '@fluxos/models/mo
 import { runModelRequest } from '@fluxos/models/modelRequestOrchestrator'
 import type { ModelSurface } from '@fluxos/models/modelSurface'
 import { canonicalJsonStringify, sha256Short } from '@fluxos/platform/canonicalHash'
-import { getResidentToolsForMode } from '@fluxos/tools/toolRegistry'
+import { getResidentToolsForMode, getToolByName } from '@fluxos/tools/toolRegistry'
 import type { CacheBreakResult, CacheMonitor } from '../cacheMonitor'
 import type { ContextManager } from '../contextManager'
 import { observeModelCache } from '../modelRequestCache'
@@ -42,10 +42,10 @@ import { interruptionMetadata, resolveAgentRunInterruption, type AgentRunControl
 import { StreamingToolScheduler } from './streamingToolScheduler'
 import type { WorldStateDeltaTracker } from './worldStateDelta'
 
-const MODEL_TRANSIENT_RETRY_DELAYS_MS = [1_500, 5_000, 15_000]
+const MODEL_TRANSIENT_RETRY_DELAYS_MS = [1_500, 3_000, 6_000, 12_000, 20_000, 30_000]
 const MODEL_TRANSIENT_RETRYABLE_STATUSES = new Set([408, 409, 425, 429])
 const MAX_MODEL_TRANSIENT_RETRY_DELAY_MS = 120_000
-const MODEL_TRANSIENT_RETRY_BUDGET_MS = 120_000
+const MODEL_TRANSIENT_RETRY_BUDGET_MS = 180_000
 const MAX_STREAM_TOOL_ARGUMENT_PREVIEW_CHARS = 2_048
 
 function streamToolArgumentPreview(value: string): string {
@@ -161,11 +161,11 @@ export class ModelTurnRunner {
   }
 
   shouldRetryModelTransient(error: ModelProtocolRequestError): boolean {
-    if (error.receivedStreamData || error.kind === 'stream' || error.kind === 'response_shape') return false
+    if (error.receivedStreamData || error.kind === 'response_shape') return false
     const retryStartedAt = this.providerTransientRetryStartedAt
     const withinBudget = retryStartedAt > 0 && Date.now() - retryStartedAt < MODEL_TRANSIENT_RETRY_BUDGET_MS
     if (!withinBudget) return false
-    if (error.kind === 'network') {
+    if (error.kind === 'network' || error.kind === 'stream') {
       return this.providerTransientRetryAttempt < MODEL_TRANSIENT_RETRY_DELAYS_MS.length
     }
     const transientStatus = error.status !== undefined && (
@@ -173,7 +173,8 @@ export class ModelTurnRunner {
       || (error.status >= 500 && error.status <= 599)
     )
     const remainingBudgetMs = MODEL_TRANSIENT_RETRY_BUDGET_MS - (Date.now() - retryStartedAt)
-    if (error.retryAfterMs !== undefined && error.retryAfterMs >= remainingBudgetMs) return false
+    // The transport clamps long quota windows to 120 s. Never retry early at the clamp.
+    if (error.retryAfterMs !== undefined && error.retryAfterMs >= Math.min(remainingBudgetMs, MAX_MODEL_TRANSIENT_RETRY_DELAY_MS)) return false
     return transientStatus && this.providerTransientRetryAttempt < MODEL_TRANSIENT_RETRY_DELAYS_MS.length
   }
 
@@ -183,9 +184,10 @@ export class ModelTurnRunner {
     const configuredDelay = MODEL_TRANSIENT_RETRY_DELAYS_MS[retryAttempt - 1]
       ?? MODEL_TRANSIENT_RETRY_DELAYS_MS.at(-1)
       ?? 1_000
+    const jitteredDelay = Math.round(configuredDelay * (0.85 + Math.random() * 0.3))
     const delayMs = Math.min(
       MAX_MODEL_TRANSIENT_RETRY_DELAY_MS,
-      Math.max(configuredDelay, error.retryAfterMs ?? 0),
+      Math.max(jitteredDelay, error.retryAfterMs ?? 0),
     )
     const retryStartedAt = this.providerTransientRetryStartedAt || Date.now()
     const remainingBudgetMs = Math.max(0, MODEL_TRANSIENT_RETRY_BUDGET_MS - (Date.now() - retryStartedAt))
@@ -355,9 +357,6 @@ export class ModelTurnRunner {
     } else if (needsWorldStateEvaluation) {
       const wsPath = config.workspacePath || stateProvider.getWorkspace()?.path || ''
       const shellId = config.shell || (process.platform === 'win32' ? 'powershell' : 'zsh')
-      const subagentsText = this.host.getAgentDefinitions()
-        .map(agent => `${agent.id}: ${agent.description}`)
-        .join('\n')
       const sessionAnchorDate = (() => {
         const d = new Date(session.createdAt || Date.now())
         const yyyy = d.getFullYear()
@@ -366,10 +365,7 @@ export class ModelTurnRunner {
         return `${yyyy}-${mm}-${dd}`
       })()
       const workspaceEnvParts = [
-        `date: ${sessionAnchorDate}`,
-        `workspace: ${wsPath || '(none)'}`,
-        `shell: ${shellId}`,
-        subagentsText ? `available_subagents:\n${subagentsText}` : '',
+        `date: ${sessionAnchorDate} | workspace: ${wsPath || '(none)'} | shell: ${shellId}`,
         config.appendSystemPrompt?.trim() || '',
       ].filter(Boolean)
 
@@ -377,7 +373,7 @@ export class ModelTurnRunner {
       const emphasizedParts = [
         selectedCapabilities.length > 0
           ? [
-              'All installed Skills and connected plugins remain available. Prefer these emphasized capabilities when relevant:',
+              'Prefer these emphasized capabilities when relevant:',
               ...selectedCapabilities.map(item => `- ${item.type === 'skill' ? 'Skill' : 'Plugin'}: ${item.name} (${item.id})`),
             ].join('\n')
           : '',
@@ -400,7 +396,7 @@ export class ModelTurnRunner {
       const delta = worldStateDelta.consumeDelta({
         workspaceEnv: workspaceEnvParts.join('\n\n'),
         workspaceInstructions: this.host.getWorkspaceMemoryText(),
-        collaborationMode: `mode: ${config.mode}`,
+        collaborationMode: null,
         availableSkills: availableSkillsText,
         emphasizedCapabilities: emphasizedParts.join('\n\n'),
       }, transientBlocks)
@@ -798,7 +794,14 @@ export class ModelTurnRunner {
     const engineConfig = this.host.getConfig()
     const runControl = this.host.getRunControl()
     const adapter = getModelProviderAdapter(protocol)
-    const residentTools = getResidentToolsForMode(engineConfig.mode, { disabledTools: this.host.getWireDisabledToolNames() })
+    const disabledTools = this.host.getWireDisabledToolNames()
+    const residentTools = getResidentToolsForMode(engineConfig.mode, { disabledTools })
+    // Native Responses patch input is a provider capability, never a second name for edit_file.
+    if (protocol === 'openai_responses' && config.modelCapabilities?.responsesCustomTools === true
+      && !disabledTools.includes('apply_patch') && engineConfig.mode === 'vibe') {
+      const applyPatchTool = getToolByName('apply_patch')
+      if (applyPatchTool) residentTools.push(applyPatchTool)
+    }
     const externalTools = this.host.resolvePromotedExternalTools(residentTools)
     const request = adapter.prepare({
       config,

@@ -1,3 +1,4 @@
+export * from './executor/persistentShell'
 export * from './nodeToolExecutor'
 export * from './runtimeTaskManager'
 export * from './gitService'

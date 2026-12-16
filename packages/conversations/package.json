@@ -75,6 +75,10 @@
       "types": "./dist/conversations/recoveryMessages.d.ts",
       "import": "./dist/conversations/recoveryMessages.js"
     },
+    "./conversations/sessionTreeStoreV3": {
+      "types": "./dist/conversations/sessionTreeStoreV3.d.ts",
+      "import": "./dist/conversations/sessionTreeStoreV3.js"
+    },
     "./conversations/store": {
       "types": "./dist/conversations/store.d.ts",
       "import": "./dist/conversations/store.js"

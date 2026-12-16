@@ -235,7 +235,7 @@ describe('Red-Team Shell Security & AST Gate Adversarial Suite', () => {
       const check = fullPipeline.check('run_command', { command: selfKill })
       expect(check.verdict).toBe('deny')
       expect(check.bypassImmune).toBe(true)
-      expect(check.reason).toContain('FluxAgent host process')
+      expect(check.reason).toContain('KaiLoong Harness host process')
     }
   })
 })

@@ -8,7 +8,7 @@ import { DefaultAgentStateProvider } from './runtime/stateProvider'
 
 const engines: AgentEngine[] = []
 afterEach(() => engines.splice(0).forEach(engine => engine.destroy()))
-function harness(mode: 'plan' | 'vibe' = 'vibe') {
+function harness(mode: 'vibe' = 'vibe') {
   const engine = new AgentEngine({ mode, approvalPolicy: 'ask', workspacePath: '/fixture' }, {} as ToolExecutor,
     new DefaultAgentStateProvider({ provider: 'custom', apiKey: 'fixture', baseUrl: 'http://fixture.invalid', model: 'fixture', contextWindow: 100_000, maxTokens: 4096 }, '/fixture'))
   engines.push(engine)
@@ -52,13 +52,6 @@ describe('tool authorization boundary', () => {
     expect(permissions.check('docs.v2__read', {}).verdict).toBe('deny')
     expect(permissions.check('docsXv2__read', {}).verdict).toBe('allow')
   })
-  it('does not let MCP annotations admit an untrusted action in plan mode', async () => {
-    const h = harness('plan')
-    h.engine.subscribe(event => { if (event.type === 'ask:user') h.engine.submitAskUserResponse('allow-once', event.requestId) })
-    expect(await h.call()).toMatchObject({ isError: true, errorKind: 'permission' })
-    expect(h.handler).not.toHaveBeenCalled()
-  })
-
   it.each(['disabled', 'allowlist', 'disconnected', 'deny-rule'] as const)('revalidates %s revoked while approval is pending', async revoke => {
     const h = harness()
     let requestId: string | undefined

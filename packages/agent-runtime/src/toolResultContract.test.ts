@@ -20,7 +20,7 @@ function harness(executor: Partial<ToolExecutor> = {}) {
 
 describe('tool result status independent of text', () => {
   it.each(['', 'Error: literal committed output'])('keeps the settled payload intact when interrupted: %j', output => {
-    const call = { id: 'call', name: 'write_file', arguments: {} }
+    const call = { id: 'call', name: 'apply_patch', arguments: {} }
     const attachment = { id: 'evidence', type: 'image' as const, path: '/fixture/evidence.png', mime: 'image/png' }
     const result = createInterruptedToolResult(call, interruptionMetadata('stop'), {
       toolCallId: call.id, name: call.name, output, isError: false, attachments: [attachment],
@@ -32,9 +32,9 @@ describe('tool result status independent of text', () => {
   })
 
   it.each(['Error: this is a documented example', 'Tool execution error: quoted log line', 'Unknown tool: a literal heading'])('reads literal content without failing: %s', async content => {
-    const h = harness({ readFileRange: async () => ({ success: true, data: { content, truncated: false } }) })
-    const result = await h.call('read_file', { path: 'example.txt', limit: 2000 })
-    expect(result.output).toBe(`     1→${content}`)
+    const h = harness({ runCommand: async () => ({ success: true, data: { stdout: content, stderr: '', exitCode: 0 } }) })
+    const result = await h.call('run_command', { command: 'echo example' })
+    expect(result.output).toContain(content)
     expect(result.isError).toBe(false)
     expect(toolResultExecutionStatus(result)).toBe('completed')
   })
@@ -58,26 +58,18 @@ describe('tool result status independent of text', () => {
     expect(await h.call('fixture__verify')).toMatchObject({ isError: true, errorKind: 'execution', output: '断言未满足', attachments: [attachment] })
   })
 
-  it.each(['not_committed', 'committed', 'unknown'] as const)('retains a failed file publication acknowledgement: %s', async mutation => {
-    const h = harness({ readFile: async () => ({ success: true, data: 'before' }),
-      writeFile: async () => ({ success: false, mutation, error: 'permission is a quoted document word, not the error category' }) })
-    const result = await h.call('write_file', { path: 'example.txt', content: 'after' })
+  it('retains execution errorKind on failed file edit publication without inferring permission from text', async () => {
+    const h = harness({ readFile: async () => ({ success: true, data: 'before\n' }),
+      writeFile: async () => ({ success: false, mutation: 'not_committed', error: 'permission is a quoted document word, not the error category' }) })
+    const result = await h.call('edit_file', { path: 'example.txt', edits: [{ old_text: 'before', new_text: 'after' }], overwrite_unread: true })
     expect(result).toMatchObject({ isError: true, errorKind: 'execution', recovery: {
-      effects: mutation === 'not_committed' ? 'none' : mutation,
-      retry: mutation === 'not_committed' ? 'after_environment' : 'after_inspection',
+      effects: 'none',
+      retry: 'after_environment',
     } })
   })
 
-  it('treats a dependency failure as partial creation and keeps the created node', async () => {
-    const h = harness()
-    const result = await h.call('create_tasks', { tasks: [{ title: 'Created', description: 'Keep this node', priority: 'major', dependencies: ['missing'] }] })
-    expect(result).toMatchObject({ isError: true, errorKind: 'validation', recovery: { effects: 'partial', retry: 'after_inspection' },
-      data: { kind: 'tasks', status: 'partial', tasks: [expect.objectContaining({ title: 'Created', dependencies: [] })],
-        failures: [expect.objectContaining({ stage: 'dependency' })] } })
-  })
-
   it('reports missing runtime support as environment, without inferring from its text', async () => {
-    const result = await harness().call('web_search', { query: 'fixture' })
+    const result = await harness().call('web', { action: 'search', query: 'fixture' })
     expect(result).toMatchObject({ isError: true, errorKind: 'environment', recovery: { effects: 'none', retry: 'after_environment' } })
   })
 })

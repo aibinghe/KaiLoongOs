@@ -10,19 +10,18 @@ const anthropic = () => (toolsToAnthropicFormat(getToolsForMode('vibe')) as Arra
   .find(tool => tool.name === 'run_command')!.input_schema
 
 describe('run_command schema and runtime equivalence', () => {
-  it.each(['strict', 'ordinary', 'anthropic'] as const)('exposes slim 8-parameter RL-native contract and nonempty env through %s', format => {
+  it.each(['strict', 'ordinary', 'anthropic'] as const)('exposes slim 3-parameter RL-native contract through %s', format => {
     const schema = format === 'anthropic' ? anthropic() : openai(format === 'strict')
-    expect(Object.keys(schema.properties)).toEqual(['description', 'command', 'cwd', 'timeout', 'yield_time_ms', 'tty', 'run_in_background', 'env'])
+    expect(Object.keys(schema.properties)).toEqual(['command', 'cwd', 'timeout'])
     const args: Record<string, unknown> = {
       ...(format === 'strict' ? Object.fromEntries(Object.keys(schema.properties).map(key => [key, null])) : {}),
-      command: 'fixture', env: [{ name: 'QUERY', value: 'words with spaces' }, { name: 'EMPTY', value: '' }],
+      command: 'fixture',
     }
     expect(validateSchemaValue(schema, args)).toEqual({ valid: true })
     expect(validateToolArgs('run_command', args)).toEqual({ valid: true })
     if (format === 'strict') {
-      expect(schema.required).toEqual(['description', 'command', 'cwd', 'timeout', 'yield_time_ms', 'tty', 'run_in_background', 'env'])
-      expect(schema.properties.description!.anyOf).toContainEqual({ type: 'null' })
-      expect(schema.properties.env!.anyOf).toContainEqual({ type: 'null' })
+      expect(schema.required).toEqual(['command', 'cwd', 'timeout'])
+      expect(schema.properties.cwd!.anyOf).toContainEqual({ type: 'null' })
     } else expect(schema.required).toEqual(['command'])
   })
 

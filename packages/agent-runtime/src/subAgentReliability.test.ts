@@ -200,14 +200,14 @@ describe('subagent orchestration reliability', () => {
     engine.injectPendingSubAgentCompletions()
     reconcileSubAgentSteps(tasks, runtime.subAgentTaskManager.listTasks())
     expect(tasks.getTask(step.id)?.status).toBe('in_progress')
-    const blocked = await engine.dispatchTool('update_task', { task_id: step.id, status: 'completed' }, 'update')
+    const blocked = await engine.dispatchTool('tasks', { action: 'update', task_id: step.id, status: 'completed' }, 'update')
     expect(blocked).toMatchObject({ isError: true, errorKind: 'validation', output: expect.stringContaining('Required child results') })
     expect(tasks.getTask(step.id)?.status).toBe('in_progress')
     release(success('SIBLING_DONE'))
     await sibling.promise
     engine.injectPendingSubAgentCompletions()
     expect(tasks.getCompletionBlocker(step.id)).toBeNull()
-    await engine.dispatchTool('update_task', { task_id: step.id, status: 'completed' }, 'update2')
+    await engine.dispatchTool('tasks', { action: 'update', task_id: step.id, status: 'completed' }, 'update2')
     expect(tasks.getTask(step.id)?.status).toBe('completed')
   })
 
@@ -372,7 +372,7 @@ describe('subagent orchestration reliability', () => {
           if (releases.length === 2) releases.forEach(release => release())
         })
         waiting--
-        calls = [{ id: label + '-read', name: 'read_file', args: { path: label + '.txt' } }]
+        calls = [{ id: label + '-read', name: 'run_command', args: { command: 'cat ' + label + '.txt' } }]
       } else {
         expect(JSON.stringify(request.messages)).toContain(label.toUpperCase() + '_SOURCE')
         content = label.toUpperCase() + '_CHILD_RESULT'
@@ -391,10 +391,14 @@ describe('subagent orchestration reliability', () => {
       if (request.tool_choice?.function?.name === 'set_response_mode') {
         calls = [{ id: 'mode', name: 'set_response_mode', args: { mode: 'task' } }]
       } else if (++rounds === 1) {
-        expect(request.tools.some((tool: any) => tool.function?.name === 'spawn_agent')).toBe(true)
-        calls = ['alpha', 'beta'].map(label => ({ id: 'spawn-' + label, name: 'spawn_agent', args: { name: label, agent_type: 'research', objective: 'Inspect ' + label + '.txt' } }))
+        expect(request.tools.some((tool: any) => tool.function?.name === 'call_tool')).toBe(true)
+        calls = ['alpha', 'beta'].map(label => ({
+          id: 'spawn-' + label,
+          name: 'call_tool',
+          args: { name: 'agent', arguments: { action: 'spawn', name: label, agent_type: 'research', objective: 'Inspect ' + label + '.txt' } },
+        }))
       } else if (rounds === 2) {
-        calls = [{ id: 'wait', name: 'wait_agents', args: { mode: 'all', timeout_ms: 1000, include_results: true } }]
+        calls = [{ id: 'wait', name: 'call_tool', args: { name: 'agent', arguments: { action: 'wait', mode: 'all', timeout_ms: 1000 } } }]
       } else {
         expect(JSON.stringify(request.messages)).toContain('ALPHA_CHILD_RESULT')
         expect(JSON.stringify(request.messages)).toContain('BETA_CHILD_RESULT')

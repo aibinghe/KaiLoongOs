@@ -476,17 +476,17 @@ describe('independent model provider adapters', () => {
       }
     }
 
-    const multiEdit = getToolByName('multi_edit')!
-    const swarmPlan = getToolByName('swarm_plan')!
-    const createTasks = getToolByName('create_tasks')!
-    const updateTask = getToolByName('update_task')!
+    const runCommand = getToolByName('run_command')!
+    const webTool = getToolByName('web')!
+    const agentTool = getToolByName('agent')!
+    const memoryTool = getToolByName('memory')!
 
-    expect(multiEdit).toBeDefined()
-    expect(swarmPlan).toBeDefined()
-    expect(createTasks).toBeDefined()
-    expect(updateTask).toBeDefined()
+    expect(runCommand).toBeDefined()
+    expect(webTool).toBeDefined()
+    expect(agentTool).toBeDefined()
+    expect(memoryTool).toBeDefined()
 
-    for (const tool of [multiEdit, swarmPlan, createTasks]) {
+    for (const tool of [runCommand, webTool, agentTool, memoryTool]) {
       const relaxed = externalToolSchema(tool)
       expect(relaxed.additionalProperties).toBe(false)
       assertValidArrayItems(relaxed, tool.name)
@@ -499,33 +499,39 @@ describe('independent model provider adapters', () => {
       assertOpenAIStrictSchema(openAIStrictFn.parameters, `${tool.name}:openaiStrict`)
     }
 
-    // Specific nested assertions on multi_edit, swarm_plan, create_tasks, and enum preservation on update_task
-    expect((externalToolSchema(multiEdit).properties as any).edits.items.properties.old_string).toMatchObject({
+    // Specific nested assertions on web, agent, and enum preservation on memory
+    expect((externalToolSchema(runCommand).properties as any).command).toMatchObject({
       type: 'string',
       minLength: 1,
     })
-    expect((externalToolSchema(swarmPlan).properties as any).tasks.items.properties.blocked_by.items).toEqual({
+    expect((externalToolSchema(webTool).properties as any).urls.items).toMatchObject({
       type: 'string',
+      minLength: 1,
     })
-    expect((externalToolSchema(swarmPlan).properties as any).tasks.items.properties.mode.enum).toEqual([
-      'read-only',
-      'workspace-write',
+    expect((externalToolSchema(webTool).properties as any).action.enum).toEqual([
+      'search',
+      'fetch',
     ])
-    expect((externalToolSchema(createTasks).properties as any).tasks.items.properties.priority.enum).toEqual(
-      expect.arrayContaining(['major', 'medium', 'minor']),
-    )
-    expect((externalToolSchema(updateTask).properties as any).status.enum).toEqual([
-      'pending',
-      'in_progress',
-      'completed',
-      'failed',
+    expect((externalToolSchema(agentTool).properties as any).agent_ids.items).toMatchObject({
+      type: 'string',
+      minLength: 1,
+    })
+    expect((externalToolSchema(agentTool).properties as any).isolation.enum).toEqual([
+      'shared',
+      'worktree',
+    ])
+    expect((externalToolSchema(memoryTool).properties as any).scope.enum).toEqual([
+      'workspace_shared',
+      'workspace_private',
+      'conversation',
+      'global',
     ])
 
     // Promoted externalTools on all 3 wire adapters retain items schemas
     for (const protocol of protocols) {
       const input = fixture()
       input.config.provider = 'openai'
-      input.externalTools = [multiEdit, swarmPlan, createTasks, updateTask]
+      input.externalTools = [runCommand, webTool, agentTool, memoryTool]
       const prepared = getModelProviderAdapter(protocol).prepare(input)
       const wireTools = prepared.body.tools as any[]
       expect(wireTools).toHaveLength(4)

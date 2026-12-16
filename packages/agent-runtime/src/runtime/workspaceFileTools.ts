@@ -1,6 +1,6 @@
-import { existsSync, statSync, type Stats } from 'node:fs'
+import { existsSync, realpathSync, statSync, type Stats } from 'node:fs'
 import { readFile as fsReadFile, readdir as fsReaddir, stat as fsStat } from 'node:fs/promises'
-import { join } from 'node:path'
+import { basename, extname, join, sep } from 'node:path'
 import type {
   AgentConfig,
   AgentSession,
@@ -40,12 +40,45 @@ const DEFAULT_MODEL_READ_LINES = 2_000
 const MODEL_READ_MAX_LINES = 2_000
 const MODEL_READ_MAX_BYTES = 48 * 1024
 
+const IMAGE_MIME_BY_EXT: Record<string, string> = {
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.gif': 'image/gif',
+  '.webp': 'image/webp',
+  '.bmp': 'image/bmp',
+}
+
+function formatCompactEditDiff(before: string, after: string, maxLines = 40): string {
+  if (!canComputeDiff(before, after)) return ''
+  const hunks = computeHunks(before, after, 1)
+  if (!hunks.length) return ''
+  const out: string[] = []
+  let total = 0
+  for (const hunk of hunks) {
+    const header = `@@ -${hunk.oldStart},${hunk.oldLines} +${hunk.newStart},${hunk.newLines} @@`
+    total += 1
+    if (out.length < maxLines) out.push(header)
+    for (const line of hunk.lines) {
+      total += 1
+      if (out.length < maxLines) {
+        const prefix = line.kind === 'add' ? '+' : line.kind === 'remove' ? '-' : ' '
+        const text = line.text.length > 200 ? `${line.text.slice(0, 197)}...` : line.text
+        out.push(`${prefix}${text}`)
+      }
+    }
+  }
+  if (total > maxLines) {
+    out.push(`... (${total - maxLines} more diff lines)`)
+  }
+  return out.join('\n')
+}
+
 const WORKSPACE_FILE_TOOL_NAMES = new Set([
   'read_tool_result',
   'read_file',
   'write_file',
   'edit_file',
-  'multi_edit',
   'apply_patch',
   'delete_file',
   'list_directory',
@@ -143,8 +176,6 @@ export class WorkspaceFileTools {
       return false
     }
     return strict === true
-      || this.host.getObservedFiles().isActiveInSession()
-      || this.host.isRunning()
   }
 
   async emitFileChangedHook(
@@ -180,6 +211,44 @@ export class WorkspaceFileTools {
 
   private isPostWriteDiagnosticsEnabled(): boolean {
     return (this.host.getConfig() as { postWriteDiagnostics?: boolean }).postWriteDiagnostics === true
+  }
+
+  private async loadLocalImage(rawPath: string, basePath: string): Promise<ToolDispatchOutput> {
+    const rawPathArg = rawPath.trim()
+    if (!rawPathArg) return toolFailure('path is required', 'validation', 'none')
+    const filePath = resolvePath(basePath, rawPathArg)
+    const ext = extname(filePath).toLowerCase()
+    const mime = IMAGE_MIME_BY_EXT[ext]
+    if (!mime) return toolFailure(`Unsupported image format: ${ext || '(none)'}. Supported: png, jpg, jpeg, gif, webp, bmp.`, 'validation', 'none')
+    let realTarget: string
+    try {
+      realTarget = realpathSync(filePath)
+    } catch {
+      return toolFailure(`Image file not found: ${rawPathArg}`, 'environment', 'none')
+    }
+    const capabilityProfile = this.host.getConfig().capabilityProfile
+    if (basePath && capabilityProfile !== 'danger-full-access') {
+      const realBase = realpathSync(basePath)
+      if (realTarget !== realBase && !realTarget.startsWith(`${realBase}${sep}`)) {
+        return toolFailure(`Permission denied: image path "${rawPathArg}" is outside the active workspace.`, 'permission', 'none')
+      }
+    }
+    const stat = await fsStat(realTarget).catch(() => null)
+    if (!stat || !stat.isFile()) return toolFailure(`Image file not found: ${rawPathArg}`, 'environment', 'none')
+    if (stat.size > 20 * 1024 * 1024) return toolFailure(`Image file exceeds 20 MiB limit (${stat.size} bytes).`, 'validation', 'none')
+    const rel = toWorkspaceRelative(basePath, realTarget)
+    return {
+      isError: false,
+      output: `Loaded image ${rel} (${mime}, ${stat.size} bytes).`,
+      attachments: [{
+        id: `img_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+        type: 'image',
+        path: realTarget,
+        mime,
+        filename: basename(realTarget),
+        size: stat.size,
+      }],
+    }
   }
 
   private async statFileSafe(filePath: string): Promise<{ mtimeMs: number; size: number } | undefined> {
@@ -495,6 +564,15 @@ export class WorkspaceFileTools {
         const rawPathArg = String(args.path ?? '')
         const filePath = isFluxOsSpillPath(rawPathArg) ? rawPathArg : resolvePath(basePath, rawPathArg)
         const readingSpillFile = isFluxOsSpillPath(filePath)
+        if (
+          !readingSpillFile
+          && args.byte_offset == null
+          && args.offset == null
+          && args.limit == null
+          && IMAGE_MIME_BY_EXT[extname(filePath).toLowerCase()]
+        ) {
+          return await this.loadLocalImage(rawPathArg, basePath)
+        }
         if (args.byte_offset != null) {
           if (readingSpillFile) {
             try {
@@ -604,7 +682,7 @@ export class WorkspaceFileTools {
           const result = await executor.readFileRange(filePath, start, limit, maxBytes)
           if (!result.success) {
             const relPath = toWorkspaceRelative(basePath, filePath)
-            throw new Error(`${result.error || 'Unable to read file'} — resolved path: ${relPath}. Use search_files or list_directory to verify the correct path.`)
+            throw new Error(`${result.error || 'Unable to read file'} — resolved path: ${relPath}.`)
           }
           const rangeContent = result.data?.content ?? ''
           slice = rangeContent ? rangeContent.split('\n') : []
@@ -615,7 +693,7 @@ export class WorkspaceFileTools {
           const result = await executor.readFile(filePath)
           if (!result.success) {
             const relPath = toWorkspaceRelative(basePath, filePath)
-            throw new Error(`${result.error || 'Unable to read file'} — resolved path: ${relPath}. Use search_files or list_directory to verify the correct path.`)
+            throw new Error(`${result.error || 'Unable to read file'} — resolved path: ${relPath}.`)
           }
           const allLines = (result.data ?? '').split('\n')
           sourceVersion = typeof result.data === 'string' ? hashText(result.data) : undefined
@@ -734,7 +812,7 @@ export class WorkspaceFileTools {
           return {
             isError: false,
             retrieval,
-            output: `[lines ${startLine}-${startLine - 1 + returnedLines}${knownTotal}; bounded to ${limit} lines / ${Math.floor(maxBytes / 1024)} KiB; call read_file with offset=${nextOffset}, limit=${Math.min(limit, 400)} to continue, or search for a precise range]\n${content}`,
+            output: `[lines ${startLine}-${startLine - 1 + returnedLines}${knownTotal}; bounded to ${limit} lines / ${Math.floor(maxBytes / 1024)} KiB; call read_file with offset=${nextOffset} to continue]\n${content}`,
           }
         }
         return { isError: false, retrieval, output: content }
@@ -751,24 +829,21 @@ export class WorkspaceFileTools {
               'none',
             )
           }
-          const observedSha = observedFiles.getObservedSha256(filePath, basePath)
-          if (observedSha) {
-            const diskRead = await executor.readFile(filePath)
-            if (diskRead.success && typeof diskRead.data === 'string' && hashText(diskRead.data) !== observedSha) {
-              return toolFailure(
-                `Source version changed for ${args.path} since it was last read in this session. Read the target again with read_file before overwriting.`,
-                'validation',
-                'none',
-              )
-            }
-          }
         }
+        // Each successful write needs its own pre-image, even for repeated writes in a turn.
+        this.host.getFileBeforeSnapshots().delete(filePath)
         await this.captureBeforeSnapshot(filePath)
+        const previous = this.host.getFileBeforeSnapshots().get(filePath)
+        const observedSha = observedFiles.getObservedSha256(filePath, basePath)
+        if (observedSha && (typeof previous !== 'string' || hashText(previous) !== observedSha)) {
+          return toolFailure('Source version changed for ' + args.path + ' since it was last read in this session. Read the target again with read_file before overwriting.', 'validation', 'none')
+        }
         this.captureCasBeforeMutation(basePath, [filePath])
         const content = args.content as string
         const result = await executor.writeFile(filePath, content, {
           source: 'ai',
           label: 'AI write_file',
+          ...(typeof previous === 'string' ? { expectedHash: hashText(previous) } : { expectNotExists: true }),
         })
         if (!result.success) return fileMutationOutput(result, '')
         const writeStat = await this.statFileSafe(filePath)
@@ -779,11 +854,12 @@ export class WorkspaceFileTools {
         })
         await this.emitFileChangedHook(filePath, 'write_file', basePath, operationSignal)
         const diagBlock = await this.collectPostWriteDiagnosticsBlock(String(args.path), filePath, content)
-        return `File written: ${args.path} (File state is current in context — no need to re-read.)${diagBlock ? `\n${diagBlock}` : ''}`
+        const lineCount = content.length === 0 ? 0 : content.split('\n').length
+        const byteCount = Buffer.byteLength(content, 'utf8')
+        return `Wrote ${args.path} (${lineCount} lines, ${byteCount} bytes).${diagBlock ? `\n${diagBlock}` : ''}`
       }
 
-      case 'edit_file':
-      case 'multi_edit': {
+      case 'edit_file': {
         const path = args.path as string
         const filePath = resolvePath(basePath, path)
         if (
@@ -804,40 +880,33 @@ export class WorkspaceFileTools {
         }
         const before = readResult.data
         const beforeVersion = hashText(before)
-        if (args.source_version != null && args.source_version !== beforeVersion) {
+        const expected = args.source_version ?? observedFiles.getObservedSha256(filePath, basePath)
+        if (expected != null && expected !== beforeVersion) {
           return toolFailure('Source version changed for ' + path + '. Read the target again and prepare the edit from the current content.', 'validation', 'none')
         }
-        const implicitObservedVersion = args.source_version == null
-          ? observedFiles.getObservedSha256(filePath, basePath)
-          : undefined
-        if (implicitObservedVersion && implicitObservedVersion !== beforeVersion) {
-          return toolFailure(
-            'Source version changed for ' + path + ' since it was last read in this session. Read the target again and prepare the edit from the current content.',
-            'validation',
-            'none',
-          )
-        }
-        const singleEdit = name === 'edit_file'
-        const edits = singleEdit
-          ? [{ old_string: args.old_content, new_string: args.new_content, replace_all: args.replace_all }]
-          : args.edits as Array<{ old_string: unknown; new_string: unknown; replace_all?: unknown }>
-        if (!Array.isArray(edits) || !edits.length) return toolFailure('Expected at least one edit', 'validation', 'none')
+        const rawEdits = Array.isArray(args.edits)
+          ? (args.edits as Array<Record<string, unknown>>)
+          : []
+        if (!rawEdits.length) return toolFailure('Expected at least one edit', 'validation', 'none')
+        const singleEdit = rawEdits.length === 1
         let after = before
         let replacements = 0
-        for (const [index, edit] of edits.entries()) {
-          const label = singleEdit ? path : path + ' (edit #' + (index + 1) + ')'
-          if (typeof edit?.old_string !== 'string' || typeof edit?.new_string !== 'string') {
-            return toolFailure('Expected old and new text for ' + label, 'validation', 'none')
+        for (const [index, edit] of rawEdits.entries()) {
+          const label = singleEdit ? path : `${path} (edit #${index + 1})`
+          const oldVal = edit?.old_text
+          const newVal = edit?.new_text
+          if (typeof oldVal !== 'string' || typeof newVal !== 'string') {
+            return toolFailure('Expected old_text and new_text for ' + label, 'validation', 'none')
           }
           const step = applyEdit(
             after,
-            stripLineNumberPrefix(edit.old_string),
-            stripLineNumberPrefix(edit.new_string),
+            stripLineNumberPrefix(oldVal),
+            stripLineNumberPrefix(newVal),
             edit.replace_all === true,
             label,
           )
           if ('error' in step) {
-            return toolFailure('Error: ' + step.error + (singleEdit ? '' : '. No edits applied (multi_edit is atomic).'), 'validation', 'none')
+            return toolFailure('Error: ' + step.error + (singleEdit ? '' : '. No edits applied (edit_file is atomic).'), 'validation', 'none')
           }
           after = step.content
           replacements += step.replacements
@@ -861,9 +930,14 @@ export class WorkspaceFileTools {
         })
         await this.emitFileChangedHook(filePath, name, basePath, operationSignal)
         const diagBlock = await this.collectPostWriteDiagnosticsBlock(path, filePath, after)
+        const diffPreview = formatCompactEditDiff(before, after, 40)
+        const firstOld = singleEdit ? String(rawEdits[0]?.old_text ?? '') : ''
+        const firstNew = singleEdit ? String(rawEdits[0]?.new_text ?? '') : ''
         return {
           isError: false,
-          output: 'File edited: ' + path + ' (' + replacements + (replacements === 1 ? ' replacement)' : ' replacements)') + ' (File state is current in context — no need to re-read.)' + (diagBlock ? '\n' + diagBlock : ''),
+          output: `Edited ${path} (${replacements} ${replacements === 1 ? 'replacement' : 'replacements'}).`
+            + (diffPreview ? `\n${diffPreview}` : '')
+            + (diagBlock ? `\n${diagBlock}` : ''),
           changeSummary: {
             path,
             operation: 'edit',
@@ -871,8 +945,8 @@ export class WorkspaceFileTools {
             afterVersion,
             totalLines: after.split('\n').length,
             ...(singleEdit ? {
-              oldPreview: String(args.old_content).split('\n').slice(0, 5).join('\n'),
-              preview: String(args.new_content).split('\n').slice(0, 5).join('\n'),
+              oldPreview: firstOld.split('\n').slice(0, 5).join('\n'),
+              preview: firstNew.split('\n').slice(0, 5).join('\n'),
             } : {}),
             ...this.buildDiffSnapshot(before, after),
           },
@@ -882,13 +956,13 @@ export class WorkspaceFileTools {
       case 'apply_patch': {
         try {
           const ops = parseApplyPatch(args.patch as string)
-          const explicitVersions = args.source_versions != null && typeof args.source_versions === 'object'
-            ? (args.source_versions as Record<string, unknown>)
-            : null
+          const explicitVersions = new Set(Array.isArray(args.source_versions)
+            ? args.source_versions.map(entry => resolvePath(basePath, entry.path))
+            : [])
           for (const op of ops) {
             if (op.kind !== 'update' && op.kind !== 'delete') continue
             const resolvedOpPath = resolvePath(basePath, op.path)
-            const hasExplicitVersion = explicitVersions !== null && op.path in explicitVersions
+            const hasExplicitVersion = explicitVersions.has(resolvedOpPath)
             if (
               !hasExplicitVersion
               && args.overwrite_unread !== true
@@ -1016,7 +1090,7 @@ export class WorkspaceFileTools {
 
       case 'code_navigation': {
         if (!executor.navigateCode) {
-          return toolFailure('Semantic navigation is not available in this executor; use search_content for text evidence', 'environment', 'none')
+          return toolFailure('Semantic navigation is not available in this executor; use run_command with rg for text evidence', 'environment', 'none')
         }
         const response = await executor.navigateCode({
           operation: args.operation as CodeNavigationRequest['operation'],

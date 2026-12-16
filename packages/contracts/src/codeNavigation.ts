@@ -70,5 +70,5 @@ export interface CodeNavigationResult {
   nextOffset?: number
   issues: string[]
   warning: string
-  fallback?: { tool: 'search_content'; path: string; semantic: false }
+  fallback?: { tool: 'run_command'; path: string; semantic: false }
 }

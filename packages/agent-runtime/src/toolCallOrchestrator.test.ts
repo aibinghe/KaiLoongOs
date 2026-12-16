@@ -78,17 +78,17 @@ describe('tool call orchestration', () => {
 
   it('uses production metadata to serialize shell writes and retain structured read batches', async () => {
     const toolCalls: ToolCall[] = [
-      { id: 'read-before-a', name: 'read_file', arguments: { path: 'a.txt' } },
-      { id: 'read-before-b', name: 'read_file', arguments: { path: 'b.txt' } },
+      { id: 'read-before-a', name: 'read_file', arguments: { path: 'a.png' } },
+      { id: 'read-before-b', name: 'read_file', arguments: { path: 'b.png' } },
       { id: 'write-a', name: 'run_command', arguments: { command: 'echo first > same.txt' } },
       { id: 'write-b', name: 'run_command', arguments: { command: 'echo second > same.txt' } },
-      { id: 'read-after-a', name: 'read_file', arguments: { path: 'same.txt' } },
-      { id: 'read-after-b', name: 'list_directory', arguments: { path: '.' } },
+      { id: 'read-after-a', name: 'read_file', arguments: { path: 'same.png' } },
+      { id: 'read-after-b', name: 'tool_search', arguments: { query: 'web' } },
     ]
     const batches = partitionToolCalls(toolCalls, {
       resolveTool: getToolByName,
       isWrite: call => getToolByName(call.name)?.isReadOnly === false,
-      isReadAfterWriteSensitive: call => ['read_file', 'list_directory'].includes(call.name),
+      isReadAfterWriteSensitive: call => ['read_file', 'tool_search'].includes(call.name),
     })
     expect(batches.map(batch => batch.toolCalls.map(call => call.id))).toEqual([
       ['read-before-a', 'read-before-b'], ['write-a'], ['write-b'], ['read-after-a', 'read-after-b'],

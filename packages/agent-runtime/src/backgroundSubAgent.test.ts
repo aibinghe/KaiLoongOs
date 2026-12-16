@@ -56,11 +56,8 @@ describe('AgentEngine background subagent tools', () => {
       const disabledTools = (runtime.engine as unknown as {
         modelDisabledToolNames: () => string[]
       }).modelDisabledToolNames()
-      expect(disabledTools).not.toContain('spawn_agent')
+      expect(disabledTools).not.toContain('agent')
       expect(runtime.engine.getAgentDefinitions()).toEqual(expect.arrayContaining([expect.objectContaining({ id: 'research' })]))
-      expect(disabledTools).not.toContain('list_agents')
-      expect(disabledTools).not.toContain('read_agent')
-      expect(disabledTools).not.toContain('cancel_agent')
     } finally {
       await runtime.destroy()
       rmSync(workspacePath, { recursive: true, force: true })
@@ -116,7 +113,9 @@ describe('AgentEngine background subagent tools', () => {
     })
 
     try {
-      const launchResult = await dispatchTool('spawn_agent', {
+      const launchResult = await dispatchTool('agent', {
+        action: 'spawn',
+        name: 'Test child ' + ++childOrdinal,
         agent_type: 'background_test_agent',
         objective: 'Find the runtime entry point',
       })
@@ -125,7 +124,7 @@ describe('AgentEngine background subagent tools', () => {
 
       expect(agentId).toBeTruthy()
       expect(runtime.subAgentTaskManager.listTasks().find(task => task.agentSessionId === agentId)?.runtimeTask.status).toBe('running')
-      expect(JSON.parse(String(await dispatchTool('list_agents', {})))).toEqual(expect.arrayContaining([expect.objectContaining({ agentId, state: 'running' })]))
+      expect(JSON.parse(String(await dispatchTool('agent', { action: 'list' })))).toEqual(expect.arrayContaining([expect.objectContaining({ agentId, state: 'running' })]))
 
       await vi.waitFor(() => expect(resolveFetch).toBeTypeOf('function'), { timeout: 2_500 })
       resolveFetch(new Response(JSON.stringify({
@@ -134,7 +133,7 @@ describe('AgentEngine background subagent tools', () => {
       }), { status: 200 }))
       await waitForStatus(() => runtime.subAgentTaskManager.listTasks().find(task => task.agentSessionId === agentId)?.runtimeTask.status, 'completed')
 
-      const result = await dispatchTool('read_agent', { agent_id: agentId })
+      const result = await dispatchTool('agent', { action: 'read', agent_id: agentId })
       expect(JSON.parse(String(result)).agent.lastOutcome).toBe('completed')
       expect(result).toContain('The runtime starts in agentRuntime.ts.')
       expect(events.some(event => event.type === 'subagent:progress')).toBe(true)
@@ -177,16 +176,18 @@ describe('AgentEngine background subagent tools', () => {
     })) as unknown as typeof fetch
 
     try {
-      const launchResult = await dispatchTool('spawn_agent', {
+      const launchResult = await dispatchTool('agent', {
+        action: 'spawn',
+        name: 'Test child ' + ++childOrdinal,
         agent_type: 'cancel_test_agent',
         objective: 'Review cancellation behavior',
       })
       const agentId = launchResult.match(/Agent ID: ([\w-]+)/)?.[1]
       expect(agentId).toBeTruthy()
 
-      expect(await dispatchTool('cancel_agent', { agent_id: agentId })).toContain('is stopped')
+      expect(await dispatchTool('agent', { action: 'close', agent_id: agentId })).toContain('closed')
       await waitForStatus(() => runtime.subAgentTaskManager.listTasks().find(task => task.agentSessionId === agentId)?.runtimeTask.status, 'stopped')
-      expect(JSON.parse(String(await dispatchTool('read_agent', { agent_id: agentId }))).agent.lastOutcome).toBe('interrupted')
+      expect(JSON.parse(String(await dispatchTool('agent', { action: 'read', agent_id: agentId }))).agent.lastOutcome).toBe('interrupted')
     } finally {
       await runtime.destroy()
       rmSync(workspacePath, { recursive: true, force: true })
@@ -214,7 +215,9 @@ describe('AgentEngine background subagent tools', () => {
     })) as unknown as typeof fetch
 
     try {
-      const launch = await dispatchTool('spawn_agent', {
+      const launch = await dispatchTool('agent', {
+        action: 'spawn',
+        name: 'Test child ' + ++childOrdinal,
         agent_type: 'wait_test_agent',
         objective: 'Wait for completion',
       })
@@ -222,10 +225,11 @@ describe('AgentEngine background subagent tools', () => {
       expect(agentId).not.toBe('')
 
       runtime.engine.setSubAgentBudget({ maxParallelPerSession: 1, maxPerRun: 1 })
-      await expect(dispatchTool('spawn_agent', { agent_type: 'wait_test_agent', objective: 'Blocked child' }))
+      await expect(dispatchTool('agent', { action: 'spawn', name: 'Test child ' + ++childOrdinal, agent_type: 'wait_test_agent', objective: 'Blocked child' }))
         .rejects.toThrow('concurrency limit')
 
-      const wait = await dispatchTool('wait_agents', {
+      const wait = await dispatchTool('agent', {
+        action: 'wait',
         agent_ids: [agentId],
         mode: 'all',
         timeout_ms: 10,
@@ -234,12 +238,15 @@ describe('AgentEngine background subagent tools', () => {
       expect(String(wait)).toContain('timedOut=true')
       expect(String(wait)).toContain('status: still_running')
 
-      const detached = await dispatchTool('detach_agent', { agent_id: agentId })
+      const orchestration = (runtime.engine as unknown as {
+        orchestration: { dispatchTool: (name: string, args: Record<string, unknown>) => Promise<string> }
+      }).orchestration
+      const detached = await orchestration.dispatchTool('detach_agent', { agent_id: agentId })
       expect(String(detached)).toContain('detached')
       expect(runtime.subAgentTaskManager.getRequiredUnfinished('conversation-wait', runtime.engine.getWorkExecutionSnapshot().currentRunId || undefined)).toHaveLength(0)
 
-      const cancel = await dispatchTool('cancel_agent', { agent_id: agentId })
-      expect(String(cancel)).toContain('is stopped')
+      const cancel = await dispatchTool('agent', { action: 'close', agent_id: agentId })
+      expect(String(cancel)).toContain('closed')
     } finally {
       await runtime.destroy()
       rmSync(workspacePath, { recursive: true, force: true })

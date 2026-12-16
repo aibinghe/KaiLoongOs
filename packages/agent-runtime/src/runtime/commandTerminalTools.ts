@@ -303,7 +303,7 @@ export class CommandTerminalTools {
           await this.emitTerminalSessions()
           return {
             isError: false,
-            output: `Background command started. Agent terminal: ${sessionId}\nCommand: ${command}${terminalLogPath ? `\nLog: ${terminalLogPath}` : ''}\nUse read_terminal(session_id="${sessionId}") to view output, write_terminal to send stdin, or kill_terminal to stop.`,
+            output: `Background command started. Agent terminal: ${sessionId}\nCommand: ${command}${terminalLogPath ? `\nLog: ${terminalLogPath}` : ''}\nUse call_tool({"name":"terminal","arguments":{"action":"read","terminal_id":"${sessionId}"}}) to view output, action="write" to send stdin, or action="kill" to stop.`,
             data: { kind: 'command', command, cwd, stdout: '', sessionId, process: { state: 'running' }, expectedExitCodes },
           }
         }
@@ -314,6 +314,7 @@ export class CommandTerminalTools {
             ...(args.unsandboxed === true ? { unsandboxed: true } : {}),
             ...(explicitCwd ? { explicitCwd: true } : {}),
             ...(yieldTimeMs !== undefined ? { yieldTimeMs } : {}),
+            ...(!wantsTty && yieldTimeMs === undefined ? { persistentShell: true } : {}),
             tty: wantsTty,
             sessionKey: this.host.getSession().id,
           }
@@ -344,10 +345,15 @@ export class CommandTerminalTools {
           }
           const rawStdout = commandOutput?.stdout || ''
           const rawStderr = commandOutput?.stderr || ''
-          const buildSections = (stdoutText: string, stderrText: string): string[] => {
+          const buildSections = (stdoutText: string, stderrText: string, compactSuccess: boolean): string[] => {
             const sections: string[] = []
-            if (stdoutText) sections.push(`stdout:\n${stdoutText}`)
-            if (stderrText) sections.push(`stderr:\n${stderrText}`)
+            if (compactSuccess) {
+              if (stdoutText) sections.push(stdoutText)
+              if (stderrText) sections.push(`[stderr]\n${stderrText}`)
+            } else {
+              if (stdoutText) sections.push(`stdout:\n${stdoutText}`)
+              if (stderrText) sections.push(`stderr:\n${stderrText}`)
+            }
             if (commandOutput?.truncated) sections.push('[command output truncated]')
             if (commandOutput?.logPath) sections.push(`log: ${commandOutput.logPath}`)
             if (!result.success && commandOutput?.sandbox?.violations?.length) {
@@ -392,18 +398,20 @@ export class CommandTerminalTools {
             commandOutput?.aborted ? 'aborted' : '',
           ].filter(Boolean).join(', ')
           const bgMovedSessionId = (commandOutput as { sessionId?: string } | undefined)?.sessionId
+          const isCleanZeroSuccess = result.success && !(commandOutput?.timedOut && bgMovedSessionId) && commandOutput?.exitCode === 0
 
           const streamBudgeted = budgetCommandStreamsIndependently(rawStdout, rawStderr)
-          const rawFormattedOutput = (buildSections(rawStdout, rawStderr).join('\n\n') || 'No output') + trackedSyncNote + cwdNoticeSuffix
+          const rawFormattedOutput = (buildSections(rawStdout, rawStderr, isCleanZeroSuccess).join('\n\n') || '(no output)') + trackedSyncNote + cwdNoticeSuffix
           let formattedOutput = streamBudgeted.omittedChars > 0
-            ? (buildSections(streamBudgeted.stdout, streamBudgeted.stderr).join('\n\n') || 'No output') + trackedSyncNote + cwdNoticeSuffix
+            ? (buildSections(streamBudgeted.stdout, streamBudgeted.stderr, isCleanZeroSuccess).join('\n\n') || '(no output)') + trackedSyncNote + cwdNoticeSuffix
             : rawFormattedOutput
 
-          const finalizeCommandText = (headerLine: string): { output: string; outputSource?: ToolResult['outputSource'] } => {
+          const finalizeCommandText = (headerLine: string | null): { output: string; outputSource?: ToolResult['outputSource'] } => {
+            const joinWithHeader = (body: string): string => (headerLine ? `${headerLine}\n${body}` : body)
             if (streamBudgeted.omittedChars <= 0) {
-              return { output: `${headerLine}\n${formattedOutput}` }
+              return { output: joinWithHeader(formattedOutput) }
             }
-            const fullRawOutput = `${headerLine}\n${rawFormattedOutput}`
+            const fullRawOutput = joinWithHeader(rawFormattedOutput)
             const outputStore = this.host.getToolOutputStore?.()
             const scope = this.host.outputSourceScope?.()
             const storedSource = outputStore && scope
@@ -418,15 +426,13 @@ export class CommandTerminalTools {
               storedSource.endOffset = 0
               storedSource.nextOffset = 0
             }
-            const inlineBody = `${headerLine}\n${formattedOutput}`
+            const inlineBody = joinWithHeader(formattedOutput)
             const omittedTotal = Math.max(1, streamBudgeted.omittedChars)
             const spillFooter = storedSource?.spillPath
-              ? `\n\n(Omitted ${omittedTotal} chars. Full output saved to: ${storedSource.spillPath}. Use search_content or read_file with offset/limit on this path to inspect.)`
-              : storedSource
-                ? `\n\n(Omitted ${omittedTotal} chars. Read the immutable original using read_tool_result(source_id="${storedSource.id}", offset=0).)`
-                : commandOutput?.logPath
-                  ? `\n\n(Omitted ${omittedTotal} chars. Full output saved to: ${commandOutput.logPath}.)`
-                  : `\n\n(Omitted ${omittedTotal} chars.)`
+              ? `\n\n(Omitted ${omittedTotal} chars. Full output saved to: ${storedSource.spillPath}. Inspect with read_file or rg.)`
+              : commandOutput?.logPath
+                ? `\n\n(Omitted ${omittedTotal} chars. Full output saved to: ${commandOutput.logPath}.)`
+                : `\n\n(Omitted ${omittedTotal} chars.)`
             return {
               output: `${inlineBody}${spillFooter}`,
               ...(storedSource ? { outputSource: storedSource } : {}),
@@ -437,7 +443,7 @@ export class CommandTerminalTools {
             const elapsedYieldMs = yieldTimeMs ?? timeout ?? 60_000
             bgSessions.set(bgMovedSessionId, { command: foregroundCommand, startedAt: Date.now(), expectedExitCodes: [...expectedExitCodes] })
             await this.emitTerminalSessions()
-            const finalized = finalizeCommandText(`[still running after ${elapsedYieldMs}ms; moved to background terminal ${bgMovedSessionId}. Call read_terminal(terminal_id, wait_ms) to await completion.]`)
+            const finalized = finalizeCommandText(`[still running after ${elapsedYieldMs}ms; moved to background terminal ${bgMovedSessionId}. Use call_tool({"name":"terminal","arguments":{"action":"read","terminal_id":"${bgMovedSessionId}","wait_ms":1000}}) to await completion.]`)
             return {
               data: { ...data, sessionId: bgMovedSessionId, process: { state: 'running' } },
               isError: false,
@@ -456,10 +462,12 @@ export class CommandTerminalTools {
               ...(finalized.outputSource ? { outputSource: finalized.outputSource } : {}),
             }
           }
-          const exitStatus = typeof commandOutput?.exitCode === 'number'
-            ? `Process exited with code ${commandOutput.exitCode}`
-            : commandOutput?.exitSignal ? `Process exited with signal ${commandOutput.exitSignal}`
-            : 'Process finished without an exit code'
+          const exitStatus = isCleanZeroSuccess
+            ? null
+            : typeof commandOutput?.exitCode === 'number'
+              ? `Process exited with code ${commandOutput.exitCode}`
+              : commandOutput?.exitSignal ? `Process exited with signal ${commandOutput.exitSignal}`
+              : 'Process finished without an exit code'
           const finalized = finalizeCommandText(exitStatus)
           return {
             data,
@@ -475,8 +483,11 @@ export class CommandTerminalTools {
       case 'read_terminal': {
         const sessionId = (args.terminal_id ?? args.session_id) as string
         if (!sessionId) return toolFailure('Error: terminal_id is required', 'validation', 'none')
-        if (typeof args.chars === 'string' && args.chars.length > 0) {
-          const writeRes = await executor.ptyWrite?.(sessionId, args.chars)
+        const inlineInput = typeof args.chars === 'string' && args.chars.length > 0
+          ? args.chars
+          : ''
+        if (inlineInput.length > 0) {
+          const writeRes = await executor.ptyWrite?.(sessionId, inlineInput)
           if (!writeRes?.success) return toolFailure(`Error: ${writeRes?.error || 'failed to write terminal stdin'}`, 'execution', 'unknown')
         }
         const waitMs = typeof args.wait_ms === 'number' && Number.isFinite(args.wait_ms)
@@ -543,9 +554,9 @@ export class CommandTerminalTools {
 
       case 'write_terminal': {
         const sessionId = (args.terminal_id ?? args.session_id) as string
-        const data = args.data as string
+        const data = args.chars as string
         if (!sessionId) return toolFailure('Error: terminal_id is required', 'validation', 'none')
-        if (typeof data !== 'string' || data.length === 0) return toolFailure('Error: data is required', 'validation', 'none')
+        if (typeof data !== 'string' || data.length === 0) return toolFailure('Error: chars is required', 'validation', 'none')
         const result = await executor.ptyWrite?.(sessionId, data)
         if (!result?.success) return toolFailure(`Error: ${result?.error || 'failed to write terminal stdin'}`, 'execution', 'unknown')
         await this.emitTerminalSessions()

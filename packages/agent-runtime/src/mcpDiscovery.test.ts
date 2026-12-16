@@ -12,7 +12,7 @@ interface WireTool { name?: string; function?: { name: string } }
 interface WireRequest { tools: WireTool[]; prompt_cache_key?: string; input?: unknown[]; messages?: unknown[] }
 const roots: AgentEngine[] = []
 afterEach(() => { roots.splice(0).forEach(engine => engine.destroy()) })
-function harness(protocol = 'chat/completions', mode: 'plan' | 'vibe' = 'vibe') {
+function harness(protocol = 'chat/completions', mode: 'vibe' = 'vibe') {
   const bodies: WireRequest[] = []
   let nextCall: ToolCall | undefined
   const streamMessage = vi.fn<NonNullable<ToolExecutor['streamMessage']>>(async (_url, _headers, body, onLine) => {
@@ -54,7 +54,7 @@ function harness(protocol = 'chat/completions', mode: 'plan' | 'vibe' = 'vibe') 
   const search = (query: string, limit = 1) => internal.executeSingleTool({ id: `search-${bodies.length}`, name: 'tool_search', arguments: { query, limit } })
   const wire = async () => { await internal.callModel(); return bodies.at(-1)! }
   const mcp = (request: WireRequest) => request.tools.map(tool => tool.function?.name ?? tool.name!).filter(name => name.includes('__'))
-  const invoke = (name: string, args: Record<string, unknown> = { query: 'fixture' }) => internal.executeToolCalls([{ id: 'invoke', name: 'call_tool', arguments: { name, arguments_json: JSON.stringify(args) } }])
+  const invoke = (name: string, args: Record<string, unknown> = { query: 'fixture' }) => internal.executeToolCalls([{ id: 'invoke', name: 'call_tool', arguments: { name, arguments: args } }])
   return { engine, client, handler, internal, search, wire, mcp, invoke, setNextCall: (call: ToolCall) => { nextCall = call } }
 }
 
@@ -63,9 +63,11 @@ describe('cache-stable built-in and MCP discovery', () => {
     const h = harness(protocol)
     const before = await h.wire()
     const names = before.tools.map(tool => tool.function?.name ?? tool.name!)
-    expect(names.length).toBeLessThanOrEqual(22)
-    expect(names).toEqual(expect.arrayContaining(['tool_search', 'call_tool', 'read_file']))
-    expect(names).not.toContain('git_commit')
+    expect(names).toEqual(['call_tool', 'edit_file', 'read_file', 'run_command', 'tool_search', 'write_file'])
+    expect((await h.search('apply_patch')).output).toContain('apply_patch')
+    expect((await h.search('read_tool_result')).output).toContain('read_tool_result')
+    expect((await h.search('code_navigation')).output).toContain('code_navigation')
+    expect(names).not.toContain('memory')
     expect(h.mcp(before)).toEqual([])
     const result = await h.search('unique7')
     expect(result.isError).toBe(false)
@@ -87,12 +89,12 @@ describe('cache-stable built-in and MCP discovery', () => {
     expect(after.prompt_cache_key).toBe(before.prompt_cache_key)
     const repeatAfter = await h.wire()
     expect(stripCacheControl(repeatAfter.tools)).toEqual(stripCacheControl(before.tools))
-    const git = await h.search('git_commit')
-    expect(git.output).toContain('git_commit')
-    expect(git.output).toContain('arguments:')
-    const afterGit = await h.wire()
-    expect(stripCacheControl(afterGit.tools)).toEqual(stripCacheControl(before.tools))
-    expect(afterGit.prompt_cache_key).toBe(before.prompt_cache_key)
+    const deferred = await h.search('memory')
+    expect(deferred.output).toContain('memory')
+    expect(deferred.output).toContain('arguments:')
+    const afterDeferred = await h.wire()
+    expect(stripCacheControl(afterDeferred.tools)).toEqual(stripCacheControl(before.tools))
+    expect(afterDeferred.prompt_cache_key).toBe(before.prompt_cache_key)
     const metricsDirectory = process.env.FLUXAGENT_DISCOVERY_METRICS_DIR
     if (metricsDirectory) {
       writeFileSync(join(metricsDirectory, `discovery-${protocol.replace('/', '-')}.json`), JSON.stringify({
@@ -104,7 +106,7 @@ describe('cache-stable built-in and MCP discovery', () => {
     }
   })
 
-  it.each(['chat/completions', 'responses', 'messages'])('supports native JSON object call_tool({ name, arguments }) as well as arguments_json on %s', async protocol => {
+  it.each(['chat/completions', 'responses', 'messages'])('supports native JSON object call_tool({ name, arguments }) on %s', async protocol => {
     const h = harness(protocol)
     const nativeCall = { id: 'native-invoke', name: 'call_tool', arguments: { name: 'catalog__tool07', arguments: { query: 'native-object-fixture' } } }
     h.setNextCall(nativeCall)
@@ -122,7 +124,7 @@ describe('cache-stable built-in and MCP discovery', () => {
 
   it.each(['chat/completions', 'responses', 'messages'])('decodes %s calls before lifecycle and replays the exact wire arguments', async protocol => {
     const h = harness(protocol)
-    const wireCall = { id: 'wire-invoke', name: 'call_tool', arguments: { name: 'catalog__tool07', arguments_json: '{  "query": "fixture"  }' } }
+    const wireCall = { id: 'wire-invoke', name: 'call_tool', arguments: { name: 'catalog__tool07', arguments: { query: 'fixture' } } }
     h.setNextCall(wireCall)
     const assistant = await h.internal.callModel()
     expect(assistant.toolCalls).toEqual([expect.objectContaining({ id: wireCall.id, name: 'catalog__tool07', arguments: { query: 'fixture' }, modelInvocation: { name: wireCall.name, arguments: wireCall.arguments } })])
@@ -132,15 +134,23 @@ describe('cache-stable built-in and MCP discovery', () => {
     h.engine.getSession().turns.push(assistant, { id: 'result', role: 'tool_result', content: '', timestamp: 2, toolResults: results })
     const replay = JSON.stringify(await h.wire())
     expect(replay).toContain('call_tool')
-    expect(replay).toContain('arguments_json')
-    expect(replay).toContain('  ')
+    expect(replay).not.toContain('arguments_json')
+    expect(replay.replaceAll('\\', '')).toContain(JSON.stringify(wireCall.arguments))
+  })
+
+  it('shows nested arguments and action requirements and bounds exact selections', async () => {
+    const h = harness()
+    const result = await h.search('select:web,memory,agent', 2)
+    expect(result.output).toContain('urls')
+    expect(result.output).toContain('remember(text)')
+    expect(result.output).not.toContain('spawn(agent_type')
   })
 
   it('searches built-ins without a connected MCP client', async () => {
     const h = harness()
-    const result = await h.search('git_commit')
+    const result = await h.search('memory')
     expect(result.isError).toBe(false)
-    expect(result.output).toContain('git_commit')
+    expect(result.output).toContain('memory')
   })
 
   it('filters policy before ranking and rechecks actual targets after revocation', async () => {
@@ -155,15 +165,6 @@ describe('cache-stable built-in and MCP discovery', () => {
     expect((await h.invoke('catalog__tool07'))[0]).toMatchObject({ isError: true, errorKind: 'permission' })
     h.engine.setDisabledTools(['catalog__tool08'])
     expect((await h.invoke('catalog__tool08'))[0]).toMatchObject({ isError: true, errorKind: 'permission' })
-    expect(h.handler).not.toHaveBeenCalled()
-  })
-
-  it('cannot smuggle a write through the read-only discovery transport in plan mode', async () => {
-    const h = harness('messages', 'plan')
-    expect((await h.search('unique49')).output).not.toContain('catalog__tool49')
-    expect((await h.search('git_commit')).output).not.toContain('"name":"git_commit"')
-    expect((await h.invoke('catalog__tool49'))[0]).toMatchObject({ isError: true, errorKind: 'permission' })
-    expect((await h.invoke('write_file', { path: 'x', content: 'x' }))[0]).toMatchObject({ isError: true, errorKind: 'permission' })
     expect(h.handler).not.toHaveBeenCalled()
   })
 

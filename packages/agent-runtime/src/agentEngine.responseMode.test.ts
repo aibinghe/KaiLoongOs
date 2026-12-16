@@ -9,13 +9,13 @@ describe('runtime-inferred response mode', () => {
       const request = streamMessage.mock.calls.length
       const declaring = request <= 6
       onLine(`data: ${JSON.stringify({ choices: [{ delta: declaring
-        ? { tool_calls: [{ index: 0, id: `mode-${request}`, type: 'function', function: { name: 'read_file', arguments: '{"path":"source.ts"}' } }] }
+        ? { tool_calls: [{ index: 0, id: `mode-${request}`, type: 'function', function: { name: 'run_command', arguments: `{"command":"echo step-${request}"}` } }] }
         : { content: 'Unexpected completion' }, finish_reason: declaring ? 'tool_calls' : 'stop' }] })}`)
       onLine('data: [DONE]')
       return { success: true, data: '' }
     })
     const state = new DefaultAgentStateProvider({ provider: 'custom', apiKey: 'test', baseUrl: 'http://example.test', model: 'test-model', contextWindow: 100_000, maxTokens: 4096 }, process.cwd())
-    const engine = new AgentEngine({ mode: 'vibe', approvalPolicy: 'full', gitEnabled: false, maxToolRounds }, { streamMessage, readFile: vi.fn(async () => ({ success: true, data: 'source' })) } as unknown as ToolExecutor, state)
+    const engine = new AgentEngine({ mode: 'vibe', approvalPolicy: 'full', gitEnabled: false, maxToolRounds }, { streamMessage, runCommand: vi.fn(async () => ({ success: true, data: { stdout: 'source', stderr: '', exitCode: 0 } })) } as unknown as ToolExecutor, state)
     const events: AgentEventType[] = []
     engine.subscribe(event => events.push(event))
     vi.spyOn(engine as any, 'prepareContextWindow').mockResolvedValue(undefined)
@@ -40,14 +40,14 @@ describe('runtime-inferred response mode', () => {
       const send = (value: unknown) => onLine(`data: ${JSON.stringify(value)}`)
       if (protocol === 'anthropic') {
         send({ type: 'content_block_start', index: 0, content_block: declaring
-          ? { type: 'tool_use', id: 'mode-1', name: 'read_file', input: { path: 'source.ts' } }
+          ? { type: 'tool_use', id: 'mode-1', name: 'run_command', input: { command: 'echo source' } }
           : { type: 'text', text: 'Done' } })
         send({ type: 'content_block_stop', index: 0 })
         send({ type: 'message_delta', delta: { stop_reason: declaring ? 'tool_use' : 'end_turn' } })
         send({ type: 'message_stop' })
       } else {
         if (declaring) send({ type: 'response.output_item.added', output_index: 0, item: {
-          type: 'function_call', id: 'mode-item', call_id: 'mode-1', name: 'read_file', arguments: '{"path":"source.ts"}',
+          type: 'function_call', id: 'mode-item', call_id: 'mode-1', name: 'run_command', arguments: '{"command":"echo source"}',
         } })
         send({ type: 'response.completed', response: { output: declaring ? [] : [{ type: 'message', content: [{ type: 'output_text', text: 'Done' }] }] } })
       }
@@ -58,7 +58,7 @@ describe('runtime-inferred response mode', () => {
       model: protocol === 'anthropic' ? 'claude-opus-4-1' : 'gpt-5-codex', reasoning: { enabled: false, effort: 'none' },
       contextWindow: 100_000, maxTokens: 4096,
     }, process.cwd())
-    const engine = new AgentEngine({ mode: 'vibe', approvalPolicy: 'full', gitEnabled: false, maxToolRounds: 3 }, { streamMessage, readFile: vi.fn(async () => ({ success: true, data: 'source' })) } as unknown as ToolExecutor, state)
+    const engine = new AgentEngine({ mode: 'vibe', approvalPolicy: 'full', gitEnabled: false, maxToolRounds: 3 }, { streamMessage, runCommand: vi.fn(async () => ({ success: true, data: { stdout: 'source', stderr: '', exitCode: 0 } })) } as unknown as ToolExecutor, state)
     vi.spyOn(engine as any, 'prepareContextWindow').mockResolvedValue(undefined)
     try {
       await engine.run('Inspect')
@@ -79,13 +79,13 @@ describe('runtime-inferred response mode', () => {
       bodies.push(body)
       const tool = mode === 'task' && bodies.length % 2 === 1
       onLine(`data: ${JSON.stringify({ choices: [{ delta: tool
-        ? { tool_calls: [{ index: 0, id: `read-${bodies.length}`, type: 'function', function: { name: 'read_file', arguments: '{"path":"source.ts"}' } }] }
+        ? { tool_calls: [{ index: 0, id: `read-${bodies.length}`, type: 'function', function: { name: 'run_command', arguments: '{"command":"echo source"}' } }] }
         : { content: 'Visible answer' }, finish_reason: tool ? 'tool_calls' : 'stop' }] })}`)
       onLine('data: [DONE]')
       return { success: true, data: '' }
     })
     const state = new DefaultAgentStateProvider({ provider: 'custom', apiKey: 'test', baseUrl: 'http://example.test', model: 'test-model', contextWindow: 100_000, maxTokens: 4096 }, process.cwd())
-    const engine = new AgentEngine({ mode: 'vibe', approvalPolicy: 'full', gitEnabled: false }, { streamMessage, readFile: vi.fn(async () => ({ success: true, data: 'source' })) } as unknown as ToolExecutor, state)
+    const engine = new AgentEngine({ mode: 'vibe', approvalPolicy: 'full', gitEnabled: false }, { streamMessage, runCommand: vi.fn(async () => ({ success: true, data: { stdout: 'source', stderr: '', exitCode: 0 } })) } as unknown as ToolExecutor, state)
     engine.subscribe(event => events.push(event))
     vi.spyOn(engine as any, 'prepareContextWindow').mockResolvedValue(undefined)
     try {

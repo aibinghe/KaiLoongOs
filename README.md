@@ -1,6 +1,6 @@
 # FluxOs
 
-FluxOs is a modular TypeScript workspace of nine MIT-licensed agent runtime libraries used by [FluxAgent-TUI](https://github.com/StarWardAI/FluxAgent-TUI) and other host applications. It contains no UI application, DOM renderer, or product-specific host shell; terminal, browser, and desktop integrations are supplied through typed interfaces.
+FluxOs is a modular TypeScript workspace of nine MIT-licensed agent runtime libraries used by KaiLoong Harness ([FluxAgent-TUI](https://github.com/StarWardAI/FluxAgent-TUI) and desktop) and other host applications. It contains no UI application, DOM renderer, or product-specific host shell; terminal, browser, and desktop integrations are supplied through typed interfaces.
 
 ## Quick start
 

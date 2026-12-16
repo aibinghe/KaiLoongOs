@@ -26,7 +26,14 @@ function fixture(root?: string) {
   }
   return { runtime, root, execute }
 }
-const writeCall = (id = 'write-1', content = 'agent version'): ToolCall => ({ id, name: 'write_file', arguments: { path: 'target.txt', content } })
+const writeCall = (id = 'write-1', content = 'agent version', path = 'target.txt'): ToolCall => ({
+  id,
+  name: 'write_file',
+  arguments: {
+    path,
+    content: `${content}\n`,
+  },
+})
 
 describe('durable operation recovery through the real runtime factory', () => {
   it('does not repeat a settled file write after rebuilding the runtime', async () => {
@@ -48,15 +55,15 @@ describe('durable operation recovery through the real runtime factory', () => {
     const write = vi.spyOn(runtime.toolExecutor, 'writeFile')
     expect(await execute(writeCall('write-1', 'different payload'))).toMatchObject({ isError: true })
     expect(write).not.toHaveBeenCalled()
-    expect(readFileSync(join(root, 'target.txt'), 'utf8')).toBe('agent version')
+    expect(readFileSync(join(root, 'target.txt'), 'utf8')).toBe('agent version\n')
   })
 
   it('allows an intentional new call and a provider ID reused in a different assistant turn', async () => {
     const { execute, root } = fixture()
     await execute(writeCall())
-    expect(await execute(writeCall('write-2', 'new call'))).toMatchObject({ isError: false })
-    expect(await execute(writeCall('write-1', 'new turn'), 'assistant-2')).toMatchObject({ isError: false })
-    expect(readFileSync(join(root, 'target.txt'), 'utf8')).toBe('new turn')
+    expect(await execute(writeCall('write-2', 'new call', 'target2.txt'))).toMatchObject({ isError: false })
+    expect(await execute(writeCall('write-1', 'new turn', 'target3.txt'), 'assistant-2')).toMatchObject({ isError: false })
+    expect(readFileSync(join(root, 'target3.txt'), 'utf8')).toBe('new turn\n')
   })
 
   it('does not dispatch when its intent cannot be stored', async () => {
@@ -72,7 +79,7 @@ describe('durable operation recovery through the real runtime factory', () => {
     const { runtime, execute, root } = fixture()
     const settlement = vi.spyOn(ToolOperationStore.prototype, 'settle').mockImplementationOnce(() => { throw new Error('fixture full disk') })
     const result = await execute(writeCall())
-    expect(result).toMatchObject({ isError: true, changeSummary: { operation: 'write' },
+    expect(result).toMatchObject({ isError: true,
       recovery: { effects: 'committed', retry: 'after_inspection' }, operation: { state: 'unsettled', persistence: 'unconfirmed' } })
     expect(result.recovery?.guidance).toContain('could not be persisted')
     settlement.mockRestore()
@@ -83,7 +90,7 @@ describe('durable operation recovery through the real runtime factory', () => {
       isError: true, recovery: { effects: 'unknown', retry: 'after_inspection' }, operation: { state: 'unsettled', replay: 'blocked' },
     })
     expect(write).not.toHaveBeenCalled()
-    expect(readFileSync(join(root, 'target.txt'), 'utf8')).toBe('agent version')
+    expect(readFileSync(join(root, 'target.txt'), 'utf8')).toBe('agent version\n')
   })
 
   it('blocks an unresolved intent before dispatch and does not turn it into a successful replay', async () => {
@@ -142,7 +149,7 @@ describe('durable operation recovery through the real runtime factory', () => {
     try { await runtime.engine.run('Write the exact provided fixture file once, then finish.') } finally { unsubscribe() }
     expect(published).toHaveLength(1)
     expect(published[0]).toMatchObject({ sessionId: 'receipt-session', callId: 'provider-call' })
-    expect(readFileSync(join(root, 'target.txt'), 'utf8')).toBe('agent version')
+    expect(readFileSync(join(root, 'target.txt'), 'utf8')).toBe('agent version\n')
     const result = runtime.engine.getSession().turns.flatMap(turn => turn.toolResults ?? [])[0]!
     expect(result.operation).toMatchObject({ state: 'settled', persistence: 'persisted', effects: 'committed' })
   })
@@ -155,7 +162,7 @@ describe('durable operation recovery through the real runtime factory', () => {
     const writes = vi.spyOn(runtime.toolExecutor, 'writeFile')
     const unsubscribe = runtime.engine.subscribe(event => { if (event.type === 'tool:result') throw new Error('observer failed after settlement') })
     try { await execute([call]).catch(() => undefined) } finally { unsubscribe() }
-    expect(readFileSync(join(root, 'target.txt'), 'utf8')).toBe('agent version')
+    expect(readFileSync(join(root, 'target.txt'), 'utf8')).toBe('agent version\n')
     expect(await execute([call])).toEqual([expect.objectContaining({ isError: true, operation: expect.objectContaining({ replay: 'blocked' }) })])
     expect(writes).toHaveBeenCalledOnce()
   })

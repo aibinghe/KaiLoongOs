@@ -209,7 +209,7 @@ export class AgentOrchestrator {
 
   private formatWaitAgentsResult(result: WaitSubAgentsResult): string {
     const lines = [
-      'wait_agents mode=' + result.mode + ' timedOut=' + result.timedOut + ' elapsedMs=' + result.elapsedMs,
+      'agent.wait mode=' + result.mode + ' timedOut=' + result.timedOut + ' elapsedMs=' + result.elapsedMs,
     ]
     if (result.agents.length === 0) {
       lines.push('No child agents matched this wait.')
@@ -236,7 +236,7 @@ export class AgentOrchestrator {
       if (agent.error) lines.push('  error: ' + agent.error)
       if (agent.finalText) lines.push('  finalText: ' + agent.finalText)
     }
-    if (result.timedOut) lines.push('The wait budget expired. Running children were not failed; use wait_agents again or read_agent for details.')
+    if (result.timedOut) lines.push('The wait budget expired. Use the agent tool with action wait again or read for details.')
     return lines.join('\n')
   }
 
@@ -346,7 +346,7 @@ export class AgentOrchestrator {
           return this.formatWaitAgentsResult(result)
         } catch (error) {
           if ((error as { name?: string })?.name === 'AbortError') {
-            return toolFailure('Error: wait_agents aborted because the parent run stopped.', 'abort', 'none')
+            return toolFailure('Error: agent.wait aborted because the parent run stopped.', 'abort', 'none')
           }
           return toolFailure('Error: ' + (error instanceof Error ? error.message : String(error)), 'execution', 'none')
         }
@@ -384,17 +384,6 @@ export class AgentOrchestrator {
         const def = getSubAgentDefinition(agentType, this.host.registry)
         if (def === undefined) {
           return toolFailure('Error: unknown agent_type "' + agentType + '". Available: ' + getAvailableAgentTypes(this.host.registry).join(', ') + '.', 'validation', 'none')
-        }
-        if (this.host.getConfig().mode === 'plan') {
-          if (args.capability_mode === 'full') {
-            return toolFailure('Error: plan mode is read-only; spawn_agent cannot use capability_mode="full" in plan mode.', 'permission', 'none')
-          }
-          if (args.isolation === 'worktree') {
-            return toolFailure('Error: plan mode is read-only; spawn_agent cannot use worktree isolation in plan mode.', 'permission', 'none')
-          }
-          if (!this.isReadOnlySubAgentDefinition(def)) {
-            return toolFailure(`Error: plan mode is read-only; write-capable subagent role "${def.id}" is not permitted in plan mode. Use explorer or research.`, 'permission', 'none')
-          }
         }
         if (this.host.getConfig().workspacePath === undefined || this.host.getConfig().workspacePath === '') {
           return toolFailure('Error: no workspace open; cannot spawn subagent.', 'environment', 'none')
@@ -450,7 +439,7 @@ export class AgentOrchestrator {
         })
         const receipt = 'Subagent ' + spawned.definition.label + (spawned.childName ? ' ' + spawned.childName : '') + (spawned.isolation === 'worktree' ? ' [isolated Git worktree]' : '') + ' started in the background. Agent ID: ' + spawned.agentId + '. Execution ID: ' + spawned.executionId + '.'
         return joinPolicy === 'required'
-          ? receipt + ' Wait with wait_agents before finalizing, or detach_agent to release obsolete work. Cancellation is not successful completion.'
+          ? receipt + ' Before finalizing, invoke call_tool({"name":"agent","arguments":{"action":"wait","mode":"all"}}) and review the results.'
           : receipt + ' This child is detached and will not block the parent run.'
       }
 
@@ -502,22 +491,8 @@ export class AgentOrchestrator {
     ].filter(Boolean).join('\n\n')
     const priorIdentity = options.priorIdentity
     const childName = priorIdentity?.name ?? normalizeChildName(options.name)
-    const isPlanMode = this.host.getConfig().mode === 'plan'
-    if (isPlanMode) {
-      if (options.mode === 'full' || priorIdentity?.mode === 'full') {
-        throw new Error('plan mode is read-only; spawn_agent cannot use capability_mode="full" in plan mode.')
-      }
-      if (options.isolation === 'worktree' || priorIdentity?.isolation === 'worktree') {
-        throw new Error('plan mode is read-only; spawn_agent cannot use worktree isolation in plan mode.')
-      }
-      if (!this.isReadOnlySubAgentDefinition(def)) {
-        throw new Error(`plan mode is read-only; write-capable subagent role "${def.id}" is not permitted in plan mode. Use explorer or research.`)
-      }
-    }
     const defaultReadOnlyRole = this.isReadOnlySubAgentDefinition(def)
-    const mode: ChildCapabilityMode = isPlanMode
-      ? 'read_only'
-      : (priorIdentity?.mode
+    const mode: ChildCapabilityMode = (priorIdentity?.mode
         ?? options.mode
         ?? (defaultReadOnlyRole ? 'read_only' : 'full'))
     const isolation: ChildWorkspaceIsolation = priorIdentity?.isolation

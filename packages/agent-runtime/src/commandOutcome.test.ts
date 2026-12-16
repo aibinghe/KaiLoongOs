@@ -10,7 +10,7 @@ import { TaskManager } from './taskManager'
 import { WorkExecutionTracker } from './workExecutionTracker'
 
 const call: ToolCall = { id: 'command', name: 'run_command', arguments: {
-  command: 'fixture', display_kind: 'check', display_title: '检查', run_in_background: false,
+  command: 'fixture', description: '检查', run_in_background: false,
 } }
 
 function harness(executor: Partial<ToolExecutor>) {
@@ -30,19 +30,18 @@ function harness(executor: Partial<ToolExecutor>) {
 }
 
 function result(process: CommandProcessOutcome, id = 'command', expectedExitCodes = [0]): ToolResult {
-  return { toolCallId: id, name: id === 'command' ? 'run_command' : 'read_terminal', isError: false, output: 'captured',
+  return { toolCallId: id, name: id === 'command' ? 'run_command' : 'terminal', isError: false, output: 'captured',
     data: { kind: 'command', stdout: 'captured', process, expectedExitCodes, sessionId: 'session' } }
 }
 
 describe('command outcomes across dispatch, retry, progress and replay', () => {
   it.each([
-    [{ success: true, data: { stdout: '', stderr: '', exitCode: 7 } }, [0], { state: 'exited', exitCode: 7 }, 'failed'],
-    [{ success: true, data: { stdout: '', stderr: '', exitCode: 1 } }, [0, 1], { state: 'exited', exitCode: 1 }, 'completed'],
-    [{ success: true, data: { stdout: 'Error: fixture text', stderr: '', exitCode: 0 } }, [0], { state: 'exited', exitCode: 0 }, 'completed'],
-    [{ success: true, data: { stdout: '', stderr: '', exitCode: null, exitSignal: 'SIGTERM' } }, [0], { state: 'signaled', signal: 'SIGTERM' }, 'failed'],
-    [{ success: false, data: { stdout: '', stderr: '', exitCode: null, timedOut: true } }, [0], { state: 'timed_out', exitCode: null }, 'failed'],
-    [{ success: false, data: { stdout: '', stderr: '', exitCode: null, aborted: true } }, [0], { state: 'aborted', exitCode: null }, 'cancelled'],
-  ] satisfies Array<[Result<CommandOutput>, number[], CommandProcessOutcome, string]>)('keeps %j consistent without accepting the task', async (output, expectedExitCodes, process, status) => {
+    [{ success: true, data: { stdout: '', stderr: '', exitCode: 7 } }, { state: 'exited', exitCode: 7 }, 'failed'],
+    [{ success: true, data: { stdout: 'Error: fixture text', stderr: '', exitCode: 0 } }, { state: 'exited', exitCode: 0 }, 'completed'],
+    [{ success: true, data: { stdout: '', stderr: '', exitCode: null, exitSignal: 'SIGTERM' } }, { state: 'signaled', signal: 'SIGTERM' }, 'failed'],
+    [{ success: false, data: { stdout: '', stderr: '', exitCode: null, timedOut: true } }, { state: 'timed_out', exitCode: null }, 'failed'],
+    [{ success: false, data: { stdout: '', stderr: '', exitCode: null, aborted: true } }, { state: 'aborted', exitCode: null }, 'cancelled'],
+  ] satisfies Array<[Result<CommandOutput>, CommandProcessOutcome, string]>)('keeps %j consistent without accepting the task', async (output, process, status) => {
     const runCommand = vi.fn<ToolExecutor['runCommand']>(async () => output)
     const { engine, internals } = harness({ runCommand })
     try {
@@ -50,14 +49,14 @@ describe('command outcomes across dispatch, retry, progress and replay', () => {
       const task = internals.taskManager.createTask({ title: 'Validate', description: '', priority: 'major' })
       internals.taskManager.updateTask(task.id, { status: 'in_progress' })
       internals.linkToolCallToActiveTask(call)
-      const command = { ...call, arguments: { ...call.arguments, expected_exit_codes: expectedExitCodes } }
+      const command = { ...call }
       const settled = await internals.executeSingleTool(command)
       internals.updateTaskToolCallStatus(settled)
       expect(settled.isError).toBe(!output.success)
-      expect(settled.data).toMatchObject({ process, expectedExitCodes })
+      expect(settled.data).toMatchObject({ process, expectedExitCodes: [0] })
       expect(toolResultExecutionStatus(settled)).toBe(status)
       expect(runCommand.mock.calls[0]).toHaveLength(9)
-      expect(runCommand.mock.calls[0][6]).toEqual(expectedExitCodes)
+      expect(runCommand.mock.calls[0][6]).toEqual([0])
       expect(runCommand.mock.calls[0][8]).toMatchObject({ tty: false, sessionKey: expect.any(String) })
       const run = engine.getWorkExecutionSnapshot().runs[0]!
       expect(run.activities['activity-command']).toMatchObject({ status, process })
@@ -85,7 +84,7 @@ describe('command outcomes across dispatch, retry, progress and replay', () => {
       internals.linkToolCallToActiveTask(call)
       internals.updateTaskToolCallStatus(result({ state: 'running' }))
       expect(internals.taskManager.getTaskToolCalls(task.id)[0]!.status).toBe('running')
-      internals.linkToolCallToActiveTask({ id: 'poll', name: 'read_terminal', arguments: { session_id: 'session' } })
+      internals.linkToolCallToActiveTask({ id: 'poll', name: 'terminal', arguments: { action: 'read', terminal_id: 'session' } })
       internals.updateTaskToolCallStatus(result({ state: 'exited', exitCode: 7 }, 'poll'))
       expect(internals.taskManager.getTaskToolCalls(task.id).map(item => item.status)).toEqual(['error', 'error'])
       expect(Object.values(engine.getWorkExecutionSnapshot().runs[0]!.activities).map(item => item.status)).toEqual(['failed', 'failed'])
@@ -104,7 +103,7 @@ describe('command outcomes across dispatch, retry, progress and replay', () => {
         { id: 'assistant', role: 'assistant', content: '', timestamp: 2, toolCalls: [call] },
         { id: 'result', role: 'tool_result', content: '', timestamp: 3, toolResults: [result({ state: 'running' }, 'command', [0, 1])] },
       ])
-      const polled = await internals.executeSingleTool({ id: 'poll', name: 'read_terminal', arguments: { session_id: 'session' } })
+      const polled = await internals.executeSingleTool({ id: 'poll', name: 'terminal', arguments: { action: 'read', terminal_id: 'session' } })
       expect(polled.data).toMatchObject({ process: { state: 'exited', exitCode: 1 }, expectedExitCodes: [0, 1] })
       expect(toolResultExecutionStatus(polled)).toBe('completed')
     } finally { engine.destroy() }
@@ -118,7 +117,7 @@ describe('command outcomes across dispatch, retry, progress and replay', () => {
   ] as const)('preserves terminal observation %j', async (session, process, status) => {
     const { engine, internals } = harness({ ptyGetBuffer: async () => ({ success: true, chunks: [], session: session as TerminalSessionInfo }) })
     try {
-      const observed = await internals.executeSingleTool({ id: 'poll', name: 'read_terminal', arguments: { session_id: 'session' } })
+      const observed = await internals.executeSingleTool({ id: 'poll', name: 'terminal', arguments: { action: 'read', terminal_id: 'session' } })
       expect(observed.data).toMatchObject({ process })
       expect(toolResultExecutionStatus(observed)).toBe(status)
     } finally { engine.destroy() }
@@ -131,7 +130,7 @@ describe('command outcomes across dispatch, retry, progress and replay', () => {
       { id: 'user', role: 'user', content: 'query', timestamp: 1 },
       { id: 'assistant', role: 'assistant', content: '', timestamp: 2, toolCalls: [call] },
       { id: 'started', role: 'tool_result', content: '', timestamp: 3, toolResults: [result({ state: 'running' })] },
-      { id: 'poll-call', role: 'assistant', content: '', timestamp: 4, toolCalls: [{ id: 'poll', name: 'read_terminal', arguments: {} }] },
+      { id: 'poll-call', role: 'assistant', content: '', timestamp: 4, toolCalls: [{ id: 'poll', name: 'terminal', arguments: { action: 'read' } }] },
       { id: 'finished', role: 'tool_result', content: '', timestamp: 5, toolResults: [result({ state: 'exited', exitCode: 7 }, 'poll')] },
     ], manager)
     const snapshot = tracker.getSnapshot(manager)

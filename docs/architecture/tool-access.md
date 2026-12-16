@@ -33,7 +33,7 @@ This closes the observed approval-wait race. It does not promise to revoke an op
 
 ## Surface-size decisions
 
-Resident definitions cover common operations and discovery. The rest of the permitted catalog remains available through `tool_search` and `call_tool`, with schemas returned in conversation history rather than added to the initial tool definitions. This host-managed discovery path does not rely on provider-native deferred-loading support. See [tool discovery](tool-discovery.md).
+The six resident definitions cover file access, shell commands and discovery. The default catalog also includes ten deferred built-ins. Explicit Responses custom-tool support can expose native patch input. The rest of the permitted catalog remains available through `tool_search` and `call_tool`, with compact argument signatures returned in conversation history. This host-managed discovery path does not rely on provider-native deferred-loading support. See [tool discovery](tool-discovery.md).
 
 The following separate operations retain their own execution contracts even when their schemas are deferred:
 

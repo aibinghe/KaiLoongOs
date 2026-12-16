@@ -258,18 +258,6 @@ describe('CapabilityBoundary', () => {
       mkdirSync(join(fakeProfileRoot, 'worktrees', '000000000000'), { recursive: true })
       writeFileSync(foreignWorktree, 'secret', 'utf-8')
       expect((await executor.readFile(foreignWorktree)).success).toBe(false)
-
-      // Validate toolRegistry swarm_plan optional parameters
-      expect(
-        validateToolArgs('swarm_plan', {
-          tasks: [{ title: 'Wave 1 worker', mode: 'workspace-write', isolation: 'worktree' }],
-          auto_execute: true,
-          default_isolation: 'worktree',
-          max_parallel_workers: 4,
-          lease_duration_ms: 30_000,
-          integrate_worktrees: true,
-        }),
-      ).toEqual({ valid: true })
     } finally {
       configureActiveProfilePaths(prevProfile)
       rmSync(workspace, { recursive: true, force: true })

@@ -5,27 +5,11 @@ import { getAllTools, getResidentToolsForMode, getToolByName, getToolsForMode, i
 import { toolsToAnthropicFormat, toolsToOpenAIFormat } from '../../models/src/toolSchemas'
 
 const residentNames = [
-  'apply_patch',
-  'ask_user',
   'call_tool',
-  'code_navigation',
-  'delete_file',
   'edit_file',
-  'git_diff',
-  'git_status',
-  'list_directory',
-  'multi_edit',
   'read_file',
-  'read_terminal',
   'run_command',
-  'search_content',
-  'search_files',
-  'spawn_agent',
   'tool_search',
-  'use_skill',
-  'wait_agents',
-  'web_fetch',
-  'web_search',
   'write_file',
 ]
 const wrapper = (args: unknown): ToolCall => ({ id: 'call-1', name: 'call_tool', arguments: args as Record<string, unknown> })
@@ -35,52 +19,29 @@ describe('resident request schemas', () => {
     expect(getResidentToolsForMode('vibe').map(tool => tool.name)).toEqual(residentNames)
     expect(getAllTools().filter(tool => tool.access.exposure === 'resident').map(tool => tool.name).sort()).toEqual(residentNames)
     for (const tool of getAllTools()) expect(isResidentToolName(tool.name)).toBe(tool.access.exposure === 'resident')
-    expect(isResidentToolName('read_tool_result')).toBe(false)
+    expect(isResidentToolName('terminal')).toBe(false)
     expect(isResidentToolName('future_tool')).toBe(false)
-    expect(getToolByName('read_tool_result')?.access.exposure).toBe('deferred')
-    expect(getToolByName('git_commit')?.access.exposure).toBe('deferred')
-    expect(getToolByName('read_file_full')).toBeUndefined()
-    expect(getToolByName('create_task')).toBeUndefined()
-    expect(getToolsForMode('vibe').some(tool => tool.name === 'git_commit')).toBe(true)
+    expect(getToolByName('terminal')?.access.exposure).toBe('deferred')
+    expect(getToolByName('web')?.access.exposure).toBe('deferred')
+    expect(getToolByName('read_file')?.access.exposure).toBe('resident')
+    expect(getToolByName('edit_file')?.access.exposure).toBe('resident')
+    expect(getToolByName('git_commit')).toBeUndefined()
+    expect(getToolsForMode('vibe').some(tool => tool.name === 'agent')).toBe(true)
   })
 
-  it('defaults to mode-invariant resident schemas across vibe and plan for KV-cache stability while supporting filterByModeCapabilities', () => {
+  it('supports disabledTools filtering and preserves tool concurrency metadata', () => {
     const vibe = getResidentToolsForMode('vibe')
-    const planDefault = getResidentToolsForMode('plan')
-    expect(planDefault).toEqual(vibe)
-    expect(JSON.stringify(toolsToOpenAIFormat(planDefault))).toBe(JSON.stringify(toolsToOpenAIFormat(vibe)))
+    expect(getToolByName('read_file')?.isConcurrencySafe).toBe(true)
+    expect(getToolByName('web')?.isConcurrencySafe).toBe(true)
+    const terminal = getToolByName('terminal')
+    expect(terminal?.parameters.map(p => p.name)).toContain('tail_lines')
+    expect(terminal?.isConcurrencySafeFor?.({ action: 'read', terminal_id: 'term_1' })).toBe(true)
+    expect(terminal?.isConcurrencySafeFor?.({ action: 'read', terminal_id: 'term_1', chars: '' })).toBe(true)
+    expect(terminal?.isConcurrencySafeFor?.({ action: 'read', terminal_id: 'term_1', chars: 'y\n' })).toBe(false)
+    expect(terminal?.isConcurrencySafeFor?.({ action: 'list' })).toBe(true)
 
-    const planFiltered = getResidentToolsForMode('plan', { filterByModeCapabilities: true })
-    expect(planFiltered.every(tool => tool.isReadOnly || tool.requiredMode?.includes('plan'))).toBe(true)
-    expect(planFiltered.some(tool => tool.name === 'call_tool')).toBe(true)
-    expect(planFiltered.some(tool => tool.name === 'read_terminal')).toBe(true)
-    expect(planFiltered.some(tool => tool.name === 'wait_agents')).toBe(true)
-    expect(planFiltered.some(tool => tool.name === 'spawn_agent')).toBe(true)
-    expect(planFiltered.some(tool => tool.name === 'code_navigation')).toBe(true)
-    expect(planFiltered.some(tool => tool.name === 'git_status')).toBe(true)
-    expect(planFiltered.some(tool => tool.name === 'git_diff')).toBe(true)
-    expect(planFiltered.some(tool => tool.name === 'web_search')).toBe(true)
-    expect(planFiltered.some(tool => tool.name === 'web_fetch')).toBe(true)
-    expect(planFiltered.some(tool => tool.name === 'write_file')).toBe(false)
-    expect(planFiltered.some(tool => tool.name === 'multi_edit')).toBe(false)
-    expect(planFiltered.some(tool => tool.name === 'delete_file')).toBe(false)
-
-    const planCatalogNames = new Set(getToolsForMode('plan').map(tool => tool.name))
-    expect(planCatalogNames.has('spawn_agent')).toBe(true)
-    expect(planCatalogNames.has('create_tasks')).toBe(true)
-    expect(planCatalogNames.has('update_task')).toBe(true)
-    expect(planCatalogNames.has('list_tasks')).toBe(true)
-
-    expect(getToolByName('read_tool_result')?.isConcurrencySafe).toBe(true)
-    expect(getToolByName('spawn_agent')?.isConcurrencySafe).toBe(true)
-    const readTerminal = getToolByName('read_terminal')
-    expect(readTerminal?.parameters.map(p => p.name)).toContain('tail_lines')
-    expect(readTerminal?.isConcurrencySafeFor?.({ terminal_id: 'term_1' })).toBe(true)
-    expect(readTerminal?.isConcurrencySafeFor?.({ terminal_id: 'term_1', chars: '' })).toBe(true)
-    expect(readTerminal?.isConcurrencySafeFor?.({ terminal_id: 'term_1', chars: 'y\n' })).toBe(false)
-
-    expect(getResidentToolsForMode('vibe', { disabledTools: ['edit_file', 'git_commit'] })).toEqual(
-      vibe.filter(tool => tool.name !== 'edit_file'),
+    expect(getResidentToolsForMode('vibe', { disabledTools: ['write_file', 'web'] })).toEqual(
+      vibe.filter(tool => tool.name !== 'write_file'),
     )
   })
 
@@ -104,7 +65,7 @@ describe('resident request schemas', () => {
 })
 
 describe('deferred invocation decoding', () => {
-  it('unwraps both structured object arguments and legacy arguments_json envelopes', () => {
+  it('unwraps structured arguments and preserves operation identity', () => {
     const objectCall = wrapper({ name: 'git_commit', arguments: { message: 'fix', paths: ['a.ts'] } })
     objectCall.operationIdentity = { sessionId: 'session', turnId: 'turn', callId: objectCall.id }
     const decodedObject = decodeDeferredToolCall(objectCall)
@@ -116,18 +77,7 @@ describe('deferred invocation decoding', () => {
     })
     expect(validateToolArgs('call_tool', objectCall.arguments).valid).toBe(true)
 
-    const jsonCall = wrapper({ name: 'git_commit', arguments_json: '{ "message" : "fix", "paths": ["a.ts"] }' })
-    jsonCall.operationIdentity = { sessionId: 'session', turnId: 'turn', callId: jsonCall.id }
-    const decodedJson = decodeDeferredToolCall(jsonCall)
-    expect(decodedJson).toEqual({
-      ...jsonCall,
-      name: 'git_commit',
-      arguments: { message: 'fix', paths: ['a.ts'] },
-      modelInvocation: { name: 'call_tool', arguments: jsonCall.arguments },
-    })
-    expect(jsonCall.name).toBe('call_tool')
-    expect(decodedJson.operationIdentity).toBe(jsonCall.operationIdentity)
-    expect(validateToolArgs('call_tool', jsonCall.arguments).valid).toBe(true)
+    expect(decodedObject.operationIdentity).toBe(objectCall.operationIdentity)
   })
 
   it('does not authorize unknown names or validate a target schema', () => {
@@ -146,7 +96,7 @@ describe('deferred invocation decoding', () => {
   })
 
   it.each([
-    null, [], {}, { name: '', arguments: {} }, { name: ' ', arguments: {} },
+    null, [], {}, { name: 'memory' }, { name: 'memory', arguments: {}, arguments_json: '{}' }, { name: '', arguments: {} }, { name: ' ', arguments: {} },
     { name: ' git_status ', arguments: {} }, { name: 1, arguments: {} },
     { name: 'call_tool', arguments: {} }, { name: 'tool_search', arguments: {} },
     { name: 'git_status', arguments: {}, extra: true },

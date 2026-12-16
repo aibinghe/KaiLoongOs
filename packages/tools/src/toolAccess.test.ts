@@ -16,6 +16,6 @@ describe('declared tool catalog contracts', () => {
   })
   it('declares shell and delegated effects as unknown instead of inferring read safety', () => {
     expect(builtInToolAccess('run_command').resources).toContainEqual({ kind: 'filesystem', access: 'unknown', scope: 'unknown' })
-    expect(builtInToolAccess('spawn_agent').resources).toContainEqual({ kind: 'external', access: 'unknown', scope: 'unknown' })
+    expect(builtInToolAccess('agent').resources).toContainEqual({ kind: 'external', access: 'unknown', scope: 'unknown' })
   })
 })

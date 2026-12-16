@@ -86,7 +86,7 @@ describe.sequential('ConversationManager journal integration', () => {
     )
 
     manager.recordEvent({ type: 'run:state', state: { phase: 'idle', updatedAt: 100 } })
-    manager.recordEvent({ type: 'mode:change', from: 'vibe', to: 'plan' })
+    manager.recordEvent({ type: 'mode:change', from: 'vibe', to: 'vibe' })
     expect(manager.recordQueueState([])).toBe(true)
     expect(manager.recordDraftState({ text: '', attachments: [] })).toBe(true)
     manager.flushJournal()
@@ -394,7 +394,7 @@ describe.sequential('ConversationManager journal integration', () => {
       setContextSegments: (segments: typeof contextSegments) => { contextSegments = segments },
       setContextReservoir: (entries: typeof contextReservoir) => { contextReservoir = entries },
       getMode: () => session.mode,
-      setMode: (mode: 'vibe' | 'plan') => { (session as { mode: 'vibe' | 'plan' }).mode = mode },
+      setMode: (mode: 'vibe') => { session.mode = mode },
     } as unknown as AgentEngine
     const manager = new ConversationManager(
       engine,
@@ -407,7 +407,7 @@ describe.sequential('ConversationManager journal integration', () => {
       workspacePath: process.cwd(),
       createdAt: 50,
       updatedAt: 200,
-      mode: 'plan',
+      mode: 'vibe',
       model: 'test-model',
       provider: 'custom',
       turnCount: 2,
@@ -436,7 +436,7 @@ describe.sequential('ConversationManager journal integration', () => {
     expect(new Set(manager.listAll().map(conversation => conversation.id))).toEqual(new Set(['saved-async', 'other-workspace']))
     await expect(manager.switchToAsync('saved-async')).resolves.toMatchObject({ id: 'saved-async' })
     expect(manager.getCurrentId()).toBe('saved-async')
-    expect(session).toMatchObject({ mode: 'plan', createdAt: 50 })
+    expect(session).toMatchObject({ mode: 'vibe', createdAt: 50 })
     expect(turns.map(turn => turn.content)).toEqual(['hello', 'hi'])
 
     await expect(manager.renameAsync('saved-async', 'Renamed task')).resolves.toBe(true)
@@ -447,7 +447,7 @@ describe.sequential('ConversationManager journal integration', () => {
 
     manager.recordDraftState({ text: 'transient render effect' })
     manager.flushJournal()
-    expect(loadConversation('saved-async')).toMatchObject({ createdAt: 50, mode: 'plan', title: 'Generated task', titleSource: 'generated' })
+    expect(loadConversation('saved-async')).toMatchObject({ createdAt: 50, mode: 'vibe', title: 'Generated task', titleSource: 'generated' })
 
     await expect(manager.deleteAsync('saved-async')).resolves.toBe(false)
     expect(loadConversation('saved-async')).not.toBeNull()
@@ -685,15 +685,15 @@ describe.sequential('ConversationManager journal integration', () => {
       type: 'turn.started',
       payload: { turn: userTurn },
     })
-    session.mode = 'plan'
+    session.mode = 'vibe'
     manager.updateConfig({ ...config, model: 'updated-model', provider: 'openai' })
-    manager.recordEvent({ type: 'mode:change', from: 'vibe', to: 'plan' })
+    manager.recordEvent({ type: 'mode:change', from: 'vibe', to: 'vibe' })
     manager.persist(true)
 
     const projection = new ConversationRepositoryV2(v2Root).projection(session.id)
     expect(projection.conversation).toMatchObject({
       title: 'Canonical prompt',
-      mode: 'plan',
+      mode: 'vibe',
       provider: 'openai',
       model: 'updated-model',
     })

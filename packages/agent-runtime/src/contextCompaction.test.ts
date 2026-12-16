@@ -112,7 +112,7 @@ describe('context compaction compiler', () => {
       summarySource: 'deterministic',
       facts,
     })
-    expect(handoff.document).toContain('FluxAgent Development Handoff')
+    expect(handoff.document).toContain('KaiLoong Harness Development Handoff')
     expect(handoff.document).toContain('src/core/contextCompaction.ts')
     expect(handoff.compactDocument.length).toBeLessThanOrEqual(20_000)
   })
@@ -202,7 +202,7 @@ describe('context compaction compiler', () => {
       summarySource: 'deterministic',
       facts,
     })
-    expect(handoff.document).toContain('# FluxAgent Development Handoff\n\nRevision: 1')
+    expect(handoff.document).toContain('# KaiLoong Harness Development Handoff\n\nRevision: 1')
     expect(handoff.document).toContain('\n\n## Resume Contract\n\n')
     const withoutSummary = handoffDocumentWithoutSummary(handoff)
     expect(withoutSummary).toBeDefined()
