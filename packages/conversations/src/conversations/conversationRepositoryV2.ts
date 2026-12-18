@@ -402,8 +402,8 @@ export class ConversationRepositoryV2 implements ConversationSearchRepositoryV2 
   }
 
   list(query: ConversationListQueryV2 = {}): ConversationPageV2 {
-    this.ensureProjectionsCurrent()
-    const catalog = this.loadCatalog()
+    const watermarks = this.ensureProjectionsCurrent()
+    const catalog = this.loadCatalog(watermarks.catalogChecksum, { readonly: true })
     const needle = query.query?.trim().toLocaleLowerCase() ?? ''
     const statuses = typeof query.status === 'string' ? [query.status] : query.status
     let records = catalog.records.filter(record => (
@@ -825,16 +825,16 @@ export class ConversationRepositoryV2 implements ConversationSearchRepositoryV2 
     return recovered
   }
 
-  private setCatalogCache(catalog: ConversationCatalogV2File, checksum: string): void {
-    const cloned = clone(catalog)
+  private setCatalogCache(catalog: ConversationCatalogV2File, checksum: string, takeOwnership = false): void {
+    const stored = takeOwnership ? catalog : clone(catalog)
     const indexById = new Map<string, number>()
-    for (let i = 0; i < cloned.records.length; i += 1) {
-      indexById.set(cloned.records[i]!.id, i)
+    for (let i = 0; i < stored.records.length; i += 1) {
+      indexById.set(stored.records[i]!.id, i)
     }
     this.cachedCatalog = {
       fileVersion: conversationJournalVersion(this.catalogPath),
       checksum,
-      catalog: cloned,
+      catalog: stored,
       indexById,
     }
   }
@@ -850,13 +850,13 @@ export class ConversationRepositoryV2 implements ConversationSearchRepositoryV2 
       const idx = cached.indexById.get(conversationId)
       return idx !== undefined ? cached.catalog.records[idx] : undefined
     }
-    const loaded = this.readCatalog(catalogChecksum)
+    const loaded = this.readCatalog(catalogChecksum, true)
     if (!loaded) return undefined
     const idx = this.cachedCatalog?.indexById.get(conversationId)
     return idx !== undefined ? this.cachedCatalog?.catalog.records[idx] : undefined
   }
 
-  private readCatalog(catalogChecksum: string): ConversationCatalogV2File | undefined {
+  private readCatalog(catalogChecksum: string, readonly = false): ConversationCatalogV2File | undefined {
     if (!existsSync(this.catalogPath)) {
       this.cachedCatalog = undefined
       return undefined
@@ -869,7 +869,7 @@ export class ConversationRepositoryV2 implements ConversationSearchRepositoryV2 
       && this.cachedCatalog.fileVersion === currentFileVersion
     ) {
       this.options.onRead?.('catalog', this.catalogPath)
-      return clone(this.cachedCatalog.catalog)
+      return readonly ? this.cachedCatalog.catalog : clone(this.cachedCatalog.catalog)
     }
     try {
       this.options.onRead?.('catalog', this.catalogPath)
@@ -877,8 +877,8 @@ export class ConversationRepositoryV2 implements ConversationSearchRepositoryV2 
       if (validCatalog(value)) {
         const computedChecksum = digest(value.records)
         if (computedChecksum === catalogChecksum) {
-          this.setCatalogCache(value, computedChecksum)
-          return clone(value)
+          this.setCatalogCache(value, computedChecksum, true)
+          return readonly ? value : clone(value)
         }
       }
     } catch {}
@@ -886,14 +886,14 @@ export class ConversationRepositoryV2 implements ConversationSearchRepositoryV2 
     return undefined
   }
 
-  private loadCatalog(catalogChecksum = this.loadWatermarks().catalogChecksum): ConversationCatalogV2File {
-    return this.readCatalog(catalogChecksum) ?? this.rebuildCatalog()
+  private loadCatalog(catalogChecksum = this.loadWatermarks().catalogChecksum, options?: { readonly?: boolean }): ConversationCatalogV2File {
+    return this.readCatalog(catalogChecksum, options?.readonly) ?? this.rebuildCatalog()
   }
 
   private journalVersion(conversationId: string): string {
     try {
       const info = statSync(join(this.eventsRoot, `${conversationId}.jsonl`), { bigint: true })
-      return [info.dev, info.ino, info.size, info.mtimeNs, info.ctimeNs].join(':')
+      return `${info.dev}:${info.ino}:${info.size}:${info.mtimeNs}:${info.ctimeNs}`
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') return 'missing'
       throw error
@@ -905,10 +905,20 @@ export class ConversationRepositoryV2 implements ConversationSearchRepositoryV2 
       const value = JSON.parse(readFileSync(this.watermarksPath, 'utf8')) as ProjectionWatermarks
       if (value?.schemaVersion === 2 && typeof value.catalogChecksum === 'string'
         && typeof value.searchIndexChecksum === 'string' && value.conversations && typeof value.conversations === 'object'
-        && !Array.isArray(value.conversations)
-        && Object.values(value.conversations).every(entry => entry && Number.isSafeInteger(entry.throughSeq)
-          && entry.throughSeq >= 0 && typeof entry.journalVersion === 'string'
-          && (entry.catalogThroughSeq === undefined || (Number.isSafeInteger(entry.catalogThroughSeq) && entry.catalogThroughSeq >= 0)))) return value
+        && !Array.isArray(value.conversations)) {
+        let valid = true
+        for (const id in value.conversations) {
+          if (!Object.hasOwn(value.conversations, id)) continue
+          const entry = value.conversations[id]
+          if (!entry || !Number.isSafeInteger(entry.throughSeq)
+            || entry.throughSeq < 0 || typeof entry.journalVersion !== 'string'
+            || (entry.catalogThroughSeq !== undefined && (!Number.isSafeInteger(entry.catalogThroughSeq) || entry.catalogThroughSeq < 0))) {
+            valid = false
+            break
+          }
+        }
+        if (valid) return value
+      }
     } catch (error) {
       if (!(error instanceof SyntaxError) && (error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
     }
@@ -948,13 +958,15 @@ export class ConversationRepositoryV2 implements ConversationSearchRepositoryV2 
   }
 
   private flushDeferredCatalogUpdates(watermarks: ProjectionWatermarks, targetConversationId?: string): void {
-    const deferredIds = Object.entries(watermarks.conversations)
-      .filter(([id, wm]) =>
-        (targetConversationId === undefined || id === targetConversationId)
-        && wm.catalogThroughSeq !== undefined
-        && wm.catalogThroughSeq < wm.throughSeq,
-      )
-      .map(([id]) => id)
+    const deferredIds: string[] = []
+    for (const id in watermarks.conversations) {
+      if (!Object.hasOwn(watermarks.conversations, id)) continue
+      if (targetConversationId !== undefined && id !== targetConversationId) continue
+      const wm = watermarks.conversations[id]
+      if (wm && wm.catalogThroughSeq !== undefined && wm.catalogThroughSeq < wm.throughSeq) {
+        deferredIds.push(id)
+      }
+    }
     if (deferredIds.length === 0) return
 
     const updatedRecords: ConversationRecordV2[] = []
