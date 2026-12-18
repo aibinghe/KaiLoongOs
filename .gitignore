@@ -9,3 +9,8 @@ coverage/
 
 # Local runtime logs
 .turboflux/
+
+# Built native sandbox helpers
+packages/platform/native/fluxsbx-win.exe
+packages/platform/native/fluxsbx-win.obj
+packages/platform/native/fluxsbx-linux-landlock

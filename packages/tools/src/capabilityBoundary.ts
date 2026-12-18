@@ -323,17 +323,17 @@ export class CapabilityBoundary {
   }
 
   private isAllowedReadException(target: string): boolean {
+    const normalizedTarget = normalizeMacSystemAliases(target, this.platform)
     for (const rawAllowed of this.sandboxConfig?.filesystem.allowRead ?? []) {
       const allowed = rawAllowed.trim()
       if (!allowed || GLOB_SYNTAX_RE.test(allowed)) continue
-      const logicalResolved = normalizeMacSystemAliases(
-        resolveInputPath(this.workspaceRoot, allowed, 'danger-full-access'),
-        this.platform,
-      )
-      const canonicalResolved = canonicalizeExistingRealAncestor(logicalResolved)
+      const rawResolved = resolveInputPath(this.workspaceRoot, allowed, 'danger-full-access')
+      const logicalResolved = normalizeMacSystemAliases(rawResolved, this.platform)
+      const canonicalResolved = canonicalizeExistingRealAncestor(rawResolved)
       if (
         isContainedBy(canonicalResolved, target, this.platform)
         || isContainedBy(logicalResolved, target, this.platform)
+        || isContainedBy(logicalResolved, normalizedTarget, this.platform)
       ) {
         return true
       }

@@ -193,9 +193,24 @@ export class WorkspaceCheckpointStore {
     }
     const excludeDir = join(this.shadowGitDir, 'info')
     mkdirSync(excludeDir, { recursive: true, mode: 0o700 })
-    writeFileSync(join(excludeDir, 'exclude'), SHADOW_CHECKPOINT_EXCLUDE_PATTERNS, 'utf8')
+    const ensureStaticFile = (name: string, content: string) => {
+      const target = join(excludeDir, name)
+      try {
+        if (existsSync(target) && readFileSync(target, 'utf8') === content) return
+      } catch {
+        // Fall through to atomic write.
+      }
+      const tempPath = join(excludeDir, `.${name}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`)
+      writeFileSync(tempPath, content, 'utf8')
+      try {
+        renameSync(tempPath, target)
+      } catch {
+        rmSync(tempPath, { force: true })
+      }
+    }
+    ensureStaticFile('exclude', SHADOW_CHECKPOINT_EXCLUDE_PATTERNS)
     // Content hashes must describe disk bytes, including CRLF and any BOM.
-    writeFileSync(join(excludeDir, 'attributes'), '* -text -filter -ident -working-tree-encoding\n', 'utf8')
+    ensureStaticFile('attributes', '* -text -filter -ident -working-tree-encoding\n')
     return true
   }
 

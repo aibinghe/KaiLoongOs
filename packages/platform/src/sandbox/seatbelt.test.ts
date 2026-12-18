@@ -601,7 +601,8 @@ describe('Default allowlist proxy & Seatbelt isolated/allowlist loopback policy'
     // Host global toolchain caches are NEVER mounted writable
     expect(compiled.writableRoots.some(r => r.endsWith('/.npm'))).toBe(false)
     expect(compiled.writableRoots.some(r => r.endsWith('/.cargo/registry'))).toBe(false)
-    expect(compiled.extraEnv.NPM_CONFIG_CACHE).toBe(join(scratch, 'toolchain-cache', 'npm'))
+    const expectedScratch = scratch.replace(/^\/tmp(?=\/|$)/, '/private/tmp')
+    expect(compiled.extraEnv.NPM_CONFIG_CACHE).toBe(join(expectedScratch, 'toolchain-cache', 'npm'))
 
     // Case-insensitive SBPL regexes for APFS protection
     expect(toCaseInsensitiveSbplRegex('.git/hooks')).toBe('\\.[gG][iI][tT]/[hH][oO][oO][kK][sS]')
