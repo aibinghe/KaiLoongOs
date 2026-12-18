@@ -1,6 +1,6 @@
-import type { ToolResult } from '@fluxos/contracts/agentTypes'
-import { toolRecovery, type ToolRecovery } from '@fluxos/contracts/toolResultData'
-import type { FileMutationResult } from '@fluxos/contracts/toolExecutor'
+import type { ToolResult } from '@kailoongos/contracts/agentTypes'
+import { toolRecovery, type ToolRecovery } from '@kailoongos/contracts/toolResultData'
+import type { FileMutationResult } from '@kailoongos/contracts/toolExecutor'
 
 export type ToolDispatchResult = Pick<ToolResult, 'output' | 'isError' | 'errorKind' | 'recovery' | 'attachments' | 'retrieval' | 'data' | 'outputSource' | 'changeSummary'>
 /** Plain strings are successful content, regardless of their text. Failures must be explicit. */

@@ -5,8 +5,8 @@ import type {
   MemoryPolicy,
   MemoryScope,
   MemorySnapshot,
-} from '@fluxos/contracts/memoryTypes'
-import type { Result } from '@fluxos/contracts/toolExecutor'
+} from '@kailoongos/contracts/memoryTypes'
+import type { Result } from '@kailoongos/contracts/toolExecutor'
 import type { FilesystemAccess } from '../capabilityBoundary'
 import type { MemoryService } from '../memory/service'
 

@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, statSync, unlinkSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
-import { writeFileAtomicSync } from '@fluxos/platform/fileIO'
+import { writeFileAtomicSync } from '@kailoongos/platform/fileIO'
 
 export const DEFAULT_MAX_SWARM_PEER_MESSAGES = 64
 export const DEFAULT_MAX_SWARM_TASK_RECLAIMS = 2

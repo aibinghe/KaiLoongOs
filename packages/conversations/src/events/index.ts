@@ -11,7 +11,7 @@ export {
   type ConversationRunOutcome,
   type ConversationStepOutcome,
   type ConversationStreamChannel,
-} from '@fluxos/contracts/conversationEvent'
+} from '@kailoongos/contracts/conversationEvent'
 export {
   ConversationEventLog,
   DEFAULT_CONVERSATION_EVENT_WINDOW_LIMIT,

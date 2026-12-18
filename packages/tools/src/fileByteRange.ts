@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { promises as fs, type BigIntStats } from 'node:fs'
 import { TextDecoder } from 'node:util'
 import { assertTextBytes } from './textFile'
-import type { FileByteRangeOptions, FileByteRangeResult } from '@fluxos/contracts/toolExecutor'
+import type { FileByteRangeOptions, FileByteRangeResult } from '@kailoongos/contracts/toolExecutor'
 
 export class FileByteRangeError extends Error {
   readonly errorKind = 'validation' as const

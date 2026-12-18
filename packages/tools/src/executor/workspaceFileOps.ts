@@ -20,9 +20,9 @@ import type {
   ListTreeOptions,
   PatchPathIdentity,
   Result,
-} from '@fluxos/contracts/toolExecutor'
-import type { TreeNode } from '@fluxos/contracts/types'
-import { hashText, withFileLockSync, writeFileAtomic } from '@fluxos/platform/fileIO'
+} from '@kailoongos/contracts/toolExecutor'
+import type { TreeNode } from '@kailoongos/contracts/types'
+import { hashText, withFileLockSync, writeFileAtomic } from '@kailoongos/platform/fileIO'
 import { CapabilityViolationError, type FilesystemAccess } from '../capabilityBoundary'
 import { findClosestWorkspaceFile } from '../editHelpers'
 import { FileByteRangeError, readFileByteRange } from '../fileByteRange'

@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { ToolCall, ToolResult } from '@fluxos/contracts/agentTypes'
-import type { ToolExecutor } from '@fluxos/contracts/toolExecutor'
-import { McpClient } from '@fluxos/extensions/mcp/client'
-import { PermissionPipeline } from '@fluxos/tools/permissions'
+import type { ToolCall, ToolResult } from '@kailoongos/contracts/agentTypes'
+import type { ToolExecutor } from '@kailoongos/contracts/toolExecutor'
+import { McpClient } from '@kailoongos/extensions/mcp/client'
+import { PermissionPipeline } from '@kailoongos/tools/permissions'
 import { AgentEngine } from './agentEngine'
 import { DefaultAgentStateProvider } from './runtime/stateProvider'
 

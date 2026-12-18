@@ -1,4 +1,4 @@
-import { REASONING_EFFORTS, type NativeReasoningConfig, type ReasoningEffort } from '@fluxos/contracts/agentTypes'
+import { REASONING_EFFORTS, type NativeReasoningConfig, type ReasoningEffort } from '@kailoongos/contracts/agentTypes'
 import type { ModelCapabilities } from './config'
 import {
   isClaudeAdaptiveModel,

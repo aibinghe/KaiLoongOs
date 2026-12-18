@@ -1,5 +1,5 @@
-import type { AgentConfig } from '@fluxos/contracts/agentTypes'
-import type { ToolExecutor } from '@fluxos/contracts/toolExecutor'
+import type { AgentConfig } from '@kailoongos/contracts/agentTypes'
+import type { ToolExecutor } from '@kailoongos/contracts/toolExecutor'
 import {
   detectGitRepo,
   fetchGitDiff,
@@ -20,7 +20,7 @@ import {
   type GitDiffScope,
   type GitIntegrationState,
   type GitOperationResult,
-} from '@fluxos/tools/gitService'
+} from '@kailoongos/tools/gitService'
 import { toolFailure, type ToolDispatchOutput } from './toolDispatchResult'
 
 const GIT_TOOL_NAMES = new Set([

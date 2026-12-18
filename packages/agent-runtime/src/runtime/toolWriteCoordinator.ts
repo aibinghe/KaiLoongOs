@@ -1,9 +1,9 @@
 import { realpathSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
-import type { AgentTool, ToolCall } from '@fluxos/contracts/agentTypes'
-import { parseApplyPatch } from '@fluxos/tools/applyPatch'
-import { listOwnedBackgroundCommands } from '@fluxos/tools/backgroundCommandOwnership'
-import { analyzeShellCommandSecurity } from '@fluxos/tools/shellSecurity'
+import type { AgentTool, ToolCall } from '@kailoongos/contracts/agentTypes'
+import { parseApplyPatch } from '@kailoongos/tools/applyPatch'
+import { listOwnedBackgroundCommands } from '@kailoongos/tools/backgroundCommandOwnership'
+import { analyzeShellCommandSecurity } from '@kailoongos/tools/shellSecurity'
 
 export const DEFAULT_TOOL_WRITE_LOCK_TIMEOUT_MS = 30_000
 

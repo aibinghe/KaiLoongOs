@@ -1,4 +1,4 @@
-import type { ContextPolicyMode } from '@fluxos/contracts/agentTypes'
+import type { ContextPolicyMode } from '@kailoongos/contracts/agentTypes'
 
 export interface ContextPolicyProfile {
   mode: ContextPolicyMode
@@ -53,7 +53,7 @@ export function autoCompactThreshold(contextWindow: number, maxOutputTokens: num
 }
 
 /**
- * Threshold where FluxOS speculatively precomputes a continuation handoff in
+ * Threshold where KaiLoongOs speculatively precomputes a continuation handoff in
  * the background while the provider's prompt cache is still warm, holding the
  * precomputed artifact in memory without mutating the live message prefix until
  * autoCompactThreshold is actually crossed.

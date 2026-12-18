@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import type { AgentTurn } from '@fluxos/contracts/agentTypes'
+import type { AgentTurn } from '@kailoongos/contracts/agentTypes'
 
 export const WORLD_STATE_SECTION_KEYS = [
   'workspace_env',

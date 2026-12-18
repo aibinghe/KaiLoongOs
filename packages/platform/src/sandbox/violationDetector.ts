@@ -200,8 +200,8 @@ interface StderrViolationRule {
 
 const STDERR_VIOLATION_RULES: readonly StderrViolationRule[] = [
   {
-    // 1. FluxOs Sandbox Network Proxy explicit block line
-    pattern: /Connection blocked by FluxOs OS sandbox network policy:\s*([^\r\n]+)/i,
+    // 1. KaiLoongOs Sandbox Network Proxy explicit block line
+    pattern: /Connection blocked by KaiLoongOs OS sandbox network policy:\s*([^\r\n]+)/i,
     extract: match => {
       const detail = match[1] || ''
       const domainMatch = /Domain\s+"([^"]+)"/i.exec(detail)

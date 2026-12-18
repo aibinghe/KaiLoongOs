@@ -1,9 +1,9 @@
-import type { AgentAttachment, AgentCapabilitySelection, AgentMode, AgentTurn, ApprovalPolicy, ModelRequestRecord, ToolCall, ToolResult } from '@fluxos/contracts/agentTypes'
-import type { ContextCompactionState, ContextSegment } from '@fluxos/contracts/stateTypes'
-import type { ContextReservoirEntry } from '@fluxos/contracts/stateTypes'
-import type { WorkExecutionSnapshot } from '@fluxos/contracts/workExecutionTypes'
-import type { ModelSurfaceSnapshotPlacement, ModelSurfaceState } from '@fluxos/contracts/modelSurfaceTypes'
-import type { WorkflowInstanceState } from '@fluxos/contracts/workflowSurfaceTypes'
+import type { AgentAttachment, AgentCapabilitySelection, AgentMode, AgentTurn, ApprovalPolicy, ModelRequestRecord, ToolCall, ToolResult } from '@kailoongos/contracts/agentTypes'
+import type { ContextCompactionState, ContextSegment } from '@kailoongos/contracts/stateTypes'
+import type { ContextReservoirEntry } from '@kailoongos/contracts/stateTypes'
+import type { WorkExecutionSnapshot } from '@kailoongos/contracts/workExecutionTypes'
+import type { ModelSurfaceSnapshotPlacement, ModelSurfaceState } from '@kailoongos/contracts/modelSurfaceTypes'
+import type { WorkflowInstanceState } from '@kailoongos/contracts/workflowSurfaceTypes'
 import type { AnyConversationEvent } from '../events/index'
 
 export interface ConversationMeta {

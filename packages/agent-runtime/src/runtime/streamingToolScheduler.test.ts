@@ -2,11 +2,11 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { NodeToolExecutor } from '@fluxos/tools/nodeToolExecutor'
+import { NodeToolExecutor } from '@kailoongos/tools/nodeToolExecutor'
 import { AgentEngine, type AgentEventType } from '../agentEngine'
 import { DefaultAgentStateProvider } from './stateProvider'
 import { StreamingToolScheduler } from './streamingToolScheduler'
-import { getToolByName } from '@fluxos/tools/toolRegistry'
+import { getToolByName } from '@kailoongos/tools/toolRegistry'
 
 const tempDirs: string[] = []
 const engines: AgentEngine[] = []

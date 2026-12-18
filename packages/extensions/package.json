@@ -1,5 +1,5 @@
 {
-  "name": "@fluxos/extensions",
+  "name": "@kailoongos/extensions",
   "version": "1.0.1",
   "description": "MCP, Skills, local plugins and work packs",
   "type": "module",
@@ -86,8 +86,8 @@
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.30.0",
-    "@fluxos/contracts": "*",
-    "@fluxos/platform": "*"
+    "@kailoongos/contracts": "*",
+    "@kailoongos/platform": "*"
   },
   "fluxagent": {
     "runtimeAssets": [

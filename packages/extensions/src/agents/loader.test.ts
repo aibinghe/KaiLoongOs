@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { configureActiveProfilePaths } from '@fluxos/platform/profilePaths'
+import { configureActiveProfilePaths } from '@kailoongos/platform/profilePaths'
 import { afterEach, describe, expect, it } from 'vitest'
 import {
   DEFAULT_SUB_AGENT_MAX_TURNS,

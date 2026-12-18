@@ -40,7 +40,7 @@ class ContextBudgetWorker {
   }
 
   private start(): Worker {
-    const workerPath = createRequire(import.meta.url).resolve('@fluxos/models/contextBudgetWorker')
+    const workerPath = createRequire(import.meta.url).resolve('@kailoongos/models/contextBudgetWorker')
     const worker = new Worker(workerPath)
     this.currentWorker = worker
     const fail = (error: string) => {

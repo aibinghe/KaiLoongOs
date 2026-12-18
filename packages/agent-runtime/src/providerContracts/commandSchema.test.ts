@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import { validateSchemaValue } from '@fluxos/platform/schemaValidation'
-import { validateToolArgs, getToolsForMode } from '@fluxos/tools/toolRegistry'
-import { toolsToAnthropicFormat, toolsToOpenAIFormat } from '@fluxos/models/toolSchemas'
+import { validateSchemaValue } from '@kailoongos/platform/schemaValidation'
+import { validateToolArgs, getToolsForMode } from '@kailoongos/tools/toolRegistry'
+import { toolsToAnthropicFormat, toolsToOpenAIFormat } from '@kailoongos/models/toolSchemas'
 
 type Schema = Record<string, unknown> & { properties: Record<string, Record<string, unknown>>; required: string[] }
 const openai = (strict: boolean) => (toolsToOpenAIFormat(getToolsForMode('vibe'), { strict }) as Array<{ function: { name: string; parameters: Schema } }>)

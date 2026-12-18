@@ -1,5 +1,5 @@
-import { countContextTextTokens } from '@fluxos/models/contextBudgetTokens'
-import { MODEL_MESSAGE_TOKEN_OVERHEAD } from '@fluxos/models/tokenCounter'
+import { countContextTextTokens } from '@kailoongos/models/contextBudgetTokens'
+import { MODEL_MESSAGE_TOKEN_OVERHEAD } from '@kailoongos/models/tokenCounter'
 
 export { countContextTextTokens }
 

@@ -2,26 +2,26 @@ import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { constants as osConstants, setPriority, tmpdir } from 'node:os'
 import { join } from 'node:path'
-import type { CapabilityProfile } from '@fluxos/contracts/agentTypes'
-import type { RuntimeTask, RuntimeTaskPresentation } from '@fluxos/contracts/runtimeTaskTypes'
-import type { SandboxConfig } from '@fluxos/contracts/sandboxTypes'
+import type { CapabilityProfile } from '@kailoongos/contracts/agentTypes'
+import type { RuntimeTask, RuntimeTaskPresentation } from '@kailoongos/contracts/runtimeTaskTypes'
+import type { SandboxConfig } from '@kailoongos/contracts/sandboxTypes'
 import type {
   TerminalBufferResult,
   TerminalOutputChunk,
   TerminalSessionInfo,
   TerminalStartCommandResult,
-} from '@fluxos/contracts/terminalTypes'
+} from '@kailoongos/contracts/terminalTypes'
 import type {
   CommandOutput,
   Result,
   RunCommandOptions,
   StartBackgroundCommandOptions,
   ToolExecutor,
-} from '@fluxos/contracts/toolExecutor'
-import { toolRecovery } from '@fluxos/contracts/toolResultData'
-import { buildSanitizedChildEnv } from '@fluxos/platform/envScrubber'
-import { createProcessTerminator, getChildProcessSpawnOptions, getDefaultShellSpec, type ProcessTerminationReceipt } from '@fluxos/platform/process'
-import { type SandboxManager, SandboxPolicyViolationError, SandboxUnavailableError } from '@fluxos/platform/sandbox'
+} from '@kailoongos/contracts/toolExecutor'
+import { toolRecovery } from '@kailoongos/contracts/toolResultData'
+import { buildSanitizedChildEnv } from '@kailoongos/platform/envScrubber'
+import { createProcessTerminator, getChildProcessSpawnOptions, getDefaultShellSpec, type ProcessTerminationReceipt } from '@kailoongos/platform/process'
+import { type SandboxManager, SandboxPolicyViolationError, SandboxUnavailableError } from '@kailoongos/platform/sandbox'
 import { recordBackgroundCommand } from '../backgroundCommandOwnership'
 import { type CapabilityBoundary, CapabilityViolationError, type FilesystemAccess } from '../capabilityBoundary'
 import type { CodeNavigationService } from '../codeNavigation'

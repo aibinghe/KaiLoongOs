@@ -11,21 +11,21 @@ import {
   type CapabilityProfile,
   type NativeReasoningConfig,
   type ReasoningEffort,
-} from '@fluxos/contracts/agentTypes'
+} from '@kailoongos/contracts/agentTypes'
 import {
   DEFAULT_SANDBOX_CONFIG,
   normalizeSandboxConfig,
   normalizeSandboxNetworkMode,
-} from '@fluxos/contracts/sandboxTypes'
+} from '@kailoongos/contracts/sandboxTypes'
 import {
   quarantineCorruptFileSync,
   withFileLockSync,
-} from '@fluxos/platform/fileIO'
-import { readModelConfiguration, writeModelConfiguration, recoverModelConfiguration } from '@fluxos/platform/modelConfigurationStorage'
-import { getActiveProfilePaths } from '@fluxos/platform/profilePaths'
+} from '@kailoongos/platform/fileIO'
+import { readModelConfiguration, writeModelConfiguration, recoverModelConfiguration } from '@kailoongos/platform/modelConfigurationStorage'
+import { getActiveProfilePaths } from '@kailoongos/platform/profilePaths'
 
-import type { FluxAgentConfig, ModelPreset, ModelMetadataSource, ModelCapabilities, FluxAgentProvider, FluxAgentConfigKey, FluxAgentApiConfigProfile } from '@fluxos/contracts/modelConfigTypes'
-export type { FluxAgentConfig, ModelPreset, ModelMetadataSource, ModelCapabilities, FluxAgentProvider, FluxAgentConfigKey, FluxAgentApiConfigProfile } from '@fluxos/contracts/modelConfigTypes'
+import type { FluxAgentConfig, ModelPreset, ModelMetadataSource, ModelCapabilities, FluxAgentProvider, FluxAgentConfigKey, FluxAgentApiConfigProfile } from '@kailoongos/contracts/modelConfigTypes'
+export type { FluxAgentConfig, ModelPreset, ModelMetadataSource, ModelCapabilities, FluxAgentProvider, FluxAgentConfigKey, FluxAgentApiConfigProfile } from '@kailoongos/contracts/modelConfigTypes'
 
 function configDirectory(): string {
   return getActiveProfilePaths().configRoot
@@ -560,7 +560,7 @@ export async function loadConfig(): Promise<FluxAgentConfig> {
       if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('Configuration must be a JSON object')
     } catch (error) {
       const backupPath = quarantineCorruptFileSync(configFile())
-      console.warn(`FluxOs preserved an invalid configuration file at ${backupPath}: ${error instanceof Error ? error.message : String(error)}`)
+      console.warn(`KaiLoongOs preserved an invalid configuration file at ${backupPath}: ${error instanceof Error ? error.message : String(error)}`)
       const recovered = normalizeConfig({ ...DEFAULT_CONFIG, ...readModelConfiguration(configDirectory()) })
       writeConfigDocument(recovered)
       return normalizeConfig(applyApiKeyOverride(recovered))

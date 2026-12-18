@@ -6,15 +6,15 @@ import { createServer } from 'node:http'
 import { PassThrough } from 'node:stream'
 import type { ChildProcessWithoutNullStreams } from 'node:child_process'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { CommandOutput, Result } from '@fluxos/contracts/toolExecutor'
-import { commandProcessOutcome } from '@fluxos/contracts/toolResultData'
+import type { CommandOutput, Result } from '@kailoongos/contracts/toolExecutor'
+import { commandProcessOutcome } from '@kailoongos/contracts/toolResultData'
 import { NodeToolExecutor, ShellSnapshotManager } from './nodeToolExecutor'
 import { validateToolArgs } from './toolRegistry'
 import { resolveNodePtyProvider } from './ptyAdapter'
 import { listOwnedBackgroundCommands } from './backgroundCommandOwnership'
 import { RuntimeTaskManager } from './runtimeTaskManager'
 import { WebResearchService } from './webResearchService'
-import { hashText } from '@fluxos/platform/fileIO'
+import { hashText } from '@kailoongos/platform/fileIO'
 
 // The first Windows PowerShell process can exceed 15 seconds on a fresh runner.
 // Give real shell integration checks the runtime's normal 30-second deadline.
@@ -425,7 +425,7 @@ describe('NodeToolExecutor file and process lifecycle', () => {
       }) as unknown as ChildProcessWithoutNullStreams
       const runtime = executor as unknown as {
         collectProcess: (proc: ChildProcessWithoutNullStreams, timeout: number, runtimeTaskId?: string) => Promise<Result<CommandOutput>>
-        terminateProcessTree: (proc: ChildProcessWithoutNullStreams) => Promise<import('@fluxos/platform/process').ProcessTerminationReceipt>
+        terminateProcessTree: (proc: ChildProcessWithoutNullStreams) => Promise<import('@kailoongos/platform/process').ProcessTerminationReceipt>
       }
       const terminate = vi.spyOn(runtime, 'terminateProcessTree').mockResolvedValue({ status: 'unknown', scope: 'owned_group_and_observed_descendants', escalated: true, error: 'fixture never exits' })
       const runtimeTask = executor.getRuntimeTaskManager().createTask({ kind: 'shell', status: 'running' })
@@ -1415,7 +1415,7 @@ describe('NodeToolExecutor workspace & search capabilities', () => {
     await pipeExecutor.ptyKill(pipeSessionId)
 
     // 2. Real node-pty verification when node-pty is discoverable on host
-    const siblingFluxAgent = resolve(process.cwd(), '../FluxAgent')
+    const siblingFluxAgent = resolve(process.cwd(), '../KaiLoong-Harness')
     const realPtyProvider = resolveNodePtyProvider([siblingFluxAgent])
     if (!realPtyProvider || process.platform === 'win32') return
 
@@ -1590,7 +1590,7 @@ describe('NodeToolExecutor unified PTY, shell snapshot, and zero-tax execution',
   })
 
   it.skipIf(process.platform === 'win32')('captures login/interactive shell snapshot once, skips rc re-sourcing on subsequent commands, and avoids /bin/ps on fast runs', async () => withWorkspace(async ({ workspace }) => {
-    const fakeHome = makeTempDir('fluxos-exec-snap-home-')
+    const fakeHome = makeTempDir('kailoongos-exec-snap-home-')
     const rcCounter = join(fakeHome, 'rc-count.log')
     const customBin = join(fakeHome, '.custom-toolchain', 'bin')
     mkdirSync(customBin, { recursive: true })
@@ -1823,7 +1823,7 @@ describe('NodeToolExecutor unified PTY, shell snapshot, and zero-tax execution',
   }), shellTestTimeout)
 
   it('supports preferPty: true on startBackgroundCommand when node-pty is available', async () => withWorkspace(async ({ workspace }) => {
-    const siblingFluxAgent = resolve(process.cwd(), '../FluxAgent')
+    const siblingFluxAgent = resolve(process.cwd(), '../KaiLoong-Harness')
     const realPtyProvider = resolveNodePtyProvider([siblingFluxAgent])
     if (!realPtyProvider || process.platform === 'win32') return
 

@@ -1,6 +1,6 @@
 import { lstatSync, realpathSync, statSync } from 'node:fs'
 import { isAbsolute, relative, resolve, sep } from 'node:path'
-import type { AgentAttachment, AgentTurn } from '@fluxos/contracts/agentTypes'
+import type { AgentAttachment, AgentTurn } from '@kailoongos/contracts/agentTypes'
 import { isConversationV2Id } from './conversationV2Ids'
 import type { ConversationAttachmentV2 } from './conversationV2Types'
 

@@ -1,6 +1,6 @@
-import type { ToolCall, ToolResult } from '@fluxos/contracts/agentTypes'
-import { toolResultExecutionStatus } from '@fluxos/contracts/toolResultData'
-import type { OperationClaim, ToolOperationIdentity, ToolOperationStore } from '@fluxos/tools/toolOperationStore'
+import type { ToolCall, ToolResult } from '@kailoongos/contracts/agentTypes'
+import { toolResultExecutionStatus } from '@kailoongos/contracts/toolResultData'
+import type { OperationClaim, ToolOperationIdentity, ToolOperationStore } from '@kailoongos/tools/toolOperationStore'
 import { resultEffects } from './toolExecutionResult'
 import { toolCallSignature } from '../toolExecutionLedger'
 

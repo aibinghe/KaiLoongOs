@@ -1,21 +1,21 @@
 import { randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import type { AgentConfig, ToolResult } from '@fluxos/contracts/agentTypes'
+import type { AgentConfig, ToolResult } from '@kailoongos/contracts/agentTypes'
 import {
   normalizeChildName,
   type ChildCapabilityMode,
   type ChildWorkspaceIsolation,
-} from '@fluxos/contracts/childAgentTypes'
-import type { RuntimeTask } from '@fluxos/contracts/runtimeTaskTypes'
-import type { SubAgentDefinition, SubAgentResult } from '@fluxos/contracts/subAgentTypes'
-import { toolRecovery } from '@fluxos/contracts/toolResultData'
+} from '@kailoongos/contracts/childAgentTypes'
+import type { RuntimeTask } from '@kailoongos/contracts/runtimeTaskTypes'
+import type { SubAgentDefinition, SubAgentResult } from '@kailoongos/contracts/subAgentTypes'
+import { toolRecovery } from '@kailoongos/contracts/toolResultData'
 import {
   checkWorktreePatchThreeWay,
   commitWorktreeChanges,
   exportWorktreePatch,
   integrateWorktreeChanges,
   removeWorktreeDirectory,
-} from '@fluxos/platform'
+} from '@kailoongos/platform'
 import type { SubAgentBudget } from '../subAgentBudget'
 import { getAvailableAgentTypes, getSubAgentDefinition, type SubAgentRegistry } from '../subAgentRegistry'
 import type { ChildAgentController, ChildWorktreeHandle } from './childAgentController'

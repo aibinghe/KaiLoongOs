@@ -5,7 +5,7 @@ import {
   NON_INHERITABLE_ENV_PREFIXES,
   SCRUBBED_SECRET_ENV_NAMES,
   VCS_TOKEN_ENV_NAMES,
-} from '@fluxos/platform/envScrubber'
+} from '@kailoongos/platform/envScrubber'
 import type { CapabilityBoundary, FilesystemAccess } from './capabilityBoundary'
 
 export {

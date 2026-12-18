@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import stripAnsi from 'strip-ansi'
-import { REASONING_EFFORTS, type ReasoningEffort } from '@fluxos/contracts/agentTypes'
+import { REASONING_EFFORTS, type ReasoningEffort } from '@kailoongos/contracts/agentTypes'
 import {
   DEFAULT_CONTEXT_WINDOW,
   DEFAULT_MAX_TOKENS,
@@ -12,7 +12,7 @@ import {
   type ModelPreset,
   type FluxAgentConfig,
 } from './config'
-import { writeFileAtomicSync } from '@fluxos/platform/fileIO'
+import { writeFileAtomicSync } from '@kailoongos/platform/fileIO'
 import { isNonAgentUtility, looksLikeGlmModel, looksLikeKimiModel, stripCalendarDateStamps } from './modelFamily'
 import { normalizeNativeReasoningConfig } from './modelRegistry'
 import { defaultMaxTokensForModel } from './modelRequestBudget'

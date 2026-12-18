@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import type { AgentEventType } from '@fluxos/agent-runtime/agentEngine'
-import type { AgentSession, AgentTurn, ToolCall, ToolResult } from '@fluxos/contracts/agentTypes'
-import type { WorkRun } from '@fluxos/contracts/workExecutionTypes'
+import type { AgentEventType } from '@kailoongos/agent-runtime/agentEngine'
+import type { AgentSession, AgentTurn, ToolCall, ToolResult } from '@kailoongos/contracts/agentTypes'
+import type { WorkRun } from '@kailoongos/contracts/workExecutionTypes'
 import { ConversationEventLog } from './conversationEventLog'
 import { ConversationEventNormalizer } from './conversationEventNormalizer'
 

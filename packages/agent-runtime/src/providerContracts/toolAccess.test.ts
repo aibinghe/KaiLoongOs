@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { getToolsForMode } from '@fluxos/tools/toolRegistry'
-import { toolsToAnthropicFormat, toolsToOpenAIFormat } from '@fluxos/models/toolSchemas'
+import { getToolsForMode } from '@kailoongos/tools/toolRegistry'
+import { toolsToAnthropicFormat, toolsToOpenAIFormat } from '@kailoongos/models/toolSchemas'
 
 describe('declared tool catalog contracts', () => {
   it('preserves the legitimate vibe tool surface across protocol adapters', () => {

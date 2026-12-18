@@ -1,4 +1,4 @@
-# @fluxos/tools
+# @kailoongos/tools
 
 `ToolOperationStore` persists exclusive invocation intents and immutable settlement summaries without raw arguments or outputs. It rejects unresolved or previously settled identities; it does not deduplicate independent requests or promise global exactly-once effects. See [operation receipt architecture](../../docs/architecture/tool-operation-receipts.md).
 

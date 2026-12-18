@@ -1,8 +1,8 @@
 import { statSync } from 'node:fs'
 import { basename, dirname, isAbsolute, relative, resolve, sep } from 'node:path'
 import { Minimatch } from 'minimatch'
-import type { Result, SearchContentHit, SearchContentOptions, SearchContentPage, SearchFilesOptions, SearchFilesPage, SearchIncompleteReason } from '@fluxos/contracts/toolExecutor'
-import { matchesDenyReadGlob } from '@fluxos/platform/sandbox'
+import type { Result, SearchContentHit, SearchContentOptions, SearchContentPage, SearchFilesOptions, SearchFilesPage, SearchIncompleteReason } from '@kailoongos/contracts/toolExecutor'
+import { matchesDenyReadGlob } from '@kailoongos/platform/sandbox'
 
 import { SearchError, SearchSnapshotStore, searchFailure, type SearchCacheLimits } from './searchSnapshotStore'
 import { createSearchCapture, type SearchCaptureBackend } from './workspaceSearchCapture'

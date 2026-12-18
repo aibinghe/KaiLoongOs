@@ -2,9 +2,9 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { configureActiveProfilePaths, defaultActiveProfilePaths } from '@fluxos/platform/profilePaths'
-import { saveConfig, createEmptyConfig } from '@fluxos/models/config'
-import { NodeToolExecutor } from '@fluxos/tools/nodeToolExecutor'
+import { configureActiveProfilePaths, defaultActiveProfilePaths } from '@kailoongos/platform/profilePaths'
+import { saveConfig, createEmptyConfig } from '@kailoongos/models/config'
+import { NodeToolExecutor } from '@kailoongos/tools/nodeToolExecutor'
 import * as agentRuntimeModule from './runtime/agentRuntime'
 import {
   extractApprovalSiteKey,
@@ -31,7 +31,7 @@ interface MockStreamReply {
   beforeComplete?: (signal?: AbortSignal) => Promise<void>
 }
 
-describe('FluxOs Programmable SDK', () => {
+describe('KaiLoongOs Programmable SDK', () => {
   let scratchDir: string
   let workspaceDir: string
   let storageDir: string
@@ -103,7 +103,7 @@ describe('FluxOs Programmable SDK', () => {
   }
 
   beforeEach(() => {
-    scratchDir = mkdtempSync(join(tmpdir(), 'fluxos-sdk-test-'))
+    scratchDir = mkdtempSync(join(tmpdir(), 'kailoongos-sdk-test-'))
     workspaceDir = join(scratchDir, 'workspace')
     storageDir = join(scratchDir, 'runtime-storage')
     profileRoot = join(scratchDir, 'profile')
@@ -166,7 +166,7 @@ describe('FluxOs Programmable SDK', () => {
 
     queuedReplies.push({
       thinking: 'Analyzing repository layout...',
-      text: ' FluxOs SDK streaming works!',
+      text: ' KaiLoongOs SDK streaming works!',
       promptTokens: 150,
       completionTokens: 25,
     })
@@ -206,19 +206,19 @@ describe('FluxOs Programmable SDK', () => {
       .filter((ev): ev is Extract<FluxSdkEvent, { type: 'text_delta' }> => ev.type === 'text_delta')
       .map(ev => ev.delta)
       .join('')
-    expect(streamedText).toContain('FluxOs SDK streaming works!')
+    expect(streamedText).toContain('KaiLoongOs SDK streaming works!')
 
     const resultEvent = events.at(-1)
     expect(resultEvent).toMatchObject({
       type: 'result',
       sessionId: initSessionId,
-      text: 'FluxOs SDK streaming works!',
+      text: 'KaiLoongOs SDK streaming works!',
       structuredOutput: undefined,
       turns: 1,
     })
     expect(returnValue).toMatchObject({
       sessionId: initSessionId,
-      text: 'FluxOs SDK streaming works!',
+      text: 'KaiLoongOs SDK streaming works!',
       turns: 1,
     })
     expect(returnValue!.usage.input).toBeGreaterThan(0)

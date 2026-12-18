@@ -1,9 +1,9 @@
 import { createHash } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
-import type { AgentEngine, AgentEventType } from '@fluxos/agent-runtime/agentEngine'
-import type { FluxAgentConfig } from '@fluxos/models/config'
-import { mergeModelRequest, summarizeModelRequests, type ModelUsageSummary } from '@fluxos/contracts/modelUsage'
-import type { AgentTurn, ModelRequestRecord } from '@fluxos/contracts/agentTypes'
+import type { AgentEngine, AgentEventType } from '@kailoongos/agent-runtime/agentEngine'
+import type { FluxAgentConfig } from '@kailoongos/models/config'
+import { mergeModelRequest, summarizeModelRequests, type ModelUsageSummary } from '@kailoongos/contracts/modelUsage'
+import type { AgentTurn, ModelRequestRecord } from '@kailoongos/contracts/agentTypes'
 import type { AnyConversationEvent } from '../events/index'
 import type {
   ConversationDraftState,
@@ -13,8 +13,8 @@ import type {
   ConversationQueuedInput,
   PersistedConversation,
 } from './types'
-import type { ContextSegment } from '@fluxos/contracts/stateTypes'
-import type { WorkflowInstanceState } from '@fluxos/contracts/workflowSurfaceTypes'
+import type { ContextSegment } from '@kailoongos/contracts/stateTypes'
+import type { WorkflowInstanceState } from '@kailoongos/contracts/workflowSurfaceTypes'
 import {
   deleteConversation,
   deleteConversationAsync,
@@ -28,11 +28,11 @@ import {
 } from './store'
 import { ConversationCatalog } from './conversationCatalog'
 import { ConversationJournalWriter, type ConversationJournalWriterStats, type JournalDurability } from './journalWriter'
-import { SessionRegistry } from '@fluxos/agent-runtime/runtime/sessionRegistry'
+import { SessionRegistry } from '@kailoongos/agent-runtime/runtime/sessionRegistry'
 import { writeConversationRecoveryBundle } from './recoveryExport'
 import { ConversationInteractionStoreV2 } from './conversationInteractionStoreV2'
 import { ConversationRuntimeRepositoryV2, type CanonicalConversationContext } from './conversationRuntimeRepositoryV2'
-import { generatedConversationTitle, normalizeConversationTitleText } from '@fluxos/presentation/conversationTitle'
+import { generatedConversationTitle, normalizeConversationTitleText } from '@kailoongos/presentation/conversationTitle'
 
 export type ConversationPersistenceStatusHandler = (error: Error | null) => void
 

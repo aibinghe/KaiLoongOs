@@ -1,9 +1,9 @@
 import { createServer, type ServerResponse } from 'node:http'
 import { once } from 'node:events'
 import { describe, expect, it, vi } from 'vitest'
-import type { AgentTurn } from '@fluxos/contracts/agentTypes'
-import type { ModelProtocol } from '@fluxos/models/modelProtocol'
-import { NodeToolExecutor } from '@fluxos/tools/nodeToolExecutor'
+import type { AgentTurn } from '@kailoongos/contracts/agentTypes'
+import type { ModelProtocol } from '@kailoongos/models/modelProtocol'
+import { NodeToolExecutor } from '@kailoongos/tools/nodeToolExecutor'
 import { AgentEngine } from '../agentEngine'
 import { DefaultAgentStateProvider } from '../runtime/stateProvider'
 

@@ -1,7 +1,7 @@
-import type { AgentAttachment, AgentMode, AgentTurn, ApprovalPolicy, ModelRequestRecord, ToolCall, ToolResult } from '@fluxos/contracts/agentTypes'
-import type { ContextCompactionState, ContextSegment } from '@fluxos/contracts/stateTypes'
-import type { ResponseMode, WorkExecutionSegment } from '@fluxos/contracts/workExecutionTypes'
-import type { ModelSurfaceSnapshotAnchor, ModelSurfaceSnapshotPlacement, ModelSurfaceSnapshotUpdate } from '@fluxos/contracts/modelSurfaceTypes'
+import type { AgentAttachment, AgentMode, AgentTurn, ApprovalPolicy, ModelRequestRecord, ToolCall, ToolResult } from '@kailoongos/contracts/agentTypes'
+import type { ContextCompactionState, ContextSegment } from '@kailoongos/contracts/stateTypes'
+import type { ResponseMode, WorkExecutionSegment } from '@kailoongos/contracts/workExecutionTypes'
+import type { ModelSurfaceSnapshotAnchor, ModelSurfaceSnapshotPlacement, ModelSurfaceSnapshotUpdate } from '@kailoongos/contracts/modelSurfaceTypes'
 
 export const CONVERSATION_DATA_SCHEMA_VERSION = 2 as const
 export const CONVERSATION_ITEM_SCHEMA_VERSION = 1 as const

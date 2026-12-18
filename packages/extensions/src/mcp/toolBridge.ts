@@ -1,7 +1,7 @@
-import type { AgentAttachment, AgentTool, ToolParameter } from '@fluxos/contracts/agentTypes'
+import type { AgentAttachment, AgentTool, ToolParameter } from '@kailoongos/contracts/agentTypes'
 import type { McpClient } from './client'
 import type { McpToolCallOptions, McpToolInfo } from './types'
-import { validateSchemaValue } from '@fluxos/platform/schemaValidation'
+import { validateSchemaValue } from '@kailoongos/platform/schemaValidation'
 
 export const LIST_MCP_RESOURCES_TOOL_NAME = 'list_mcp_resources'
 export const READ_MCP_RESOURCE_TOOL_NAME = 'read_mcp_resource'

@@ -2,7 +2,7 @@
 // Browser-safe Personal Agent contracts (Sentinel 5-tier permissions, 3-layer
 // execution transparency, generative UI cards, lightweight reactions,
 // behavioral rules, and taught skill routines).
-// Zero Node built-in imports allowed in @fluxos/contracts.
+// Zero Node built-in imports allowed in @kailoongos/contracts.
 // ============================================================================
 
 export type SentinelGrantScope =

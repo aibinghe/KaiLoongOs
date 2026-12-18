@@ -1,5 +1,5 @@
-import type { AgentTurn } from '@fluxos/contracts/agentTypes'
-import type { ContextCompactionState, ContextReservoirEntry, ContextSegment } from '@fluxos/contracts/stateTypes'
+import type { AgentTurn } from '@kailoongos/contracts/agentTypes'
+import type { ContextCompactionState, ContextReservoirEntry, ContextSegment } from '@kailoongos/contracts/stateTypes'
 import { normalizeConversationV2Id, stableConversationV2Id } from './conversationV2Ids'
 import type { ConversationContextCheckpointV2, ConversationItemV2 } from './conversationV2Types'
 

@@ -452,7 +452,7 @@ export function compileGlobRegex(pattern: string, options: CompileGlobRegexOptio
 
 /**
  * Evaluates whether `filePath` matches a `denyRead` glob pattern using the canonical
- * shared glob semantics across `@fluxos/platform` and `@fluxos/tools`.
+ * shared glob semantics across `@kailoongos/platform` and `@kailoongos/tools`.
  */
 export function matchesDenyReadGlob(
   filePath: string,

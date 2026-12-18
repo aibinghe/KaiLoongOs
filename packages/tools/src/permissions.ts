@@ -1,6 +1,6 @@
-import type { ApprovalPolicy, CapabilityProfile } from '@fluxos/contracts/agentTypes'
-import { canExecuteUnsandboxed, DEFAULT_SANDBOX_CONFIG, normalizeSandboxConfig } from '@fluxos/contracts/sandboxTypes'
-import type { ToolPermissionContext } from '@fluxos/contracts/toolAccess'
+import type { ApprovalPolicy, CapabilityProfile } from '@kailoongos/contracts/agentTypes'
+import { canExecuteUnsandboxed, DEFAULT_SANDBOX_CONFIG, normalizeSandboxConfig } from '@kailoongos/contracts/sandboxTypes'
+import type { ToolPermissionContext } from '@kailoongos/contracts/toolAccess'
 import type {
   ExecPolicyCommandRule,
   ExecPolicyDiagnostic,
@@ -8,8 +8,8 @@ import type {
   ExecPolicyScope,
   PermissionCheckResult,
   PermissionRule,
-} from '@fluxos/contracts/toolTypes'
-import { hasDangerousExecEnvOverride } from '@fluxos/platform/envScrubber'
+} from '@kailoongos/contracts/toolTypes'
+import { hasDangerousExecEnvOverride } from '@kailoongos/platform/envScrubber'
 import { createHash } from 'node:crypto'
 import {
   defaultUserExecPolicyPath,

@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { codePluginHostUnavailableReason, PluginHostProcess } from './pluginHost'
-import type { PluginPermission } from '@fluxos/contracts/pluginTypes'
+import type { PluginPermission } from '@kailoongos/contracts/pluginTypes'
 
 const directories: string[] = []
 afterEach(() => { for (const directory of directories.splice(0)) rmSync(directory, { recursive: true, force: true }) })

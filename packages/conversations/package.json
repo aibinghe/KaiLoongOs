@@ -1,5 +1,5 @@
 {
-  "name": "@fluxos/conversations",
+  "name": "@kailoongos/conversations",
   "version": "1.0.1",
   "description": "Conversation event log, persistence, recovery and privacy",
   "type": "module",
@@ -121,10 +121,10 @@
     "node": ">=22.12.0"
   },
   "dependencies": {
-    "@fluxos/agent-runtime": "*",
-    "@fluxos/contracts": "*",
-    "@fluxos/models": "*",
-    "@fluxos/platform": "*",
-    "@fluxos/presentation": "*"
+    "@kailoongos/agent-runtime": "*",
+    "@kailoongos/contracts": "*",
+    "@kailoongos/models": "*",
+    "@kailoongos/platform": "*",
+    "@kailoongos/presentation": "*"
   }
 }

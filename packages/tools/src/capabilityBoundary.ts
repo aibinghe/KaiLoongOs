@@ -1,9 +1,9 @@
 import { createHash } from 'node:crypto'
 import { existsSync, lstatSync, readlinkSync, realpathSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join, parse, relative, resolve, sep } from 'node:path'
-import type { CapabilityProfile } from '@fluxos/contracts/agentTypes'
-import type { SandboxConfig } from '@fluxos/contracts/sandboxTypes'
-import { getActiveProfilePaths } from '@fluxos/platform/profilePaths'
+import type { CapabilityProfile } from '@kailoongos/contracts/agentTypes'
+import type { SandboxConfig } from '@kailoongos/contracts/sandboxTypes'
+import { getActiveProfilePaths } from '@kailoongos/platform/profilePaths'
 import {
   computeDefaultDenyReadPaths,
   detectSandboxRuntimeStatus,
@@ -13,7 +13,7 @@ import {
   PROTECTED_METADATA_DIR_NAMES,
   PROTECTED_METADATA_FILE_NAMES,
   resolveGitdirFromDotGitFile,
-} from '@fluxos/platform/sandbox'
+} from '@kailoongos/platform/sandbox'
 import { analyzeShellCommandSecurity } from './shellSecurity'
 
 const PROTECTED_DIRS_LOWER = new Set(PROTECTED_METADATA_DIR_NAMES.map(name => name.toLowerCase()))

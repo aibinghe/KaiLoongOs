@@ -14,7 +14,7 @@ function makeTempDir(prefix: string): string {
 
 describe('ptyAdapter hardening', () => {
   it.skipIf(process.platform === 'win32')('self-heals missing execute bit on darwin spawn-helper binaries including app.asar.unpacked siblings', () => {
-    const root = makeTempDir('fluxos-pty-helper-')
+    const root = makeTempDir('kailoongos-pty-helper-')
     try {
       const asarNodePty = join(root, 'app.asar', 'node_modules', 'node-pty')
       const unpackedNodePty = join(root, 'app.asar.unpacked', 'node_modules', 'node-pty')
@@ -54,7 +54,7 @@ describe('ptyAdapter hardening', () => {
   })
 
   it('uses PtyProvider when preferPty is true and falls back cleanly to pipe if provider throws or is null', async () => {
-    const workspace = makeTempDir('fluxos-pty-fallback-')
+    const workspace = makeTempDir('kailoongos-pty-fallback-')
     try {
       const brokenProvider: PtyProvider = {
         spawn() {

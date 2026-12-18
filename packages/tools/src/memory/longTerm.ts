@@ -2,8 +2,8 @@ import { createHash, randomUUID } from 'node:crypto'
 import { mkdirSync, readFileSync } from 'node:fs'
 import { sanitizeMemoryText } from './sanitizer'
 import { join } from 'node:path'
-import { withFileLockSync, writeFileAtomicSync } from '@fluxos/platform/fileIO'
-import type { Memory, MemoryEvidence, MemoryHistoryHit, MemoryHistorySource, MemoryPolicy, MemoryMaintenanceStatus, MemoryUpdateRequest } from '@fluxos/contracts/memoryTypes'
+import { withFileLockSync, writeFileAtomicSync } from '@kailoongos/platform/fileIO'
+import type { Memory, MemoryEvidence, MemoryHistoryHit, MemoryHistorySource, MemoryPolicy, MemoryMaintenanceStatus, MemoryUpdateRequest } from '@kailoongos/contracts/memoryTypes'
 
 export const DEFAULT_MEMORY_POLICY: MemoryPolicy = {
   referenceHistory: true, crossProjectHistory: false, backgroundConsolidation: true,

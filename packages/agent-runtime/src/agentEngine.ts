@@ -13,24 +13,24 @@ import type {
   TokenUsage,
   ToolCall,
   ToolResult,
-} from '@fluxos/contracts/agentTypes'
-import { generateSessionId, generateTurnId } from '@fluxos/contracts/agentTypes'
-import type { ChildAgentSnapshot } from '@fluxos/contracts/childAgentTypes'
-import type { HookEventName } from '@fluxos/contracts/hookTypes'
+} from '@kailoongos/contracts/agentTypes'
+import { generateSessionId, generateTurnId } from '@kailoongos/contracts/agentTypes'
+import type { ChildAgentSnapshot } from '@kailoongos/contracts/childAgentTypes'
+import type { HookEventName } from '@kailoongos/contracts/hookTypes'
 import type {
   ModelSurfaceSnapshotPlacement,
   ModelSurfaceSnapshotUpdate,
   ModelSurfaceState,
-} from '@fluxos/contracts/modelSurfaceTypes'
-import type { RuntimeTask, RuntimeTaskEvent } from '@fluxos/contracts/runtimeTaskTypes'
-import { normalizeSandboxConfig } from '@fluxos/contracts/sandboxTypes'
+} from '@kailoongos/contracts/modelSurfaceTypes'
+import type { RuntimeTask, RuntimeTaskEvent } from '@kailoongos/contracts/runtimeTaskTypes'
+import { normalizeSandboxConfig } from '@kailoongos/contracts/sandboxTypes'
 import type {
   ForkSessionOptionsV3,
   ForkSessionResultV3,
   SessionLineageV3,
   SessionTreeBridge,
   SessionTreeSnapshotV3,
-} from '@fluxos/contracts/sessionTreeTypes'
+} from '@kailoongos/contracts/sessionTreeTypes'
 import type {
   AgentStateProvider,
   APIConfig,
@@ -41,30 +41,30 @@ import type {
   ContextHandoffFacts,
   ContextReservoirEntry,
   ContextSegment,
-} from '@fluxos/contracts/stateTypes'
-import type { SubAgentDefinition, SubAgentEvent } from '@fluxos/contracts/subAgentTypes'
-import type { TerminalSessionInfo } from '@fluxos/contracts/terminalTypes'
-import type { RequestOptions, Result, ToolExecutor } from '@fluxos/contracts/toolExecutor'
-import { toolInvocationKey, toolResultExecutionStatus } from '@fluxos/contracts/toolResultData'
-import type { WorkExecutionSnapshot, WorkStepControlAction } from '@fluxos/contracts/workExecutionTypes'
+} from '@kailoongos/contracts/stateTypes'
+import type { SubAgentDefinition, SubAgentEvent } from '@kailoongos/contracts/subAgentTypes'
+import type { TerminalSessionInfo } from '@kailoongos/contracts/terminalTypes'
+import type { RequestOptions, Result, ToolExecutor } from '@kailoongos/contracts/toolExecutor'
+import { toolInvocationKey, toolResultExecutionStatus } from '@kailoongos/contracts/toolResultData'
+import type { WorkExecutionSnapshot, WorkStepControlAction } from '@kailoongos/contracts/workExecutionTypes'
 import type {
   WorkflowCheckpointSpec,
   WorkflowProgressUpdate,
   WorkflowRunContract,
   WorkflowSurfaceSpec,
-} from '@fluxos/contracts/workflowSurfaceTypes'
-import type { HookEngine } from '@fluxos/extensions/hooks/hookEngine'
-import type { McpClient } from '@fluxos/extensions/mcp/client'
-import { getMcpAgentTools } from '@fluxos/extensions/mcp/toolBridge'
-import type { ModelProtocol } from '@fluxos/models/modelProtocol'
-import { ModelSurface } from '@fluxos/models/modelSurface'
-import { presentRequestError } from '@fluxos/presentation/requestErrorPresentation'
-import { RuntimeTaskManager } from '@fluxos/tools/runtimeTaskManager'
-import type { GitDiffScope, GitIntegrationState, GitOperationResult } from '@fluxos/tools/gitService'
-import { createDefaultPipeline, type PermissionPipeline } from '@fluxos/tools/permissions'
-import { normalizeBuiltInToolArguments } from '@fluxos/tools/toolArgumentNormalization'
-import type { ToolOperationStore } from '@fluxos/tools/toolOperationStore'
-import { getToolByName, getToolsForMode } from '@fluxos/tools/toolRegistry'
+} from '@kailoongos/contracts/workflowSurfaceTypes'
+import type { HookEngine } from '@kailoongos/extensions/hooks/hookEngine'
+import type { McpClient } from '@kailoongos/extensions/mcp/client'
+import { getMcpAgentTools } from '@kailoongos/extensions/mcp/toolBridge'
+import type { ModelProtocol } from '@kailoongos/models/modelProtocol'
+import { ModelSurface } from '@kailoongos/models/modelSurface'
+import { presentRequestError } from '@kailoongos/presentation/requestErrorPresentation'
+import { RuntimeTaskManager } from '@kailoongos/tools/runtimeTaskManager'
+import type { GitDiffScope, GitIntegrationState, GitOperationResult } from '@kailoongos/tools/gitService'
+import { createDefaultPipeline, type PermissionPipeline } from '@kailoongos/tools/permissions'
+import { normalizeBuiltInToolArguments } from '@kailoongos/tools/toolArgumentNormalization'
+import type { ToolOperationStore } from '@kailoongos/tools/toolOperationStore'
+import { getToolByName, getToolsForMode } from '@kailoongos/tools/toolRegistry'
 import { formatIncompleteChildNotice } from './agentJoinCoordinator'
 import { AgentOrchestrator } from './agentOrchestrator'
 import { CacheMonitor, type CacheBreakResult } from './cacheMonitor'
@@ -90,7 +90,7 @@ import { SubAgentTaskManager } from './runtime/subAgentTaskManager'
 import { ToolCallLifecycle } from './runtime/toolCallLifecycle'
 import type { ToolDispatchOutput } from './runtime/toolDispatchResult'
 import { ToolExecutionCoordinator } from './runtime/toolExecutionCoordinator'
-import { getFluxOsSpillRoot, ToolOutputStore } from './runtime/toolOutputStore'
+import { getKaiLoongOsSpillRoot, ToolOutputStore } from './runtime/toolOutputStore'
 import { ToolPermissionAndHookGate } from './runtime/toolPermissionAndHookGate'
 import type {
   RuntimeFilesystemRewindReceipt,
@@ -113,13 +113,13 @@ import { WorkExecutionTracker } from './workExecutionTracker'
 export {
   extractResponsesReasoningEventDelta,
   extractResponsesReasoningSummary,
-} from '@fluxos/models/modelStream'
+} from '@kailoongos/models/modelStream'
 export {
   appendRuntimeContextToLatestUserMessage,
   normalizeAnthropicToolMessages,
-} from '@fluxos/models/modelMessages'
+} from '@kailoongos/models/modelMessages'
 export { splitTurnsForCompaction } from './contextCompactionBoundary'
-export { downgradeReasoningEffort } from '@fluxos/models/requestCompatibility'
+export { downgradeReasoningEffort } from '@kailoongos/models/requestCompatibility'
 
 export function countTurnContextChars(turn: AgentTurn): number {
   let total = turn.content?.length ?? 0
@@ -286,7 +286,7 @@ export class AgentEngine {
     sourceChars: 4_000_000,
     totalChars: 16_000_000,
     ttlMs: 30 * 60_000,
-    spillRootDir: getFluxOsSpillRoot(),
+    spillRootDir: getKaiLoongOsSpillRoot(),
     enableDiskSpill: true,
   })
   private pendingColdCachePrune = false

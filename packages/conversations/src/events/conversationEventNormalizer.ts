@@ -1,6 +1,6 @@
-import type { AgentEventType } from '@fluxos/agent-runtime/agentEngine'
-import type { AgentAttachment, AgentCapabilitySelection, AgentRunState, AgentTurn, ApprovalPolicy, ThinkingTrace } from '@fluxos/contracts/agentTypes'
-import type { WorkRun, WorkActivity, WorkExecutionSnapshot, WorkExecutionUpdate } from '@fluxos/contracts/workExecutionTypes'
+import type { AgentEventType } from '@kailoongos/agent-runtime/agentEngine'
+import type { AgentAttachment, AgentCapabilitySelection, AgentRunState, AgentTurn, ApprovalPolicy, ThinkingTrace } from '@kailoongos/contracts/agentTypes'
+import type { WorkRun, WorkActivity, WorkExecutionSnapshot, WorkExecutionUpdate } from '@kailoongos/contracts/workExecutionTypes'
 import type {
   AnyAppendConversationEventInput,
   AppendConversationEventInput,
@@ -9,7 +9,7 @@ import type {
   ConversationRunOutcome,
   ConversationStepOutcome,
   ConversationStreamChannel,
-} from '@fluxos/contracts/conversationEvent'
+} from '@kailoongos/contracts/conversationEvent'
 
 export interface ConversationEventNormalizerOptions {
   now?: () => number

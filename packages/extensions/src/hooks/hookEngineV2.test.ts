@@ -4,8 +4,8 @@ import { performance } from 'node:perf_hooks'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { HookEventName, HookPayload } from '@fluxos/contracts/hookTypes'
-import { SandboxUnavailableError, type SandboxManager } from '@fluxos/platform/sandbox'
+import type { HookEventName, HookPayload } from '@kailoongos/contracts/hookTypes'
+import { SandboxUnavailableError, type SandboxManager } from '@kailoongos/platform/sandbox'
 import { McpClient } from '../mcp/client'
 import { PluginService } from '../plugins/pluginService'
 import {
@@ -21,7 +21,7 @@ import {
 const tempDirs: string[] = []
 const activeServers: HttpServer[] = []
 
-function makeTempDir(prefix = 'fluxos-hooks-v2-'): string {
+function makeTempDir(prefix = 'kailoongos-hooks-v2-'): string {
   const dir = mkdtempSync(join(tmpdir(), prefix))
   tempDirs.push(dir)
   return dir
@@ -312,7 +312,7 @@ describe('Hook Engine 2.0 verification suite', () => {
   })
 
   it('spills >2,500-token (10,000-char) additionalContext to temp log with 50/50 head+tail preview', async () => {
-    const tempRoot = makeTempDir('fluxos-spiller-')
+    const tempRoot = makeTempDir('kailoongos-spiller-')
     const spiller = new HookOutputSpiller({ tempDir: tempRoot })
 
     const shortText = 'short context under limit'
@@ -686,7 +686,7 @@ describe('Hook Engine 2.0 verification suite', () => {
   })
 
   it('prevents permanent deadlock when a timed-out command hook spawns a grandchild holding stdout open, blocks ${FLUX_WORKSPACE_DIR} shell injection, pins call_tool selectors, and guards plugin hook containment', async () => {
-    const root = makeTempDir('fluxos-hooks-hardening-')
+    const root = makeTempDir('kailoongos-hooks-hardening-')
 
     // 1. Grandchild holding inherited stdout pipe open after timeout resolves via 1,500ms fallback timer
     const deadlockEngine = new HookEngine({ globalSettingsPath: null, projectSettingsPath: null })

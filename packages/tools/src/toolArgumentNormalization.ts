@@ -2,7 +2,7 @@
 // Silent Argument Synonym Canonicalizer (`canonicalizeToolArguments`)
 // ----------------------------------------------------------------------------
 // Maps post-training RL tool argument synonyms (Claude Code, SWE-agent,
-// OpenHands, DeepSeek dsh, Codex) onto FluxOs canonical parameter names
+// OpenHands, DeepSeek dsh, Codex) onto KaiLoongOs canonical parameter names
 // non-destructively (never mutating the caller's input object).
 // ============================================================================
 

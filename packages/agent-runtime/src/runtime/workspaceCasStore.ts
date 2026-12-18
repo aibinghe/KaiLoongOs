@@ -48,7 +48,7 @@ export interface RuntimeRewindOptions {
 }
 
 /**
- * Structural contract compatible with `@fluxos/conversations`'s `WorkspaceCasHistory`
+ * Structural contract compatible with `@kailoongos/conversations`'s `WorkspaceCasHistory`
  * without introducing an upward package dependency edge from `agent-runtime` -> `conversations`.
  */
 export interface WorkspaceCasStoreLike {

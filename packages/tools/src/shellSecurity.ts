@@ -1,4 +1,4 @@
-import { hasDangerousExecEnvOverride } from '@fluxos/platform/envScrubber'
+import { hasDangerousExecEnvOverride } from '@kailoongos/platform/envScrubber'
 import {
   deobfuscateShellCommand,
   parseBashAst,

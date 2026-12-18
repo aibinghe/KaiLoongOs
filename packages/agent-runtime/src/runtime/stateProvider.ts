@@ -1,11 +1,11 @@
-import type { AgentStateProvider, APIConfig, APIModel, ContextCompactionState, ContextReservoirEntry, ContextSegment, WorkspaceInfo } from '@fluxos/contracts/stateTypes'
-import type { ModelCapabilities, FluxAgentApiConfigProfile, FluxAgentProvider } from '@fluxos/models/config'
+import type { AgentStateProvider, APIConfig, APIModel, ContextCompactionState, ContextReservoirEntry, ContextSegment, WorkspaceInfo } from '@kailoongos/contracts/stateTypes'
+import type { ModelCapabilities, FluxAgentApiConfigProfile, FluxAgentProvider } from '@kailoongos/models/config'
 import type {
   ApprovalPolicy,
   CapabilityProfile,
   NativeReasoningConfig,
-} from '@fluxos/contracts/agentTypes'
-import type { SandboxConfig } from '@fluxos/contracts/sandboxTypes'
+} from '@kailoongos/contracts/agentTypes'
+import type { SandboxConfig } from '@kailoongos/contracts/sandboxTypes'
 
 export interface AgentRuntimeConfig {
   provider: FluxAgentProvider

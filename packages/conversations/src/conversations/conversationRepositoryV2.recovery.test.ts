@@ -8,7 +8,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ConversationEventStoreV2 } from './conversationEventStoreV2'
 import { ConversationRepositoryV2 } from './conversationRepositoryV2'
 import { ConversationRuntimeRepositoryV2 } from './conversationRuntimeRepositoryV2'
-import type { AnyConversationEvent } from '@fluxos/contracts/conversationEvent'
+import type { AnyConversationEvent } from '@kailoongos/contracts/conversationEvent'
 import type { AnyAppendConversationEventV2Input, ConversationRecordV2 } from './conversationV2Types'
 
 vi.mock('node:fs', async importOriginal => {

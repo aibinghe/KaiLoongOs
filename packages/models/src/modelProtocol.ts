@@ -1,4 +1,4 @@
-import type { APIConfig } from '@fluxos/contracts/stateTypes'
+import type { APIConfig } from '@kailoongos/contracts/stateTypes'
 import {
   isDeepSeekFlashFamily,
   isDeepSeekProFamily,

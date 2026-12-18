@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { DEFAULT_SANDBOX_ALLOWED_DOMAINS, DEFAULT_SANDBOX_CONFIG, normalizeSandboxConfig } from '@fluxos/contracts/sandboxTypes'
+import { DEFAULT_SANDBOX_ALLOWED_DOMAINS, DEFAULT_SANDBOX_CONFIG, normalizeSandboxConfig } from '@kailoongos/contracts/sandboxTypes'
 import {
   buildIsolatedToolchainCacheEnv,
   compileGlobRegex,

@@ -9,10 +9,10 @@ import {
 } from 'node:fs'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
-import type { RuntimeTask, RuntimeTaskKind, RuntimeTaskStatus } from '@fluxos/contracts/runtimeTaskTypes'
-import type { SubAgentHandoffReceipt } from '@fluxos/contracts/subAgentTypes'
-import type { HookEngine } from '@fluxos/extensions/hooks/hookEngine'
-import type { RuntimeTaskManager } from '@fluxos/tools/runtimeTaskManager'
+import type { RuntimeTask, RuntimeTaskKind, RuntimeTaskStatus } from '@kailoongos/contracts/runtimeTaskTypes'
+import type { SubAgentHandoffReceipt } from '@kailoongos/contracts/subAgentTypes'
+import type { HookEngine } from '@kailoongos/extensions/hooks/hookEngine'
+import type { RuntimeTaskManager } from '@kailoongos/tools/runtimeTaskManager'
 
 import {
   SubAgentCompletionCoordinator,

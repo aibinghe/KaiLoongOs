@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import type { AgentTurn } from '@fluxos/contracts/agentTypes'
+import type { AgentTurn } from '@kailoongos/contracts/agentTypes'
 import {
   SESSION_TREE_V3_SCHEMA_VERSION,
   type ForkSessionOptionsV3,
@@ -10,8 +10,8 @@ import {
   type SessionTreeEntryV3,
   type SessionTreeProjectionV3,
   type SessionTreeSnapshotV3,
-} from '@fluxos/contracts/sessionTreeTypes'
-import type { ToolExecutor } from '@fluxos/contracts/toolExecutor'
+} from '@kailoongos/contracts/sessionTreeTypes'
+import type { ToolExecutor } from '@kailoongos/contracts/toolExecutor'
 import { AgentEngine } from './agentEngine'
 import { DefaultAgentStateProvider } from './runtime/stateProvider'
 

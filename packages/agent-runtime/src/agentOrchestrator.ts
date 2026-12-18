@@ -1,19 +1,19 @@
 import { randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import type { AgentConfig, AgentTool, AgentTurn, ToolResult } from '@fluxos/contracts/agentTypes'
+import type { AgentConfig, AgentTool, AgentTurn, ToolResult } from '@kailoongos/contracts/agentTypes'
 import {
   childCapabilityProfile,
   normalizeChildName,
   type ChildAgentSnapshot,
   type ChildCapabilityMode,
   type ChildWorkspaceIsolation,
-} from '@fluxos/contracts/childAgentTypes'
-import type { RuntimeTask } from '@fluxos/contracts/runtimeTaskTypes'
-import type { AgentStateProvider } from '@fluxos/contracts/stateTypes'
-import type { SubAgentDefinition, SubAgentEvent, SubAgentEvidence, SubAgentResult } from '@fluxos/contracts/subAgentTypes'
-import type { ToolExecutor } from '@fluxos/contracts/toolExecutor'
-import { toolResultCallStatus } from '@fluxos/contracts/toolResultData'
-import { applyWorktreePatchThreeWay, WorktreeManager } from '@fluxos/platform'
+} from '@kailoongos/contracts/childAgentTypes'
+import type { RuntimeTask } from '@kailoongos/contracts/runtimeTaskTypes'
+import type { AgentStateProvider } from '@kailoongos/contracts/stateTypes'
+import type { SubAgentDefinition, SubAgentEvent, SubAgentEvidence, SubAgentResult } from '@kailoongos/contracts/subAgentTypes'
+import type { ToolExecutor } from '@kailoongos/contracts/toolExecutor'
+import { toolResultCallStatus } from '@kailoongos/contracts/toolResultData'
+import { applyWorktreePatchThreeWay, WorktreeManager } from '@kailoongos/platform'
 import type { AgentEventType } from './agentEngine'
 import { AgentJoinCoordinator } from './agentJoinCoordinator'
 import type { ChildAgentController, ChildWorktreeHandle } from './runtime/childAgentController'

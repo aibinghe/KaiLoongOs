@@ -2,12 +2,12 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import type { AgentTurn, ToolCall, ToolResult } from '@fluxos/contracts/agentTypes'
-import type { AnyConversationEvent } from '@fluxos/contracts/conversationEvent'
-import { createAgentRuntime, type AgentRuntime } from '@fluxos/agent-runtime/runtime/agentRuntime'
+import type { AgentTurn, ToolCall, ToolResult } from '@kailoongos/contracts/agentTypes'
+import type { AnyConversationEvent } from '@kailoongos/contracts/conversationEvent'
+import { createAgentRuntime, type AgentRuntime } from '@kailoongos/agent-runtime/runtime/agentRuntime'
 import { ConversationRuntimeRepositoryV2 } from './conversationRuntimeRepositoryV2'
-import { AgentSessionRehydrator } from '@fluxos/agent-runtime/runtime/agentSessionRehydrator'
-import { TaskManager } from '@fluxos/agent-runtime/taskManager'
+import { AgentSessionRehydrator } from '@kailoongos/agent-runtime/runtime/agentSessionRehydrator'
+import { TaskManager } from '@kailoongos/agent-runtime/taskManager'
 
 const roots: string[] = []
 const runtimes: AgentRuntime[] = []

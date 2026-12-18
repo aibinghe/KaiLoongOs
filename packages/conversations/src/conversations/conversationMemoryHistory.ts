@@ -2,7 +2,7 @@ import { realpathSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { dirname, resolve } from 'node:path'
 import { Worker } from 'node:worker_threads'
-import type { MemoryHistoryHit, MemoryHistorySource } from '@fluxos/contracts/memoryTypes'
+import type { MemoryHistoryHit, MemoryHistorySource } from '@kailoongos/contracts/memoryTypes'
 import { ConversationMemoryIndex } from './conversationMemoryIndex'
 import type { ConversationRepositoryV2 } from './conversationRepositoryV2'
 
@@ -71,7 +71,7 @@ class HistoryIndexWorker {
   }
 
   private start(): Worker {
-    const workerPath = createRequire(import.meta.url).resolve('@fluxos/conversations/conversations/conversationMemoryHistoryWorker')
+    const workerPath = createRequire(import.meta.url).resolve('@kailoongos/conversations/conversations/conversationMemoryHistoryWorker')
     const worker = new Worker(workerPath, { workerData: this.roots })
     this.worker = worker
     const failed = (error: string) => {

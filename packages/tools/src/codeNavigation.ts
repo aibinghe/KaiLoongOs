@@ -9,7 +9,7 @@ import type {
   CodeNavigationRequest,
   CodeNavigationResult,
   Result,
-} from '@fluxos/contracts/toolExecutor'
+} from '@kailoongos/contracts/toolExecutor'
 import { CapabilityBoundary } from './capabilityBoundary'
 import { diagnoseEditedFilesSync } from './postEditDiagnostics'
 import {
@@ -167,7 +167,7 @@ function resolveCodeNavigationWorkerPath(): string {
     // Fall back to package exports resolution
   }
   return require
-    .resolve('@fluxos/tools/codeNavigationWorker')
+    .resolve('@kailoongos/tools/codeNavigationWorker')
     .replace(/\.asar([\\/])/, '.asar.unpacked$1')
 }
 

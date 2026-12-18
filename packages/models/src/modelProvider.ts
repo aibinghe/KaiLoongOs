@@ -1,4 +1,4 @@
-import type { APIConfig } from '@fluxos/contracts/stateTypes'
+import type { APIConfig } from '@kailoongos/contracts/stateTypes'
 import { anthropicAdapter } from './providers/anthropicAdapter'
 import { SYSTEM_STATIC_BOUNDARY, splitSystemStaticBoundary, stripSystemStaticBoundary } from './providers/systemPromptBoundary'
 export { SYSTEM_STATIC_BOUNDARY, splitSystemStaticBoundary, stripSystemStaticBoundary }

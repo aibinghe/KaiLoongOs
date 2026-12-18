@@ -1,5 +1,5 @@
-import type { RequestOptions, Result } from '@fluxos/contracts/toolExecutor'
-import { emitStreamTimingTrace, streamTimingTraceEnabled, summarizeTimings } from '@fluxos/platform/streamTimingTrace'
+import type { RequestOptions, Result } from '@kailoongos/contracts/toolExecutor'
+import { emitStreamTimingTrace, streamTimingTraceEnabled, summarizeTimings } from '@kailoongos/platform/streamTimingTrace'
 
 const RETRYABLE_HTTP_STATUS = new Set([408, 409, 425, 429])
 const STREAM_RETRY_DELAYS_MS = [300, 900, 1800, 3600]

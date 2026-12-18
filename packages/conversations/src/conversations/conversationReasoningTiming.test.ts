@@ -2,10 +2,10 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { AgentEngine } from '@fluxos/agent-runtime/agentEngine'
-import { DefaultAgentStateProvider } from '@fluxos/agent-runtime/runtime/stateProvider'
-import type { AgentTurn } from '@fluxos/contracts/agentTypes'
-import type { ToolExecutor } from '@fluxos/contracts/toolExecutor'
+import { AgentEngine } from '@kailoongos/agent-runtime/agentEngine'
+import { DefaultAgentStateProvider } from '@kailoongos/agent-runtime/runtime/stateProvider'
+import type { AgentTurn } from '@kailoongos/contracts/agentTypes'
+import type { ToolExecutor } from '@kailoongos/contracts/toolExecutor'
 import { ConversationEventLog } from '../events/conversationEventLog'
 import { ConversationEventNormalizer } from '../events/conversationEventNormalizer'
 import { ConversationRuntimeRepositoryV2 } from './conversationRuntimeRepositoryV2'
@@ -15,7 +15,7 @@ const roots: string[] = []
 afterEach(() => { vi.restoreAllMocks(); for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }) })
 
 function directory() {
-  const root = mkdtempSync(join(tmpdir(), 'fluxos-reasoning-timing-'))
+  const root = mkdtempSync(join(tmpdir(), 'kailoongos-reasoning-timing-'))
   roots.push(root)
   return root
 }

@@ -13,9 +13,9 @@ import {
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
-  getFluxOsSpillRoot,
-  isFluxOsSpillPath,
-  pruneExpiredFluxOsSpillDirs,
+  getKaiLoongOsSpillRoot,
+  isKaiLoongOsSpillPath,
+  pruneExpiredKaiLoongOsSpillDirs,
   SPILL_GC_MAX_AGE_MS,
   ToolOutputStore,
 } from './toolOutputStore'
@@ -29,7 +29,7 @@ afterEach(() => {
 
 describe('ToolOutputStore real disk spill & >7-day async GC', () => {
   it('writes full multi-MB outputs atomically to session-<hash>/<callId>-<safeTool>.log with 0o700/0o600 permissions', () => {
-    const customSpillRoot = mkdtempSync(join(tmpdir(), 'fluxos-spill-unit-'))
+    const customSpillRoot = mkdtempSync(join(tmpdir(), 'kailoongos-spill-unit-'))
     tempDirs.push(customSpillRoot)
 
     const store = new ToolOutputStore({
@@ -77,8 +77,8 @@ describe('ToolOutputStore real disk spill & >7-day async GC', () => {
   })
 
   it('validates spill paths strictly and rejects traversal or symlink escapes', () => {
-    const customSpillRoot = mkdtempSync(join(tmpdir(), 'fluxos-spill-guard-'))
-    const outsideDir = mkdtempSync(join(tmpdir(), 'fluxos-outside-secret-'))
+    const customSpillRoot = mkdtempSync(join(tmpdir(), 'kailoongos-spill-guard-'))
+    const outsideDir = mkdtempSync(join(tmpdir(), 'kailoongos-outside-secret-'))
     tempDirs.push(customSpillRoot, outsideDir)
 
     const sessionDir = join(customSpillRoot, 'session-abcdef012345')
@@ -91,16 +91,16 @@ describe('ToolOutputStore real disk spill & >7-day async GC', () => {
     const escapingSymlink = join(sessionDir, 'escape.log')
     symlinkSync(secretFile, escapingSymlink)
 
-    expect(ToolOutputStore.getSpillRootDir()).toBe(getFluxOsSpillRoot())
-    expect(isFluxOsSpillPath(validLog, customSpillRoot)).toBe(true)
-    expect(isFluxOsSpillPath(join(sessionDir, '..', '..', basenameOrSegment(outsideDir), 'secret.txt'), customSpillRoot)).toBe(false)
-    expect(isFluxOsSpillPath('relative/path.log', customSpillRoot)).toBe(false)
-    expect(isFluxOsSpillPath(secretFile, customSpillRoot)).toBe(false)
-    expect(isFluxOsSpillPath(escapingSymlink, customSpillRoot)).toBe(false)
+    expect(ToolOutputStore.getSpillRootDir()).toBe(getKaiLoongOsSpillRoot())
+    expect(isKaiLoongOsSpillPath(validLog, customSpillRoot)).toBe(true)
+    expect(isKaiLoongOsSpillPath(join(sessionDir, '..', '..', basenameOrSegment(outsideDir), 'secret.txt'), customSpillRoot)).toBe(false)
+    expect(isKaiLoongOsSpillPath('relative/path.log', customSpillRoot)).toBe(false)
+    expect(isKaiLoongOsSpillPath(secretFile, customSpillRoot)).toBe(false)
+    expect(isKaiLoongOsSpillPath(escapingSymlink, customSpillRoot)).toBe(false)
   })
 
   it('prunes >7-day expired session spill directories asynchronously while keeping active sessions', async () => {
-    const customSpillRoot = mkdtempSync(join(tmpdir(), 'fluxos-spill-gc-'))
+    const customSpillRoot = mkdtempSync(join(tmpdir(), 'kailoongos-spill-gc-'))
     tempDirs.push(customSpillRoot)
 
     const staleSession = join(customSpillRoot, 'session-000000000001')
@@ -116,7 +116,7 @@ describe('ToolOutputStore real disk spill & >7-day async GC', () => {
     utimesSync(staleLog, eightDaysAgo, eightDaysAgo)
     utimesSync(staleSession, eightDaysAgo, eightDaysAgo)
 
-    const removed = await pruneExpiredFluxOsSpillDirs(customSpillRoot)
+    const removed = await pruneExpiredKaiLoongOsSpillDirs(customSpillRoot)
     expect(removed).toBe(1)
     expect(existsSync(staleSession)).toBe(false)
     expect(existsSync(freshLog)).toBe(true)

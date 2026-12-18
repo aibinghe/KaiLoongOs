@@ -5,9 +5,9 @@ import type {
   TokenUsage,
   ToolResult,
   ToolCall,
-} from '@fluxos/contracts/agentTypes'
-import { generateTurnId } from '@fluxos/contracts/agentTypes'
-import { copyToolResultDetails, toolInvocationKey, toolResultExecutionStatus } from '@fluxos/contracts/toolResultData'
+} from '@kailoongos/contracts/agentTypes'
+import { generateTurnId } from '@kailoongos/contracts/agentTypes'
+import { copyToolResultDetails, toolInvocationKey, toolResultExecutionStatus } from '@kailoongos/contracts/toolResultData'
 import { TaskManager } from '../taskManager'
 
 export interface PersistedAgentMessage {

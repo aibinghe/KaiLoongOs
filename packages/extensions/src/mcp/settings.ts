@@ -5,8 +5,8 @@ import {
   isHookEventName,
   type ProjectExecutionTrustBundle,
   type ProjectExecutionTrustSummary,
-} from '@fluxos/contracts/hookTypes'
-import { getActiveProfilePaths } from '@fluxos/platform/profilePaths'
+} from '@kailoongos/contracts/hookTypes'
+import { getActiveProfilePaths } from '@kailoongos/platform/profilePaths'
 import type { McpOAuthConnectOptions, McpServerConfig, McpSettings } from './types'
 
 export type { ProjectExecutionTrustBundle, ProjectExecutionTrustSummary }

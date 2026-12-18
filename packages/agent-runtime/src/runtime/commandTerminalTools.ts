@@ -1,20 +1,20 @@
 import { existsSync } from 'node:fs'
-import type { AgentConfig, AgentSession, ToolResult } from '@fluxos/contracts/agentTypes'
-import type { HookEventName } from '@fluxos/contracts/hookTypes'
-import type { RuntimeTaskPresentation, RuntimeTaskPresentationKind } from '@fluxos/contracts/runtimeTaskTypes'
-import { formatSandboxViolationsTag } from '@fluxos/contracts/sandboxTypes'
-import type { TerminalSessionInfo } from '@fluxos/contracts/terminalTypes'
-import type { Result, RunCommandOptions, ToolExecutor } from '@fluxos/contracts/toolExecutor'
-import { commandProcessOutcome, toolRecovery, type CommandProcessOutcome, type ToolResultData } from '@fluxos/contracts/toolResultData'
-import type { HookEngine } from '@fluxos/extensions/hooks/hookEngine'
-import { resolvePath } from '@fluxos/platform/pathUtils'
-import { inspectGitCommitCommand } from '@fluxos/tools/permissions'
-import { analyzeShellCommandSecurity } from '@fluxos/tools/shellSecurity'
-import { formatCwdNotice } from '@fluxos/tools/shellSessionTracker'
+import type { AgentConfig, AgentSession, ToolResult } from '@kailoongos/contracts/agentTypes'
+import type { HookEventName } from '@kailoongos/contracts/hookTypes'
+import type { RuntimeTaskPresentation, RuntimeTaskPresentationKind } from '@kailoongos/contracts/runtimeTaskTypes'
+import { formatSandboxViolationsTag } from '@kailoongos/contracts/sandboxTypes'
+import type { TerminalSessionInfo } from '@kailoongos/contracts/terminalTypes'
+import type { Result, RunCommandOptions, ToolExecutor } from '@kailoongos/contracts/toolExecutor'
+import { commandProcessOutcome, toolRecovery, type CommandProcessOutcome, type ToolResultData } from '@kailoongos/contracts/toolResultData'
+import type { HookEngine } from '@kailoongos/extensions/hooks/hookEngine'
+import { resolvePath } from '@kailoongos/platform/pathUtils'
+import { inspectGitCommitCommand } from '@kailoongos/tools/permissions'
+import { analyzeShellCommandSecurity } from '@kailoongos/tools/shellSecurity'
+import { formatCwdNotice } from '@kailoongos/tools/shellSessionTracker'
 import type { ObservedFileRegistry } from './observedFileRegistry'
 import type { AgentRunControl } from './runControl'
 import { toolFailure, type ToolDispatchOutput, type ToolDispatchResult } from './toolDispatchResult'
-import { isFluxOsSpillPath, type ToolOutputStore } from './toolOutputStore'
+import { isKaiLoongOsSpillPath, type ToolOutputStore } from './toolOutputStore'
 import type { WorkspaceCasStoreLike } from './workspaceCasStore'
 import { truncateHeadTailUtf16 } from '../tokenCompressor'
 
@@ -149,7 +149,7 @@ export class CommandTerminalTools {
         .slice(0, 32)
       for (const entry of recentObserved) {
         if (Date.now() >= deadline) break
-        if (isFluxOsSpillPath(entry.canonicalPath)) continue
+        if (isKaiLoongOsSpillPath(entry.canonicalPath)) continue
         try {
           casStore.captureBeforeWrite(turnId, basePath, entry.canonicalPath)
         } catch {

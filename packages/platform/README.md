@@ -1,4 +1,4 @@
-# @fluxos/platform
+# @kailoongos/platform
 
 Node process, filesystem, profile path and network adapters.
 

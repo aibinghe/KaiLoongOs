@@ -6,12 +6,12 @@ import {
   type AppendConversationEventInput,
   type ConversationEventEnvelope,
   type ConversationEventType,
-} from '@fluxos/contracts/conversationEvent'
+} from '@kailoongos/contracts/conversationEvent'
 
 export const DEFAULT_CONVERSATION_EVENT_WINDOW_LIMIT = 4_096
 
-import type { ConversationEventWindowSnapshot } from '@fluxos/contracts/conversationEvent'
-export type { ConversationEventWindowSnapshot } from '@fluxos/contracts/conversationEvent'
+import type { ConversationEventWindowSnapshot } from '@kailoongos/contracts/conversationEvent'
+export type { ConversationEventWindowSnapshot } from '@kailoongos/contracts/conversationEvent'
 
 export interface ConversationEventLogOptions {
   windowLimit?: number

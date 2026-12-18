@@ -1,5 +1,5 @@
-import type { AgentAttachment } from '@fluxos/contracts/agentTypes'
-import type { HostToolPolicy } from '@fluxos/contracts/toolAccess'
+import type { AgentAttachment } from '@kailoongos/contracts/agentTypes'
+import type { HostToolPolicy } from '@kailoongos/contracts/toolAccess'
 import type { OAuthClientMetadata } from '@modelcontextprotocol/sdk/shared/auth.js'
 import type { McpOAuthTokenStore } from './oauth'
 

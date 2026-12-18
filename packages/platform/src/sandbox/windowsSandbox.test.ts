@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it } from 'vitest'
-import { normalizeSandboxConfig } from '@fluxos/contracts/sandboxTypes'
+import { normalizeSandboxConfig } from '@kailoongos/contracts/sandboxTypes'
 import {
   detectSandboxRuntimeStatus,
   detectWindowsSandboxSupport,

@@ -1,4 +1,4 @@
-import { parseTextToolCalls, stripTextToolCallMarkup } from '@fluxos/contracts/toolCallMarkup'
+import { parseTextToolCalls, stripTextToolCallMarkup } from '@kailoongos/contracts/toolCallMarkup'
 import { ModelProtocolRequestError } from '../modelProtocol'
 import { hasCompleteToolPayloads, isOutputLimitFinishReason, normalizeCompletedToolArgumentsJson } from '../modelStream'
 import { estimateFastTextTokens } from '../tokenCounter'

@@ -1,4 +1,4 @@
-# @fluxos/profiles
+# @kailoongos/profiles
 
 Profile isolation, archives, import, export and migration.
 

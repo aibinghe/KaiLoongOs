@@ -7,9 +7,9 @@ import {
   isHookEventName,
   type HookEventName,
   type HookPayload,
-} from '@fluxos/contracts/hookTypes'
-import { DEFAULT_SANDBOX_CONFIG } from '@fluxos/contracts/sandboxTypes'
-import { SandboxManager } from '@fluxos/platform/sandbox'
+} from '@kailoongos/contracts/hookTypes'
+import { DEFAULT_SANDBOX_CONFIG } from '@kailoongos/contracts/sandboxTypes'
+import { SandboxManager } from '@kailoongos/platform/sandbox'
 import {
   createPinnedHttpAgent,
   enforceHookRuleOverrideInvariant,
@@ -21,7 +21,7 @@ import {
 
 const tempDirs: string[] = []
 
-function makeTempDir(prefix = 'fluxos-hooks-test-'): string {
+function makeTempDir(prefix = 'kailoongos-hooks-test-'): string {
   const dir = mkdtempSync(join(tmpdir(), prefix))
   tempDirs.push(dir)
   return dir

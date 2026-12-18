@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { AgentTurn, ToolCall, ToolResult } from '@fluxos/contracts/agentTypes'
+import type { AgentTurn, ToolCall, ToolResult } from '@kailoongos/contracts/agentTypes'
 import { DefaultAgentStateProvider } from './runtime/stateProvider'
 import { AgentContextCoordinator } from './runtime/agentContextCoordinator'
 import { WorkExecutionTracker } from './workExecutionTracker'

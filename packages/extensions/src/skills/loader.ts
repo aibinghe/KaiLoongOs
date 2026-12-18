@@ -1,7 +1,7 @@
 import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync } from 'fs'
 import { isAbsolute, join, relative, resolve, sep } from 'path'
-import type { Skill } from '@fluxos/contracts/skillTypes'
-import { getActiveProfilePaths } from '@fluxos/platform/profilePaths'
+import type { Skill } from '@kailoongos/contracts/skillTypes'
+import { getActiveProfilePaths } from '@kailoongos/platform/profilePaths'
 import { parseFrontmatter } from '../shared/frontmatter'
 
 export interface LoadedSkill extends Skill {

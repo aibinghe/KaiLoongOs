@@ -2,9 +2,9 @@ import { describe, expect, it } from 'vitest'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import type { AgentTurn, ToolResult } from '@fluxos/contracts/agentTypes'
-import { turnToModelMessages } from '@fluxos/models/modelTurnMessages'
-import type { ContextSegment } from '@fluxos/contracts/stateTypes'
+import type { AgentTurn, ToolResult } from '@kailoongos/contracts/agentTypes'
+import { turnToModelMessages } from '@kailoongos/models/modelTurnMessages'
+import type { ContextSegment } from '@kailoongos/contracts/stateTypes'
 import { buildContextHandoff } from './contextCompaction'
 import { ContextManager } from './contextManager'
 import { countContextMessageTokens, INLINE_IMAGE_ESTIMATED_TOKENS } from './runtime/contextBudgetTokens'
@@ -343,8 +343,8 @@ describe('ContextManager', () => {
         progress: [],
         workspace: {},
       },
-      document: '# FluxOs Development Handoff\nfull latest delivery',
-      compactDocument: '# FluxOs Development Handoff\ncompact latest delivery',
+      document: '# KaiLoongOs Development Handoff\nfull latest delivery',
+      compactDocument: '# KaiLoongOs Development Handoff\ncompact latest delivery',
     }
     const segments = [
       segment({

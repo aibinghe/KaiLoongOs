@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import type { ReasoningEffort } from '@fluxos/contracts/agentTypes'
+import type { ReasoningEffort } from '@kailoongos/contracts/agentTypes'
 import {
   isClaudeAdaptiveModel,
   isClaudeLegacyBudgetModel,

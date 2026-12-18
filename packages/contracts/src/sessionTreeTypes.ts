@@ -78,8 +78,8 @@ export interface SessionTreeSnapshotV3 {
 }
 
 /**
- * Decoupled bridge contract implemented by SessionTreeStoreV3 in @fluxos/conversations
- * and consumed by AgentEngine in @fluxos/agent-runtime without circular package edges.
+ * Decoupled bridge contract implemented by SessionTreeStoreV3 in @kailoongos/conversations
+ * and consumed by AgentEngine in @kailoongos/agent-runtime without circular package edges.
  */
 export interface SessionTreeBridge {
   readonly sessionId: string

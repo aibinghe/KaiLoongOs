@@ -6,7 +6,7 @@ import type {
   HookMatcherRule,
   HookPayload,
   HookSecurityWarning,
-} from '@fluxos/contracts/hookTypes'
+} from '@kailoongos/contracts/hookTypes'
 import type { HookOutputSpiller } from './hookOutputSpiller'
 
 export const DEFAULT_HOOK_TIMEOUT_MS = 15_000

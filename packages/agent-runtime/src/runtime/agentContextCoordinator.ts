@@ -1,10 +1,10 @@
-import type { AgentStateProvider, ContextCompactionState, ContextReservoirEntry, ContextSegment } from '@fluxos/contracts/stateTypes'
-import type { AgentTurn } from '@fluxos/contracts/agentTypes'
-import { toolInvocationKey, toolResultExecutionStatus } from '@fluxos/contracts/toolResultData'
+import type { AgentStateProvider, ContextCompactionState, ContextReservoirEntry, ContextSegment } from '@kailoongos/contracts/stateTypes'
+import type { AgentTurn } from '@kailoongos/contracts/agentTypes'
+import { toolInvocationKey, toolResultExecutionStatus } from '@kailoongos/contracts/toolResultData'
 import { ContextManager } from '../contextManager'
 import { MAX_CONSECUTIVE_COMPACTION_FAILURES } from '../contextPolicy'
-import { ModelSurface, type PruneStaleToolResultsOptions } from '@fluxos/models'
-import type { ModelSurfaceState } from '@fluxos/contracts/modelSurfaceTypes'
+import { ModelSurface, type PruneStaleToolResultsOptions } from '@kailoongos/models'
+import type { ModelSurfaceState } from '@kailoongos/contracts/modelSurfaceTypes'
 
 export const ANTHROPIC_DEFAULT_CACHE_TTL_MS = 5 * 60_000
 export const ANTHROPIC_EXTENDED_CACHE_TTL_MS = 60 * 60_000

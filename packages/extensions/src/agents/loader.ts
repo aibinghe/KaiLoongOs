@@ -1,7 +1,7 @@
 import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync } from 'fs'
 import { isAbsolute, join, relative, resolve, sep } from 'path'
-import type { SubAgentDefinition, SubAgentThinking } from '@fluxos/contracts/subAgentTypes'
-import { getActiveProfilePaths } from '@fluxos/platform/profilePaths'
+import type { SubAgentDefinition, SubAgentThinking } from '@kailoongos/contracts/subAgentTypes'
+import { getActiveProfilePaths } from '@kailoongos/platform/profilePaths'
 import { parseFrontmatter } from '../shared/frontmatter'
 
 interface AgentFrontmatter {

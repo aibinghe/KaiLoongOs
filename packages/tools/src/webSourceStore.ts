@@ -1,8 +1,8 @@
 import { createHash } from 'node:crypto'
 import { lstatSync, mkdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { writeFileAtomicSync } from '@fluxos/platform/fileIO'
-import type { WebFetchResponse } from '@fluxos/contracts/toolExecutor'
+import { writeFileAtomicSync } from '@kailoongos/platform/fileIO'
+import type { WebFetchResponse } from '@kailoongos/contracts/toolExecutor'
 
 interface StoredSource { id: string; url: string; title: string; retrievedAt: string; text: string; truncated: boolean }
 export class WebSourceStore {

@@ -1,8 +1,8 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
-import { withFileLockSync, writeFileAtomicSync } from '@fluxos/platform/fileIO'
-import type { ToolOperationReceipt, ToolRecovery } from '@fluxos/contracts/toolResultData'
+import { withFileLockSync, writeFileAtomicSync } from '@kailoongos/platform/fileIO'
+import type { ToolOperationReceipt, ToolRecovery } from '@kailoongos/contracts/toolResultData'
 
 export interface ToolOperationIdentity {
   sessionId: string

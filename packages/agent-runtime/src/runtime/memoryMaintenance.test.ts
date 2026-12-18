@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it, vi } from 'vitest'
 import { createAgentRuntime } from './agentRuntime'
-import type { MemoryHistoryHit } from '@fluxos/contracts/memoryTypes'
+import type { MemoryHistoryHit } from '@kailoongos/contracts/memoryTypes'
 it('uses the active conversation model with bounded background requests and records memory usage', async () => {
   const root = mkdtempSync(join(tmpdir(), 'flux-memory-model-'))
   const hit: MemoryHistoryHit = { id: 'chunk', conversationId: 'c', messageId: 'm', workspaceId: 'w', title: 'Task', kind: 'user', text: '部署端口 43891', offset: 0, digest: 'original', updatedAt: 1, score: 1 }

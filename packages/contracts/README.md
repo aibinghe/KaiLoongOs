@@ -1,4 +1,4 @@
-# @fluxos/contracts
+# @kailoongos/contracts
 
 `toolAccess` exports the current tool provenance, exposure/resource declarations, host policy and permission context. Every assembled `AgentTool` includes its access contract. See [tool access](../../docs/architecture/tool-access.md).
 

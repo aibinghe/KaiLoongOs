@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
-import type { AgentAttachment, AgentTurn, ToolResult } from '@fluxos/contracts/agentTypes'
+import type { AgentAttachment, AgentTurn, ToolResult } from '@kailoongos/contracts/agentTypes'
 import {
   MODEL_SURFACE_SCHEMA_VERSION,
   type ModelSurfaceDifference,
@@ -11,7 +11,7 @@ import {
   type ModelSurfaceSnapshotSource,
   type ModelSurfaceSnapshotUpdate,
   type ModelSurfaceState,
-} from '@fluxos/contracts/modelSurfaceTypes'
+} from '@kailoongos/contracts/modelSurfaceTypes'
 
 const MODEL_SNAPSHOT_TURN_PREFIX = 'model-surface-snapshot:'
 const STALE_TOOL_RESULT_PREVIEW_CHARS = 80

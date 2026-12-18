@@ -1,10 +1,10 @@
 import { extname, isAbsolute, relative } from 'node:path'
-import type { ToolResult } from '@fluxos/contracts/agentTypes'
-import type { FileMutationResult, FileMutationState, PatchPathIdentity, ToolExecutor } from '@fluxos/contracts/toolExecutor'
-import type { PatchFileEffect, PatchReceipt } from '@fluxos/contracts/toolResultData'
-import { hashText } from '@fluxos/platform/fileIO'
-import { applyPatchHunks, parseApplyPatch, type ApplyPatchOperation } from '@fluxos/tools/applyPatch'
-import { diagnoseEditedFiles, formatPostEditDiagnosticsBlock, type PostEditDiagnosticEntry } from '@fluxos/tools/postEditDiagnostics'
+import type { ToolResult } from '@kailoongos/contracts/agentTypes'
+import type { FileMutationResult, FileMutationState, PatchPathIdentity, ToolExecutor } from '@kailoongos/contracts/toolExecutor'
+import type { PatchFileEffect, PatchReceipt } from '@kailoongos/contracts/toolResultData'
+import { hashText } from '@kailoongos/platform/fileIO'
+import { applyPatchHunks, parseApplyPatch, type ApplyPatchOperation } from '@kailoongos/tools/applyPatch'
+import { diagnoseEditedFiles, formatPostEditDiagnosticsBlock, type PostEditDiagnosticEntry } from '@kailoongos/tools/postEditDiagnostics'
 
 type Effect = PatchFileEffect & { state: FileMutationState }
 type Prepared = {

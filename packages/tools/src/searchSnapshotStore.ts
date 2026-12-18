@@ -1,5 +1,5 @@
 import { createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
-import type { Result, SearchIncompleteReason, SearchSnapshot } from '@fluxos/contracts/toolExecutor'
+import type { Result, SearchIncompleteReason, SearchSnapshot } from '@kailoongos/contracts/toolExecutor'
 
 export class SearchError extends Error {
   constructor(message: string, readonly kind: 'validation' | 'environment' | 'abort' | 'execution') { super(message) }

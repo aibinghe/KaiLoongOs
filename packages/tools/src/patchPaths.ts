@@ -1,6 +1,6 @@
 import { promises as fs } from 'node:fs'
 import { basename, dirname, join, relative, sep } from 'node:path'
-import type { PatchPathIdentity } from '@fluxos/contracts/toolExecutor'
+import type { PatchPathIdentity } from '@kailoongos/contracts/toolExecutor'
 
 const errorCode = (error: unknown) => (error as NodeJS.ErrnoException)?.code
 

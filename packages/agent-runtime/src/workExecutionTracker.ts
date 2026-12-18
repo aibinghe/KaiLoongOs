@@ -1,5 +1,5 @@
-import { toolInvocationKey, toolResultExecutionStatus } from '@fluxos/contracts/toolResultData'
-import type { AgentRunPhase, AgentTurn, TaskNode, ToolCall, ToolResult } from '@fluxos/contracts/agentTypes'
+import { toolInvocationKey, toolResultExecutionStatus } from '@kailoongos/contracts/toolResultData'
+import type { AgentRunPhase, AgentTurn, TaskNode, ToolCall, ToolResult } from '@kailoongos/contracts/agentTypes'
 import {
   WORK_EXECUTION_SCHEMA_VERSION,
   type WorkActivity,
@@ -11,8 +11,8 @@ import {
   type WorkExecutionSegment,
   type WorkStep,
   type WorkStepStatus,
-} from '@fluxos/contracts/workExecutionTypes'
-import { canonicalJsonStringify } from '@fluxos/platform/canonicalHash'
+} from '@kailoongos/contracts/workExecutionTypes'
+import { canonicalJsonStringify } from '@kailoongos/platform/canonicalHash'
 import type { TaskManager } from './taskManager'
 
 const MAX_RETAINED_RUNS = 24

@@ -13,12 +13,12 @@ import {
   type HookPayload,
   type HookSecurityWarning,
   type HookSourceScope,
-} from '@fluxos/contracts/hookTypes'
+} from '@kailoongos/contracts/hookTypes'
 import {
   SandboxManager,
   type PlatformCapabilityProfile,
   type PlatformSandboxConfig,
-} from '@fluxos/platform/sandbox'
+} from '@kailoongos/platform/sandbox'
 import {
   HookOutputSpiller,
   type HookOutputSpillerOptions,

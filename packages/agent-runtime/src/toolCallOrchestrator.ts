@@ -1,5 +1,5 @@
-import type { AgentTool, ToolCall, ToolResult } from '@fluxos/contracts/agentTypes'
-import type { EnhancedToolDef } from '@fluxos/contracts/toolTypes'
+import type { AgentTool, ToolCall, ToolResult } from '@kailoongos/contracts/agentTypes'
+import type { EnhancedToolDef } from '@kailoongos/contracts/toolTypes'
 
 export interface ToolCallBatch {
   isConcurrencySafe: boolean

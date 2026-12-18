@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { Client } from '@modelcontextprotocol/sdk/client/index.js'
-import type { HostToolPolicy } from '@fluxos/contracts/toolAccess'
+import type { HostToolPolicy } from '@kailoongos/contracts/toolAccess'
 import { McpClient } from './client'
 import type { McpServerConfig, McpToolInfo } from './types'
 import { mcpToolToAgentTool } from './toolBridge'

@@ -9,7 +9,7 @@ import { SearchSnapshotStore } from './searchSnapshotStore'
 const roots: string[] = []
 afterEach(() => roots.splice(0).forEach(root => rmSync(root, { recursive: true, force: true })))
 function fixture() {
-  const root = mkdtempSync(join(tmpdir(), 'fluxos-search-cursor-')); roots.push(root)
+  const root = mkdtempSync(join(tmpdir(), 'kailoongos-search-cursor-')); roots.push(root)
   for (const name of ['a.ts', 'b.ts', 'c.ts', 'd.ts']) writeFileSync(join(root, name), 'needle one\nneedle two\n')
   const backend = vi.fn(createSearchCapture())
   return { root, backend }

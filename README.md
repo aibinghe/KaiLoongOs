@@ -1,14 +1,14 @@
-# FluxOs
+# KaiLoongOs
 
-FluxOs is a modular TypeScript workspace of nine MIT-licensed agent runtime libraries used by KaiLoong Harness ([FluxAgent-TUI](https://github.com/StarWardAI/FluxAgent-TUI) and desktop) and other host applications. It contains no UI application, DOM renderer, or product-specific host shell; terminal, browser, and desktop integrations are supplied through typed interfaces.
+KaiLoongOs is a modular TypeScript workspace of nine MIT-licensed agent runtime libraries used by KaiLoong Harness ([FluxAgent-TUI](https://github.com/aibinghe/KaiLoong-Harness-TUI) and desktop) and other host applications. It contains no UI application, DOM renderer, or product-specific host shell; terminal, browser, and desktop integrations are supplied through typed interfaces.
 
 ## Quick start
 
 Requires Node.js 22.12+, npm, and ripgrep (`rg`).
 
 ```sh
-git clone https://github.com/StarWardAI/FluxOs.git
-cd FluxOs
+git clone https://github.com/aibinghe/KaiLoongOs.git
+cd KaiLoongOs
 npm ci
 npm run verify
 npm run build
@@ -17,7 +17,7 @@ npm test
 npm run pack:core
 ```
 
-Import packages through their declared `@fluxos/*` entrypoints (for example, `@fluxos/agent-runtime`) and pass host adapters via the exported runtime interfaces. See [package architecture](docs/architecture/packages.md) for package responsibilities and dependency boundaries.
+Import packages through their declared `@kailoongos/*` entrypoints (for example, `@kailoongos/agent-runtime`) and pass host adapters via the exported runtime interfaces. See [package architecture](docs/architecture/packages.md) for package responsibilities and dependency boundaries.
 
 ## Workspace packages
 
@@ -26,7 +26,7 @@ Import packages through their declared `@fluxos/*` entrypoints (for example, `@f
 | Core runtime libraries | `contracts`, `platform`, `models`, `tools`, `extensions`, `agent-runtime` | Types, OS/file helpers, model protocol adapters, built-in tools, MCP/Skills/hooks/plugins, and turn execution |
 | Session & projection libraries | `conversations`, `profiles`, `presentation` | Event journals, conversation persistence, profile isolation/archives, and UI-independent state projections |
 
-All nine workspace packages are MIT-licensed and built and tested independently. The workspace root is private so consumers depend on explicit `@fluxos/*` package exports rather than internal source paths.
+All nine workspace packages are MIT-licensed and built and tested independently. The workspace root is private so consumers depend on explicit `@kailoongos/*` package exports rather than internal source paths.
 
 ## Configuration
 

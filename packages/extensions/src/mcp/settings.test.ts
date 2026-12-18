@@ -2,7 +2,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync } from 'nod
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { configureActiveProfilePaths, defaultActiveProfilePaths } from '@fluxos/platform/profilePaths'
+import { configureActiveProfilePaths, defaultActiveProfilePaths } from '@kailoongos/platform/profilePaths'
 import {
   computeProjectExecutionTrustDigest,
   isProjectExecutionTrusted,

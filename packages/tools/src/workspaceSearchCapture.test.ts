@@ -7,7 +7,7 @@ import { WorkspaceSearch } from './workspaceSearch'
 
 const roots: string[] = []
 afterEach(() => roots.splice(0).forEach(root => rmSync(root, { recursive: true, force: true })))
-function workspace() { const root = mkdtempSync(join(tmpdir(), 'fluxos-search-process-')); roots.push(root); return root }
+function workspace() { const root = mkdtempSync(join(tmpdir(), 'kailoongos-search-process-')); roots.push(root); return root }
 
 describe('actual bounded search processes', () => {
   it('keeps the real 8 MiB capture limit and reports partial rg results', async () => {

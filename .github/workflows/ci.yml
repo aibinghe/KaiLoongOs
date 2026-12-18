@@ -1,4 +1,4 @@
-name: FluxOs CI
+name: KaiLoongOs CI
 on:
   push:
     branches: [main]

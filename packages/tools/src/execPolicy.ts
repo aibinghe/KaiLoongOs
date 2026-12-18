@@ -10,8 +10,8 @@ import type {
   ExecPolicyNetworkRule,
   ExecPolicyPatternToken,
   ExecPolicyScope,
-} from '@fluxos/contracts/toolTypes'
-import { getActiveProfilePaths } from '@fluxos/platform/profilePaths'
+} from '@kailoongos/contracts/toolTypes'
+import { getActiveProfilePaths } from '@kailoongos/platform/profilePaths'
 import {
   analyzeShellCommandSecurity,
   parseBashAst,

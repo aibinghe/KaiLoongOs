@@ -1,4 +1,4 @@
-import { emitStreamTimingTrace, streamTimingTraceEnabled, summarizeTimings } from '@fluxos/platform/streamTimingTrace'
+import { emitStreamTimingTrace, streamTimingTraceEnabled, summarizeTimings } from '@kailoongos/platform/streamTimingTrace'
 
 export type AgentEventSink<TEvent> = (event: TEvent) => void
 

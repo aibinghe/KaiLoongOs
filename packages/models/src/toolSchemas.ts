@@ -1,5 +1,5 @@
-import type { AgentTool, ToolParameter } from '@fluxos/contracts/agentTypes'
-import { relaxNullableRequiredFields } from '@fluxos/platform/schemaValidation'
+import type { AgentTool, ToolParameter } from '@kailoongos/contracts/agentTypes'
+import { relaxNullableRequiredFields } from '@kailoongos/platform/schemaValidation'
 
 const STRING_SCHEMA_CONSTRAINTS = ['minLength', 'maxLength', 'pattern', 'format'] as const
 const NUMBER_SCHEMA_CONSTRAINTS = ['minimum', 'maximum', 'exclusiveMinimum', 'exclusiveMaximum', 'multipleOf'] as const

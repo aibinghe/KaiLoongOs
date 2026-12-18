@@ -1,4 +1,4 @@
-import { PLUGIN_PERMISSIONS, type PluginManifest, type PluginPermission } from '@fluxos/contracts/pluginTypes'
+import { PLUGIN_PERMISSIONS, type PluginManifest, type PluginPermission } from '@kailoongos/contracts/pluginTypes'
 import { normalizeSubAgentConfig } from '../agents/loader'
 
 const ALLOWED_PERMISSIONS = new Set<PluginPermission>(PLUGIN_PERMISSIONS)
@@ -209,6 +209,6 @@ export function validatePluginManifest(value: unknown): PluginManifest {
   }
 
   const engine = manifest.engines?.fluxagent
-  if (engine && !['*', '>=1.0.0', '^1.0.0', '1.x'].includes(engine)) throw new Error(`Unsupported FluxOs engine range: ${engine}`)
+  if (engine && !['*', '>=1.0.0', '^1.0.0', '1.x'].includes(engine)) throw new Error(`Unsupported KaiLoongOs engine range: ${engine}`)
   return JSON.parse(JSON.stringify(manifest)) as PluginManifest
 }

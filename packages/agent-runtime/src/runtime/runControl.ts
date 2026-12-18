@@ -1,4 +1,4 @@
-import type { AgentRunInterruption } from '@fluxos/contracts/agentTypes'
+import type { AgentRunInterruption } from '@kailoongos/contracts/agentTypes'
 
 export type AgentRunInterruptionKind = AgentRunInterruption['kind']
 

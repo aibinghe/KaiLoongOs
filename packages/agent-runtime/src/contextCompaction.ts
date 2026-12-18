@@ -1,10 +1,10 @@
-import { toolInvocationKey, toolResultExecutionStatus } from '@fluxos/contracts/toolResultData'
-import type { AgentTurn, ContextPolicyMode, ToolCall, ToolResult } from '@fluxos/contracts/agentTypes'
+import { toolInvocationKey, toolResultExecutionStatus } from '@kailoongos/contracts/toolResultData'
+import type { AgentTurn, ContextPolicyMode, ToolCall, ToolResult } from '@kailoongos/contracts/agentTypes'
 import type {
   ContextHandoff,
   ContextHandoffFacts,
   ContextHandoffFileOperation,
-} from '@fluxos/contracts/stateTypes'
+} from '@kailoongos/contracts/stateTypes'
 import { compressToolResult } from './tokenCompressor'
 
 export interface ContinuationWorkspaceSnapshot {

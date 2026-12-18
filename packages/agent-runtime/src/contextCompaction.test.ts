@@ -1,6 +1,6 @@
-import { extractModelResponseText } from '@fluxos/models/modelResponseText'
+import { extractModelResponseText } from '@kailoongos/models/modelResponseText'
 import { describe, expect, it } from 'vitest'
-import type { AgentTurn } from '@fluxos/contracts/agentTypes'
+import type { AgentTurn } from '@kailoongos/contracts/agentTypes'
 import {
   buildContextHandoff,
   buildContinuationEvidence,

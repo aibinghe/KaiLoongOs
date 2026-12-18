@@ -1,7 +1,7 @@
 /**
  * Cache break detection - lightweight cross-turn monitoring for prompt prefix
  * cache stability. Inspired by Claude Code's promptCacheBreakDetection.ts but
- * trimmed to FluxOs's scope.
+ * trimmed to KaiLoongOs's scope.
  *
  * Design goals:
  *   - Detect when cacheReadTokens drops > 5% and > 2000 absolute tokens
@@ -10,8 +10,8 @@
  *   - Emit a compact diagnostic string for the UI or console
  */
 
-import { resolveOpenAICacheLifetimeMode } from '@fluxos/models/modelFamily'
-import { canonicalJsonStringify, sha256Hex } from '@fluxos/platform/canonicalHash'
+import { resolveOpenAICacheLifetimeMode } from '@kailoongos/models/modelFamily'
+import { canonicalJsonStringify, sha256Hex } from '@kailoongos/platform/canonicalHash'
 
 // ---------------------------------------------------------------------------
 // Constants

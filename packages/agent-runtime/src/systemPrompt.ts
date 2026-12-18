@@ -1,5 +1,5 @@
-import type { AgentMode } from '@fluxos/contracts/agentTypes'
-import { SYSTEM_STATIC_BOUNDARY } from '@fluxos/models'
+import type { AgentMode } from '@kailoongos/contracts/agentTypes'
+import { SYSTEM_STATIC_BOUNDARY } from '@kailoongos/models'
 
 let _staticCacheValue: string | null = null
 

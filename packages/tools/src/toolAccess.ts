@@ -1,4 +1,4 @@
-import type { ToolAccessContract, ToolResourceAccess } from '@fluxos/contracts/toolAccess'
+import type { ToolAccessContract, ToolResourceAccess } from '@kailoongos/contracts/toolAccess'
 
 const residentToolNames = new Set([
   'call_tool',

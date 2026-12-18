@@ -1,5 +1,5 @@
 {
-  "name": "@fluxos/tools",
+  "name": "@kailoongos/tools",
   "version": "1.0.1",
   "description": "Tool execution, search, memory, permissions and runtime processes",
   "type": "module",
@@ -158,8 +158,8 @@
     "node": ">=22.12.0"
   },
   "dependencies": {
-    "@fluxos/contracts": "*",
-    "@fluxos/platform": "*",
+    "@kailoongos/contracts": "*",
+    "@kailoongos/platform": "*",
     "@vscode/ripgrep": "^1.18.0",
     "minimatch": "^10.2.6",
     "undici": "^7.29.0",

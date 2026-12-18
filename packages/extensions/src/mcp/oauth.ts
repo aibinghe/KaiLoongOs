@@ -3,7 +3,7 @@ import type { OAuthClientProvider, OAuthDiscoveryState } from '@modelcontextprot
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
 import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
-import { getActiveProfilePaths } from '@fluxos/platform/profilePaths'
+import { getActiveProfilePaths } from '@kailoongos/platform/profilePaths'
 import {
   auth,
   selectResourceURL,

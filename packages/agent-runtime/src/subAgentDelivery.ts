@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
-import type { AgentTurn } from '@fluxos/contracts/agentTypes'
-import type { SubAgentHandoffReceipt } from '@fluxos/contracts/subAgentTypes'
+import type { AgentTurn } from '@kailoongos/contracts/agentTypes'
+import type { SubAgentHandoffReceipt } from '@kailoongos/contracts/subAgentTypes'
 import type { SubAgentCompletionDelivery, SubAgentCompletionResult } from './subAgentCompletionCoordinator'
 import type { SubAgentTaskManager } from './runtime/subAgentTaskManager'
 

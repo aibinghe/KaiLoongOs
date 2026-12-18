@@ -13,24 +13,24 @@ import {
   type TokenUsage,
   type ToolCall,
   type ToolResult,
-} from '@fluxos/contracts/agentTypes'
-import type { AgentStateProvider, APIConfig, APIModel } from '@fluxos/contracts/stateTypes'
-import type { SubAgentDefinition } from '@fluxos/contracts/subAgentTypes'
-import { stripTextToolCallMarkup } from '@fluxos/contracts/toolCallMarkup'
-import type { RequestOptions, Result, ToolExecutor } from '@fluxos/contracts/toolExecutor'
-import { orderProtocolsWithCache, recordWorkingProtocol } from '@fluxos/models/endpointCapabilityCache'
+} from '@kailoongos/contracts/agentTypes'
+import type { AgentStateProvider, APIConfig, APIModel } from '@kailoongos/contracts/stateTypes'
+import type { SubAgentDefinition } from '@kailoongos/contracts/subAgentTypes'
+import { stripTextToolCallMarkup } from '@kailoongos/contracts/toolCallMarkup'
+import type { RequestOptions, Result, ToolExecutor } from '@kailoongos/contracts/toolExecutor'
+import { orderProtocolsWithCache, recordWorkingProtocol } from '@kailoongos/models/endpointCapabilityCache'
 import {
   buildModelProtocolUrl,
   ModelProtocolRequestError,
   planModelProtocols,
   protocolLabel,
   type ModelProtocol,
-} from '@fluxos/models/modelProtocol'
-import { exchangeModelRequest, getModelProviderAdapter } from '@fluxos/models/modelProvider'
-import { runModelRequest } from '@fluxos/models/modelRequestOrchestrator'
-import type { ModelSurface } from '@fluxos/models/modelSurface'
-import { canonicalJsonStringify, sha256Short } from '@fluxos/platform/canonicalHash'
-import { getResidentToolsForMode, getToolByName } from '@fluxos/tools/toolRegistry'
+} from '@kailoongos/models/modelProtocol'
+import { exchangeModelRequest, getModelProviderAdapter } from '@kailoongos/models/modelProvider'
+import { runModelRequest } from '@kailoongos/models/modelRequestOrchestrator'
+import type { ModelSurface } from '@kailoongos/models/modelSurface'
+import { canonicalJsonStringify, sha256Short } from '@kailoongos/platform/canonicalHash'
+import { getResidentToolsForMode, getToolByName } from '@kailoongos/tools/toolRegistry'
 import type { CacheBreakResult, CacheMonitor } from '../cacheMonitor'
 import type { ContextManager } from '../contextManager'
 import { observeModelCache } from '../modelRequestCache'

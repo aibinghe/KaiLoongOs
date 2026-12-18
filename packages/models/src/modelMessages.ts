@@ -1,4 +1,4 @@
-import type { ToolResult } from '@fluxos/contracts/agentTypes'
+import type { ToolResult } from '@kailoongos/contracts/agentTypes'
 import { looksLikeDeepSeekModel, looksLikeGlmModel, looksLikeKimiModel } from './modelFamily'
 
 export type ModelMessage = Record<string, unknown>

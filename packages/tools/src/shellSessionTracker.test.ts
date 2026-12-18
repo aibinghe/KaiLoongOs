@@ -19,8 +19,8 @@ function makeTempDir(prefix: string): string {
 
 describe('ShellSessionTracker', () => {
   it('tracks per-conversation cwd inside workspace and auto-resets if directory is deleted or escapes boundary', () => {
-    const workspace = makeTempDir('fluxos-shell-tracker-ws-')
-    const outside = makeTempDir('fluxos-shell-tracker-out-')
+    const workspace = makeTempDir('kailoongos-shell-tracker-ws-')
+    const outside = makeTempDir('kailoongos-shell-tracker-out-')
     try {
       const subA = join(workspace, 'packages', 'tools')
       const subB = join(workspace, 'packages', 'models')
@@ -97,8 +97,8 @@ describe('ShellSessionTracker', () => {
   })
 
   it('parses zsh/bash/sh export -p and env -0 dumps and filters dangerous, secret, and out-of-bounds env vars', () => {
-    const workspace = makeTempDir('fluxos-env-tracker-ws-')
-    const outside = makeTempDir('fluxos-env-tracker-out-')
+    const workspace = makeTempDir('kailoongos-env-tracker-ws-')
+    const outside = makeTempDir('kailoongos-env-tracker-out-')
     try {
       const venvDir = join(workspace, '.venv')
       const venvBin = join(venvDir, 'bin')
@@ -199,7 +199,7 @@ describe('ShellSessionTracker', () => {
   })
 
   it.skipIf(process.platform === 'win32')('preserves user EXIT traps and exit codes while capturing cwd and exported env in zsh and bash', () => {
-    const workspace = makeTempDir('fluxos-trap-safe-')
+    const workspace = makeTempDir('kailoongos-trap-safe-')
     try {
       const subDir = join(workspace, 'subdir')
       mkdirSync(subDir, { recursive: true })

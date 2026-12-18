@@ -2,7 +2,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { MemoryHistoryHit, MemoryHistorySource } from '@fluxos/contracts/memoryTypes'
+import type { MemoryHistoryHit, MemoryHistorySource } from '@kailoongos/contracts/memoryTypes'
 import { LongTermMemory } from './longTerm'
 const roots: string[] = []
 afterEach(() => roots.splice(0).forEach(root => rmSync(root, { recursive: true, force: true })))

@@ -15,7 +15,7 @@ import {
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
-import type { ToolCall, ToolOutputSource, ToolResult } from '@fluxos/contracts/agentTypes'
+import type { ToolCall, ToolOutputSource, ToolResult } from '@kailoongos/contracts/agentTypes'
 
 export type ToolOutputSourceRef = ToolOutputSource & {
   spillPath?: string
@@ -55,8 +55,8 @@ const MIN_DISK_SPILL_CHARS = 4_096
 
 const gcScheduledRoots = new Set<string>()
 
-export function getFluxOsSpillRoot(): string {
-  return join(tmpdir(), 'fluxos-spill')
+export function getKaiLoongOsSpillRoot(): string {
+  return join(tmpdir(), 'kailoongos-spill')
 }
 
 function canonicalizeWithExistingAncestor(inputPath: string): string {
@@ -83,7 +83,7 @@ function canonicalizeWithExistingAncestor(inputPath: string): string {
   }
 }
 
-export function isFluxOsSpillPath(candidatePath: string, customSpillRoot?: string): boolean {
+export function isKaiLoongOsSpillPath(candidatePath: string, customSpillRoot?: string): boolean {
   if (typeof candidatePath !== 'string' || !candidatePath.trim() || candidatePath.includes('\0')) {
     return false
   }
@@ -92,7 +92,7 @@ export function isFluxOsSpillPath(candidatePath: string, customSpillRoot?: strin
     return false
   }
   try {
-    const rootRaw = customSpillRoot ?? getFluxOsSpillRoot()
+    const rootRaw = customSpillRoot ?? getKaiLoongOsSpillRoot()
     const canonicalRoot = canonicalizeWithExistingAncestor(rootRaw)
     const resolvedCandidate = resolve(trimmed)
 
@@ -137,8 +137,8 @@ function sanitizeSpillSegment(raw: string | undefined, fallback: string, maxLen 
   return cleaned || fallback
 }
 
-export async function pruneExpiredFluxOsSpillDirs(
-  spillRoot = getFluxOsSpillRoot(),
+export async function pruneExpiredKaiLoongOsSpillDirs(
+  spillRoot = getKaiLoongOsSpillRoot(),
   maxAgeMs = SPILL_GC_MAX_AGE_MS,
   now = Date.now(),
 ): Promise<number> {
@@ -204,7 +204,7 @@ function scheduleAsyncSpillGcOnce(spillRoot: string, maxAgeMs: number): void {
   if (gcScheduledRoots.has(spillRoot)) return
   gcScheduledRoots.add(spillRoot)
   queueMicrotask(() => {
-    void pruneExpiredFluxOsSpillDirs(spillRoot, maxAgeMs).catch(() => undefined)
+    void pruneExpiredKaiLoongOsSpillDirs(spillRoot, maxAgeMs).catch(() => undefined)
   })
 }
 
@@ -230,14 +230,14 @@ const DEFAULT_STORE_LIMITS: ToolOutputStoreLimits = {
   sourceChars: 1_000_000,
   totalChars: 4_000_000,
   ttlMs: 10 * 60_000,
-  spillRootDir: getFluxOsSpillRoot(),
+  spillRootDir: getKaiLoongOsSpillRoot(),
   enableDiskSpill: true,
   maxSpillBytes: MAX_SPILL_FILE_BYTES,
 }
 
 /**
  * Bounded in-memory LRU cache with real atomic `.log` disk spill
- * under `<os.tmpdir()>/fluxos-spill/session-<hash>/<callId>-<safeTool>.log`
+ * under `<os.tmpdir()>/kailoongos-spill/session-<hash>/<callId>-<safeTool>.log`
  * (up to 64 MiB per output, `0o700` dir / `0o600` file, async >7-day GC).
  */
 export class ToolOutputStore {
@@ -251,11 +251,11 @@ export class ToolOutputStore {
   private readonly spillGcMaxAgeMs: number
 
   static getSpillRootDir(): string {
-    return getFluxOsSpillRoot()
+    return getKaiLoongOsSpillRoot()
   }
 
   static isSpillPath(candidatePath: string, customSpillRoot?: string): boolean {
-    return isFluxOsSpillPath(candidatePath, customSpillRoot)
+    return isKaiLoongOsSpillPath(candidatePath, customSpillRoot)
   }
 
   constructor(private readonly limits: ToolOutputStoreLimits = DEFAULT_STORE_LIMITS) {
@@ -265,7 +265,7 @@ export class ToolOutputStore {
     }
     this.diskTtlMs = limits.diskTtlMs ?? Math.max(limits.ttlMs, DEFAULT_DISK_TTL_MS)
     const spillEnabled = limits.enableDiskSpill === true || Boolean(limits.spillRootDir)
-    this.spillRootDir = spillEnabled ? (limits.spillRootDir ?? getFluxOsSpillRoot()) : undefined
+    this.spillRootDir = spillEnabled ? (limits.spillRootDir ?? getKaiLoongOsSpillRoot()) : undefined
     this.storageDir = limits.storageDir ?? (this.spillRootDir ? join(this.spillRootDir, 'envelopes') : undefined)
     this.maxSpillBytes = limits.maxSpillBytes ?? MAX_SPILL_FILE_BYTES
     this.spillGcMaxAgeMs = limits.spillGcMaxAgeMs ?? SPILL_GC_MAX_AGE_MS
@@ -275,11 +275,11 @@ export class ToolOutputStore {
   }
 
   getSpillRootDir(): string {
-    return this.spillRootDir ?? getFluxOsSpillRoot()
+    return this.spillRootDir ?? getKaiLoongOsSpillRoot()
   }
 
   isSpillPath(candidatePath: string): boolean {
-    return isFluxOsSpillPath(candidatePath, this.spillRootDir)
+    return isKaiLoongOsSpillPath(candidatePath, this.spillRootDir)
   }
 
   clear(): void {

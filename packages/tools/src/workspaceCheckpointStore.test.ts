@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { hashText } from '@fluxos/platform/fileIO'
+import { hashText } from '@kailoongos/platform/fileIO'
 import { WorkspaceCheckpointStore } from './workspaceCheckpointStore'
 
 const cleanupDirs: string[] = []
@@ -14,8 +14,8 @@ afterEach(() => {
 
 describe('WorkspaceCheckpointStore (Zero-Intrusion Shadow Git)', () => {
   it('isolates concurrent captures and keeps raw CRLF bytes despite repository attributes', async () => {
-    const workspace = mkdtempSync(join(tmpdir(), 'fluxos-ckpt-ws-'))
-    const storage = mkdtempSync(join(tmpdir(), 'fluxos-ckpt-store-'))
+    const workspace = mkdtempSync(join(tmpdir(), 'kailoongos-ckpt-ws-'))
+    const storage = mkdtempSync(join(tmpdir(), 'kailoongos-ckpt-store-'))
     cleanupDirs.push(workspace, storage)
     const store = new WorkspaceCheckpointStore(workspace, storage)
     writeFileSync(join(workspace, '.gitattributes'), '*.txt text eol=lf\n')
@@ -33,8 +33,8 @@ describe('WorkspaceCheckpointStore (Zero-Intrusion Shadow Git)', () => {
   })
 
   it('captures, diffs, and atomically restores modified, deleted, and newly created files without creating .git in workspace', async () => {
-    const workspace = realpathSync.native(mkdtempSync(join(tmpdir(), 'fluxos-ckpt-ws-')))
-    const ckptRoot = realpathSync.native(mkdtempSync(join(tmpdir(), 'fluxos-ckpt-store-')))
+    const workspace = realpathSync.native(mkdtempSync(join(tmpdir(), 'kailoongos-ckpt-ws-')))
+    const ckptRoot = realpathSync.native(mkdtempSync(join(tmpdir(), 'kailoongos-ckpt-store-')))
     cleanupDirs.push(workspace, ckptRoot)
 
     mkdirSync(join(workspace, 'src'), { recursive: true })

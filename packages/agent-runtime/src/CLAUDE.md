@@ -1,6 +1,6 @@
 # Core Engine
 
-FluxOs `@fluxos/agent-runtime` owns the shared assistant execution loop, system prompt, context management, tool orchestration, permissions integration, task management, and subagent coordination.
+KaiLoongOs `@kailoongos/agent-runtime` owns the shared assistant execution loop, system prompt, context management, tool orchestration, permissions integration, task management, and subagent coordination.
 
 Important files:
 

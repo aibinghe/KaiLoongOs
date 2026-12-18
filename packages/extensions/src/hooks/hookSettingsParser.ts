@@ -10,8 +10,8 @@ import {
   type HookMatcherRule,
   type HookSecurityWarning,
   type HookSourceScope,
-} from '@fluxos/contracts/hookTypes'
-import { getActiveProfilePaths } from '@fluxos/platform/profilePaths'
+} from '@kailoongos/contracts/hookTypes'
+import { getActiveProfilePaths } from '@kailoongos/platform/profilePaths'
 import { isPlainObject } from './hookMatcher'
 
 function parseFailurePolicy(raw: unknown): HookFailurePolicy | undefined {

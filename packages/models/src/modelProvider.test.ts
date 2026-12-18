@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { AgentTool } from '@fluxos/contracts/agentTypes'
+import type { AgentTool } from '@kailoongos/contracts/agentTypes'
 import { getToolByName } from '../../tools/src/toolRegistry'
 import type { ModelProtocol } from './modelProtocol'
 import { SYSTEM_STATIC_BOUNDARY, clearLearnedMaxOutputTokens, getLearnedMaxOutputTokens, type CompletedStreamToolCall } from './index'
@@ -212,7 +212,7 @@ describe('independent model provider adapters', () => {
     const preparedMessages = prepared.body.messages as Array<{ role: string; content: Array<Record<string, unknown>> }>
     expect(preparedMessages.at(-1)?.content.at(-1)?.cache_control).toEqual({ type: 'ephemeral', ttl: '1h' })
     expect(prepared.prompt.system).toBe('Static kernel rules\n\nWorkspace: /repo')
-    expect(JSON.stringify(prepared.body)).not.toContain('FLUXOS_SYSTEM_STATIC_BOUNDARY')
+    expect(JSON.stringify(prepared.body)).not.toContain('KAILOONGOS_SYSTEM_STATIC_BOUNDARY')
     // Total cache_control breakpoints across tools + 2 system blocks + messages must stay <= 4
     const cacheControlMatches = JSON.stringify(prepared.body).match(/"cache_control":/g) ?? []
     expect(cacheControlMatches.length).toBeLessThanOrEqual(4)
@@ -240,7 +240,7 @@ describe('independent model provider adapters', () => {
       input.systemPrompt = combinedSystem
       input.messages = [{ role: 'system', content: combinedSystem }, { role: 'user', content: 'task' }]
       const req = getModelProviderAdapter(nonAnthropic).prepare(input)
-      expect(JSON.stringify(req.body)).not.toContain('FLUXOS_SYSTEM_STATIC_BOUNDARY')
+      expect(JSON.stringify(req.body)).not.toContain('KAILOONGOS_SYSTEM_STATIC_BOUNDARY')
       expect(req.prompt.system).toBe('Static kernel rules\n\nWorkspace: /repo')
     }
   })

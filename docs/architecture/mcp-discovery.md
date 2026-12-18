@@ -10,7 +10,7 @@ Discovery is a context-size optimization, **not authorization**. `call_tool` dis
 
 ## Token and substring matching
 
-`searchMcpTools` in `@fluxos/extensions/mcp/toolSearch` ranks tools by direct lexical overlap across `serverName`, `name`, and `description`:
+`searchMcpTools` in `@kailoongos/extensions/mcp/toolSearch` ranks tools by direct lexical overlap across `serverName`, `name`, and `description`:
 
 - Identifiers and prose are normalized with NFKC, split across camelCase, `snake_case`, `kebab-case`, whitespace, and individual CJK characters, and weighted by inverse document frequency (IDF).
 - Exact token matches in `serverName` / `name` rank above `description` token matches, with a secondary weight for multi-character substring matches.

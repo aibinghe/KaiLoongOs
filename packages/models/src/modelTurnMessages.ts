@@ -1,6 +1,6 @@
 import { existsSync, readFileSync } from 'node:fs'
-import type { AgentAttachment, AgentTurn, ToolResult } from '@fluxos/contracts/agentTypes'
-import { toolResultExecutionStatus } from '@fluxos/contracts/toolResultData'
+import type { AgentAttachment, AgentTurn, ToolResult } from '@kailoongos/contracts/agentTypes'
+import { toolResultExecutionStatus } from '@kailoongos/contracts/toolResultData'
 import { TOOL_VISUAL_EVIDENCE_PREFIX, formatToolResultForModel, isSyntheticContextText, type QuoteToolOutput } from './modelMessages'
 
 const THINKING_BLOCK_SOURCE_MODEL = new WeakMap<Record<string, unknown>, string>()

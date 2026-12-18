@@ -1,4 +1,4 @@
-import { decodeDeferredToolCall } from '@fluxos/tools/toolDiscovery'
+import { decodeDeferredToolCall } from '@kailoongos/tools/toolDiscovery'
 import { randomUUID } from 'node:crypto'
 import type {
   AgentConfig,
@@ -7,28 +7,28 @@ import type {
   AgentTurn,
   ToolCall,
   ToolResult,
-} from '@fluxos/contracts/agentTypes'
-import type { MemoryKind, MemoryScope } from '@fluxos/contracts/memoryTypes'
-import type { AgentStateProvider, APIConfig } from '@fluxos/contracts/stateTypes'
-import type { RequestOptions, Result, ToolExecutor, WebFetchResponse, WebSearchResponse } from '@fluxos/contracts/toolExecutor'
-import { toolInvocationKey, toolResultExecutionStatus, type ToolResultData } from '@fluxos/contracts/toolResultData'
+} from '@kailoongos/contracts/agentTypes'
+import type { MemoryKind, MemoryScope } from '@kailoongos/contracts/memoryTypes'
+import type { AgentStateProvider, APIConfig } from '@kailoongos/contracts/stateTypes'
+import type { RequestOptions, Result, ToolExecutor, WebFetchResponse, WebSearchResponse } from '@kailoongos/contracts/toolExecutor'
+import { toolInvocationKey, toolResultExecutionStatus, type ToolResultData } from '@kailoongos/contracts/toolResultData'
 import type {
   WorkflowCheckpointSpec,
   WorkflowProgressUpdate,
   WorkflowRunContract,
   WorkflowSurfaceSpec,
-} from '@fluxos/contracts/workflowSurfaceTypes'
-import type { McpClient } from '@fluxos/extensions/mcp/client'
-import { executeMcpTool, getMcpAgentTools, isMcpTool, parseMcpToolName } from '@fluxos/extensions/mcp/toolBridge'
-import { searchMcpTools } from '@fluxos/extensions/mcp/toolSearch'
-import { orderProtocolsWithCache, recordWorkingProtocol } from '@fluxos/models/endpointCapabilityCache'
-import type { ModelProtocol } from '@fluxos/models/modelProtocol'
-import { planModelProtocols } from '@fluxos/models/modelProtocol'
-import { getModelProviderAdapter } from '@fluxos/models/modelProvider'
-import type { ModelSurface } from '@fluxos/models/modelSurface'
-import { toolsToAnthropicFormat } from '@fluxos/models/toolSchemas'
-import { getToolByName, getToolsForMode, requiredActionFields } from '@fluxos/tools/toolRegistry'
-import { formatWebSources } from '@fluxos/tools/webSourceStore'
+} from '@kailoongos/contracts/workflowSurfaceTypes'
+import type { McpClient } from '@kailoongos/extensions/mcp/client'
+import { executeMcpTool, getMcpAgentTools, isMcpTool, parseMcpToolName } from '@kailoongos/extensions/mcp/toolBridge'
+import { searchMcpTools } from '@kailoongos/extensions/mcp/toolSearch'
+import { orderProtocolsWithCache, recordWorkingProtocol } from '@kailoongos/models/endpointCapabilityCache'
+import type { ModelProtocol } from '@kailoongos/models/modelProtocol'
+import { planModelProtocols } from '@kailoongos/models/modelProtocol'
+import { getModelProviderAdapter } from '@kailoongos/models/modelProvider'
+import type { ModelSurface } from '@kailoongos/models/modelSurface'
+import { toolsToAnthropicFormat } from '@kailoongos/models/toolSchemas'
+import { getToolByName, getToolsForMode, requiredActionFields } from '@kailoongos/tools/toolRegistry'
+import { formatWebSources } from '@kailoongos/tools/webSourceStore'
 import type { ApprovalCoordinator } from './approvalCoordinator'
 import type { AgentRunControl } from './runControl'
 import { toolFailure, type ToolDispatchOutput } from './toolDispatchResult'

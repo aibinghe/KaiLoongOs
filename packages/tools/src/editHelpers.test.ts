@@ -356,7 +356,7 @@ describe('applyEdit & 6-stage deterministic cascade', () => {
 
 describe('findClosestWorkspaceFile typo suggestions', () => {
   it('finds sibling Levenshtein <= 3 matches, extension stem matches, and nested exact-basename matches', () => {
-    const root = mkdtempSync(join(tmpdir(), 'fluxos-typo-hint-'))
+    const root = mkdtempSync(join(tmpdir(), 'kailoongos-typo-hint-'))
     tempRoots.push(root)
     mkdirSync(join(root, 'src', 'components'), { recursive: true })
     mkdirSync(join(root, 'node_modules', 'pkg'), { recursive: true })

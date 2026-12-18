@@ -1,4 +1,4 @@
-import type { FileRangeResult } from '@fluxos/contracts/toolExecutor'
+import type { FileRangeResult } from '@kailoongos/contracts/toolExecutor'
 
 /** Bounded accumulation even when a physical line has no newline for gigabytes. */
 export async function readTextLineRange(chunks: AsyncIterable<string>, offset: number, limit: number, maxBytes: number): Promise<FileRangeResult> {

@@ -15,7 +15,7 @@ export type {
   WorkStep,
   WorkStepControlAction,
   WorkStepStatus,
-} from '@fluxos/contracts/workExecutionTypes'
+} from '@kailoongos/contracts/workExecutionTypes'
 export { ContextManager } from './contextManager'
 export { createAgentRuntime } from './runtime/agentRuntime'
 export type { AgentRuntime, CreateAgentRuntimeOptions } from './runtime/agentRuntime'
@@ -27,19 +27,19 @@ export {
   getPresetByIdOrModelFrom,
   loadConfig,
   saveConfig,
-} from '@fluxos/models/config'
-export type { ModelCapabilities, ModelMetadataSource, ModelPreset, FluxAgentConfig } from '@fluxos/models/config'
-export { discoverModelPresets, getModelPresets, readCachedModelDiscovery } from '@fluxos/models/modelDiscovery'
-export type { ModelDiscoveryResult } from '@fluxos/models/modelDiscovery'
-export { createFluxAgentRequestHeaders, getFluxAgentClientIdentity } from '@fluxos/models/clientIdentity'
-export { configureNetworkProxy, describeNetworkProxy, readWindowsProxySettings, resolveNetworkProxy } from '@fluxos/platform/networkProxy'
-export type { NetworkProxyConfiguration, NetworkProxyStatus, WindowsProxySettings } from '@fluxos/platform/networkProxy'
+} from '@kailoongos/models/config'
+export type { ModelCapabilities, ModelMetadataSource, ModelPreset, FluxAgentConfig } from '@kailoongos/models/config'
+export { discoverModelPresets, getModelPresets, readCachedModelDiscovery } from '@kailoongos/models/modelDiscovery'
+export type { ModelDiscoveryResult } from '@kailoongos/models/modelDiscovery'
+export { createFluxAgentRequestHeaders, getFluxAgentClientIdentity } from '@kailoongos/models/clientIdentity'
+export { configureNetworkProxy, describeNetworkProxy, readWindowsProxySettings, resolveNetworkProxy } from '@kailoongos/platform/networkProxy'
+export type { NetworkProxyConfiguration, NetworkProxyStatus, WindowsProxySettings } from '@kailoongos/platform/networkProxy'
 export { DefaultAgentStateProvider } from './runtime/stateProvider'
 export type { AgentRuntimeConfig } from './runtime/stateProvider'
-export { NodeToolExecutor } from '@fluxos/tools/nodeToolExecutor'
-export { RuntimeTaskManager } from '@fluxos/tools/runtimeTaskManager'
-export { getRuntimeInfo } from '@fluxos/platform/runtime'
-export { getChildProcessSpawnOptions, getDefaultShellSpec, usesProcessGroup } from '@fluxos/platform/process'
+export { NodeToolExecutor } from '@kailoongos/tools/nodeToolExecutor'
+export { RuntimeTaskManager } from '@kailoongos/tools/runtimeTaskManager'
+export { getRuntimeInfo } from '@kailoongos/platform/runtime'
+export { getChildProcessSpawnOptions, getDefaultShellSpec, usesProcessGroup } from '@kailoongos/platform/process'
 export { SubAgentTaskManager } from './runtime/subAgentTaskManager'
 export { SubAgentCompletionCoordinator } from './subAgentCompletionCoordinator'
 export { SubAgentBudget, DEFAULT_SUB_AGENT_BUDGET } from './subAgentBudget'
@@ -50,7 +50,7 @@ export type {
   RuntimeTaskManagerOptions,
   RuntimeTaskUpdate,
   RuntimeTaskOutput,
-} from '@fluxos/tools/runtimeTaskManager'
+} from '@kailoongos/tools/runtimeTaskManager'
 export type {
   SubAgentCompletionResult,
   SubAgentCompletionStats,
@@ -81,16 +81,16 @@ export type {
   RuntimeTaskFilter,
   RuntimeTaskKind,
   RuntimeTaskStatus,
-} from '@fluxos/contracts/runtimeTaskTypes'
+} from '@kailoongos/contracts/runtimeTaskTypes'
 export {
   getAllTools,
   getToolsForMode,
   getToolByName,
   getToolsByCategory,
-} from '@fluxos/tools/toolRegistry'
-export { PermissionPipeline, createDefaultPipeline } from '@fluxos/tools/permissions'
-export { runModelRequest } from '@fluxos/models/modelRequestOrchestrator'
-export type { ModelProtocolFallback, ModelRequestOrchestratorOptions } from '@fluxos/models/modelRequestOrchestrator'
+} from '@kailoongos/tools/toolRegistry'
+export { PermissionPipeline, createDefaultPipeline } from '@kailoongos/tools/permissions'
+export { runModelRequest } from '@kailoongos/models/modelRequestOrchestrator'
+export type { ModelProtocolFallback, ModelRequestOrchestratorOptions } from '@kailoongos/models/modelRequestOrchestrator'
 export { executeToolCallBatches, partitionToolCalls } from './toolCallOrchestrator'
 export type { ToolCallBatch, ToolCallExecutionOptions, ToolCallPartitionOptions } from './toolCallOrchestrator'
 export { planContextCompaction, splitTurnsForCompaction } from './contextCompactionBoundary'
@@ -98,9 +98,9 @@ export type { ContextCompactionPlan, ContextCompactionPlanOptions } from './cont
 export { dispatchTaskTool } from './taskToolDispatcher'
 export type { TaskSystemCreationEvent, TaskToolDispatchContext } from './taskToolDispatcher'
 
-export * from '@fluxos/platform/profilePaths'
-export * from '@fluxos/platform/networkProxy'
-export * from '@fluxos/extensions'
+export * from '@kailoongos/platform/profilePaths'
+export * from '@kailoongos/platform/networkProxy'
+export * from '@kailoongos/extensions'
 export * from './runtime/approvalCoordinator'
 export * from './runtime/sessionRegistry'
 export * from './runtime/systems/index'
@@ -108,7 +108,7 @@ export * from './runtime/systems/index'
 export { AgentOrchestrator } from './agentOrchestrator'
 export type { AgentOrchestratorHost } from './agentOrchestrator'
 
-export { toolsToOpenAIFormat, toolsToAnthropicFormat } from '@fluxos/models/toolSchemas'
+export { toolsToOpenAIFormat, toolsToAnthropicFormat } from '@kailoongos/models/toolSchemas'
 
 export {
   StreamingToolScheduler,
@@ -212,9 +212,9 @@ export type {
 
 export {
   ToolOutputStore,
-  getFluxOsSpillRoot,
-  isFluxOsSpillPath,
-  pruneExpiredFluxOsSpillDirs,
+  getKaiLoongOsSpillRoot,
+  isKaiLoongOsSpillPath,
+  pruneExpiredKaiLoongOsSpillDirs,
 } from './runtime/toolOutputStore'
 
 export * from './sdk'

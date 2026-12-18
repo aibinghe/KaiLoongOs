@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { getAllTools, getResidentToolsForMode, getToolByName, getToolsForMode, validateToolArgs } from '@fluxos/tools/toolRegistry'
-import { toolsToAnthropicFormat, toolsToOpenAIFormat } from '@fluxos/models/toolSchemas'
+import { getAllTools, getResidentToolsForMode, getToolByName, getToolsForMode, validateToolArgs } from '@kailoongos/tools/toolRegistry'
+import { toolsToAnthropicFormat, toolsToOpenAIFormat } from '@kailoongos/models/toolSchemas'
 
 describe('run_command concurrency safety', () => {
   it.each([
@@ -72,7 +72,7 @@ describe('orthogonal tool catalog contracts', () => {
   it('validates consolidated domain tool arguments', () => {
     expect(validateToolArgs('terminal', { action: 'read', terminal_id: 'term-1', wait_ms: 1000 })).toEqual({ valid: true })
     expect(validateToolArgs('terminal', { action: 'invalid' })).toMatchObject({ valid: false })
-    expect(validateToolArgs('web', { action: 'search', query: 'fluxos' })).toEqual({ valid: true })
+    expect(validateToolArgs('web', { action: 'search', query: 'kailoongos' })).toEqual({ valid: true })
     expect(validateToolArgs('memory', { action: 'list' })).toEqual({ valid: true })
     expect(validateToolArgs('agent', { action: 'spawn', agent_type: 'research', objective: 'inspect' }).valid).toBe(false)
     expect(validateToolArgs('agent', { action: 'spawn', name: 'reader', agent_type: 'research', objective: 'inspect' })).toEqual({ valid: true })

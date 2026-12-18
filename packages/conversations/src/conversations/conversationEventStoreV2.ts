@@ -1,4 +1,4 @@
-import { isModelRequestRecord, isTokenUsage } from '@fluxos/contracts/modelUsage'
+import { isModelRequestRecord, isTokenUsage } from '@kailoongos/contracts/modelUsage'
 import { createHash, randomUUID } from 'node:crypto'
 import { closeSync, existsSync, fsyncSync, ftruncateSync, mkdirSync, openSync, readFileSync, readSync, renameSync, writeFileSync, writeSync } from 'node:fs'
 
@@ -13,11 +13,11 @@ import type {
   AnyConversationEventV2,
   ConversationEventPageV2,
 } from './conversationV2Types'
-import type { ModelSurfaceSnapshotPlacement } from '@fluxos/contracts/modelSurfaceTypes'
+import type { ModelSurfaceSnapshotPlacement } from '@kailoongos/contracts/modelSurfaceTypes'
 import { CONVERSATION_DATA_SCHEMA_VERSION, CONVERSATION_TURN_METADATA_FIELDS } from './conversationV2Types'
 import { isConversationAttachment } from './conversationAttachments'
 import { isConversationV2Id } from './conversationV2Ids'
-import { withFileLockSync } from '@fluxos/platform/fileIO'
+import { withFileLockSync } from '@kailoongos/platform/fileIO'
 import { ConversationJournalIndexes, conversationJournalVersion, type ConversationJournalIndex } from './conversationJournalIndex'
 
 const DEFAULT_PAGE_LIMIT = 200

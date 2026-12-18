@@ -20,9 +20,9 @@ import type {
   MemoryForgetResponse,
   MemoryUpdateRequest,
   MemoryUpdateResponse,
-} from '@fluxos/contracts/memoryTypes'
+} from '@kailoongos/contracts/memoryTypes'
 import { sanitizeMemoryText } from './sanitizer'
-import { withFileLockSync } from '@fluxos/platform/fileIO'
+import { withFileLockSync } from '@kailoongos/platform/fileIO'
 
 const DYNAMIC_STORE_SOFT_CAP = 500
 export const MAX_MEMORY_ANCHOR_BYTES = 2 * 1024 * 1024

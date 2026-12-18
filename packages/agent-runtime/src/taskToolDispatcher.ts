@@ -1,6 +1,6 @@
 import { toolFailure, type ToolDispatchOutput } from './runtime/toolDispatchResult'
-import type { TaskNode, TaskPriority, TaskStatus } from '@fluxos/contracts/agentTypes'
-import { toolRecovery, type TaskMutationReceipt } from '@fluxos/contracts/toolResultData'
+import type { TaskNode, TaskPriority, TaskStatus } from '@kailoongos/contracts/agentTypes'
+import { toolRecovery, type TaskMutationReceipt } from '@kailoongos/contracts/toolResultData'
 import { TaskManager, TaskNotificationError } from './taskManager'
 
 export type TaskSystemCreationEvent = {

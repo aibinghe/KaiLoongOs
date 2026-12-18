@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import type { AgentTurn } from '@fluxos/contracts/agentTypes'
+import type { AgentTurn } from '@kailoongos/contracts/agentTypes'
 import { turnToModelMessages } from '../modelTurnMessages'
 import { completeModelExchange } from './completion'
 import { OpenAIChatStreamParser } from './openAIChatStream'

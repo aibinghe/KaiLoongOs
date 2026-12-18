@@ -28,7 +28,7 @@ function defaultRunCompiler(compiler, args, cwd) {
 
 /**
  * Best-effort, strictly non-failing native sandbox helper compiler invoked during
- * `@fluxos/platform` build. Compiles `fluxsbx-linux-landlock` on Linux or `fluxsbx-win.exe`
+ * `@kailoongos/platform` build. Compiles `fluxsbx-linux-landlock` on Linux or `fluxsbx-win.exe`
  * on Windows when a local C compiler (`cc`/`gcc`/`clang`/`cl`) is installed.
  */
 export function buildNativeHelpers(options = {}) {

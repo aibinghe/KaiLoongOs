@@ -1,8 +1,8 @@
-import type { AgentTool, ToolCall, ToolResult } from '@fluxos/contracts/agentTypes'
+import type { AgentTool, ToolCall, ToolResult } from '@kailoongos/contracts/agentTypes'
 import { ToolExecutionLedger } from '../toolExecutionLedger'
 import { type AgentRunControl, createAgentRunInterruption, resolveAgentRunInterruption } from './runControl'
 import { createInterruptedToolResult, finalizeToolRecovery, settleToolExecution } from './toolExecutionResult'
-import type { ToolRecovery } from '@fluxos/contracts/toolResultData'
+import type { ToolRecovery } from '@kailoongos/contracts/toolResultData'
 import {
   acquireToolWriteAsync,
   needsOperationReceipt,

@@ -9,31 +9,31 @@ import type {
   ChangeSummary,
   ToolCall,
   ToolResult,
-} from '@fluxos/contracts/agentTypes'
-import type { HookEventName } from '@fluxos/contracts/hookTypes'
-import type { RetrievalResult, RetrievedResource } from '@fluxos/contracts/retrievalTypes'
-import type { AgentStateProvider } from '@fluxos/contracts/stateTypes'
-import type { ToolExecutor, SearchContentHit, SearchContentPage, CodeNavigationRequest } from '@fluxos/contracts/toolExecutor'
-import type { TreeNode } from '@fluxos/contracts/types'
-import type { HookEngine } from '@fluxos/extensions/hooks/hookEngine'
-import type { ModelSurface } from '@fluxos/models/modelSurface'
-import { hashText } from '@fluxos/platform/fileIO'
-import { resolvePath, toWorkspaceRelative } from '@fluxos/platform/pathUtils'
-import { canComputeDiff, computeHunks, summarizeHunks } from '@fluxos/presentation/diffCompute'
-import { parseApplyPatch } from '@fluxos/tools/applyPatch'
-import { applyEdit, stripLineNumberPrefix } from '@fluxos/tools/editHelpers'
-import { diagnoseEditedFiles } from '@fluxos/tools/postEditDiagnostics'
+} from '@kailoongos/contracts/agentTypes'
+import type { HookEventName } from '@kailoongos/contracts/hookTypes'
+import type { RetrievalResult, RetrievedResource } from '@kailoongos/contracts/retrievalTypes'
+import type { AgentStateProvider } from '@kailoongos/contracts/stateTypes'
+import type { ToolExecutor, SearchContentHit, SearchContentPage, CodeNavigationRequest } from '@kailoongos/contracts/toolExecutor'
+import type { TreeNode } from '@kailoongos/contracts/types'
+import type { HookEngine } from '@kailoongos/extensions/hooks/hookEngine'
+import type { ModelSurface } from '@kailoongos/models/modelSurface'
+import { hashText } from '@kailoongos/platform/fileIO'
+import { resolvePath, toWorkspaceRelative } from '@kailoongos/platform/pathUtils'
+import { canComputeDiff, computeHunks, summarizeHunks } from '@kailoongos/presentation/diffCompute'
+import { parseApplyPatch } from '@kailoongos/tools/applyPatch'
+import { applyEdit, stripLineNumberPrefix } from '@kailoongos/tools/editHelpers'
+import { diagnoseEditedFiles } from '@kailoongos/tools/postEditDiagnostics'
 import {
   codeNavigationResult,
   contentSearchResult,
   fileSearchResult,
   formatCodeNavigation,
   formatRetrievalResult,
-} from '@fluxos/tools/retrievalResults'
+} from '@kailoongos/tools/retrievalResults'
 import type { ObservedFileRegistry } from './observedFileRegistry'
 import { executePatch, mergePostEditDiagnosticsBlocks } from './patchExecution'
 import { fileMutationOutput, toolFailure, type ToolDispatchOutput } from './toolDispatchResult'
-import { isFluxOsSpillPath, ToolOutputReadError, type ToolOutputStore } from './toolOutputStore'
+import { isKaiLoongOsSpillPath, ToolOutputReadError, type ToolOutputStore } from './toolOutputStore'
 import type { WorkspaceCasStoreLike } from './workspaceCasStore'
 
 const DEFAULT_MODEL_READ_LINES = 2_000
@@ -361,7 +361,7 @@ export class WorkspaceFileTools {
         const entries = await fsReaddir(dir, { withFileTypes: true })
         for (const entry of entries) {
           const full = join(dir, entry.name)
-          if (!isFluxOsSpillPath(full)) continue
+          if (!isKaiLoongOsSpillPath(full)) continue
           if (entry.isDirectory()) {
             await collectDir(full, depth + 1)
           } else if (entry.isFile()) {
@@ -460,7 +460,7 @@ export class WorkspaceFileTools {
     const updatedPaths: string[] = []
     for (const entry of recentTracked) {
       if (signal?.aborted) break
-      if (isFluxOsSpillPath(entry.canonicalPath)) continue
+      if (isKaiLoongOsSpillPath(entry.canonicalPath)) continue
       try {
         let st: Stats | undefined
         try {
@@ -562,8 +562,8 @@ export class WorkspaceFileTools {
 
       case 'read_file': {
         const rawPathArg = String(args.path ?? '')
-        const filePath = isFluxOsSpillPath(rawPathArg) ? rawPathArg : resolvePath(basePath, rawPathArg)
-        const readingSpillFile = isFluxOsSpillPath(filePath)
+        const filePath = isKaiLoongOsSpillPath(rawPathArg) ? rawPathArg : resolvePath(basePath, rawPathArg)
+        const readingSpillFile = isKaiLoongOsSpillPath(filePath)
         if (
           !readingSpillFile
           && args.byte_offset == null
@@ -1115,7 +1115,7 @@ export class WorkspaceFileTools {
       case 'search_content': {
         const rawDirArg = typeof args.path === 'string' && args.path.trim() ? args.path.trim() : undefined
         const dirPath = rawDirArg
-          ? (isFluxOsSpillPath(rawDirArg) ? rawDirArg : resolvePath(basePath, rawDirArg))
+          ? (isKaiLoongOsSpillPath(rawDirArg) ? rawDirArg : resolvePath(basePath, rawDirArg))
           : basePath
         const filePattern = (args.file_pattern || args.glob) as string | undefined
         const caseSensitive = args.case_sensitive === true
@@ -1124,7 +1124,7 @@ export class WorkspaceFileTools {
         const contextAfter = (args.context_after ?? ctxLines ?? undefined) as number | undefined
         const limitOpt = (args.head_limit ?? args.max_results ?? undefined) as number | undefined
 
-        if (isFluxOsSpillPath(dirPath)) {
+        if (isKaiLoongOsSpillPath(dirPath)) {
           try {
             const page = await this.searchVerifiedSpillPath(
               String(args.pattern ?? ''),

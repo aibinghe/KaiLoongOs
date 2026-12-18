@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { ModelRequestTracker, prepareModelRequestTracking } from './modelRequestTracker'
-import type { ModelRequestRecord } from '@fluxos/contracts/agentTypes'
+import type { ModelRequestRecord } from '@kailoongos/contracts/agentTypes'
 
 const track = (body: Record<string, unknown>) => prepareModelRequestTracking(body, JSON.stringify(body))
 const input = { requestId: 'logical', protocol: 'openai_responses' as const, provider: 'custom', model: 'test',

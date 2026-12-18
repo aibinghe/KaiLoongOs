@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
-import type { ToolCall } from '@fluxos/contracts/agentTypes'
-import { toolInvocationKey } from '@fluxos/contracts/toolResultData'
+import type { ToolCall } from '@kailoongos/contracts/agentTypes'
+import { toolInvocationKey } from '@kailoongos/contracts/toolResultData'
 
 export const CONVERSATION_V2_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u
 export const CONVERSATION_V2_UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu

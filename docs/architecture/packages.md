@@ -1,6 +1,6 @@
-# FluxOs package architecture
+# KaiLoongOs package architecture
 
-FluxOs is organized as nine MIT-licensed TypeScript workspace libraries published under `@fluxos/*` with explicit `exports` maps. Host applications (such as CLI/TUI or desktop clients) own UI rendering, native OS integrations, and session hosting; none of the `@fluxos/*` packages depend on a host application.
+KaiLoongOs is organized as nine MIT-licensed TypeScript workspace libraries published under `@kailoongos/*` with explicit `exports` maps. Host applications (such as CLI/TUI or desktop clients) own UI rendering, native OS integrations, and session hosting; none of the `@kailoongos/*` packages depend on a host application.
 
 ## Ownership
 
@@ -20,19 +20,19 @@ FluxOs is organized as nine MIT-licensed TypeScript workspace libraries publishe
 
 ## Direct domain dependencies
 
-The table below lists internal `@fluxos/*` dependencies declared in each package manifest and verified by `scripts/verify-architecture.mjs`.
+The table below lists internal `@kailoongos/*` dependencies declared in each package manifest and verified by `scripts/verify-architecture.mjs`.
 
 | Package | Direct domain dependencies |
 | --- | --- |
-| `@fluxos/contracts` | none |
-| `@fluxos/platform` | none |
-| `@fluxos/models` | `@fluxos/contracts`, `@fluxos/platform` |
-| `@fluxos/tools` | `@fluxos/contracts`, `@fluxos/platform` |
-| `@fluxos/extensions` | `@fluxos/contracts`, `@fluxos/platform` |
-| `@fluxos/presentation` | `@fluxos/contracts` |
-| `@fluxos/agent-runtime` | `@fluxos/contracts`, `@fluxos/extensions`, `@fluxos/models`, `@fluxos/platform`, `@fluxos/presentation`, `@fluxos/tools` |
-| `@fluxos/conversations` | `@fluxos/agent-runtime`, `@fluxos/contracts`, `@fluxos/models`, `@fluxos/platform`, `@fluxos/presentation` |
-| `@fluxos/profiles` | `@fluxos/conversations`, `@fluxos/platform` |
+| `@kailoongos/contracts` | none |
+| `@kailoongos/platform` | none |
+| `@kailoongos/models` | `@kailoongos/contracts`, `@kailoongos/platform` |
+| `@kailoongos/tools` | `@kailoongos/contracts`, `@kailoongos/platform` |
+| `@kailoongos/extensions` | `@kailoongos/contracts`, `@kailoongos/platform` |
+| `@kailoongos/presentation` | `@kailoongos/contracts` |
+| `@kailoongos/agent-runtime` | `@kailoongos/contracts`, `@kailoongos/extensions`, `@kailoongos/models`, `@kailoongos/platform`, `@kailoongos/presentation`, `@kailoongos/tools` |
+| `@kailoongos/conversations` | `@kailoongos/agent-runtime`, `@kailoongos/contracts`, `@kailoongos/models`, `@kailoongos/platform`, `@kailoongos/presentation` |
+| `@kailoongos/profiles` | `@kailoongos/conversations`, `@kailoongos/platform` |
 
 ## Runtime and persistence boundaries
 

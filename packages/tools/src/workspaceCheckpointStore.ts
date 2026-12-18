@@ -8,7 +8,7 @@ import {
   unlinkSync,
   writeFileSync,
 } from 'node:fs'
-import { hashText } from '@fluxos/platform/fileIO'
+import { hashText } from '@kailoongos/platform/fileIO'
 import { homedir, tmpdir } from 'node:os'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { SHADOW_CHECKPOINT_EXCLUDE_PATTERNS } from './workspacePathPolicy'

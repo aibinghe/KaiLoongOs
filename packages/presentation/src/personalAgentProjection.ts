@@ -4,7 +4,7 @@
 // - Deterministic 3-layer execution projector (L1 glanceable, L2 steps/viewport, L3 raw trace)
 // - Generative UI envelope extractor (<flux-card>, <flux-react>)
 // - Draft diff line builder for GrokBot-style inline edit cards
-// Zero Node built-in imports allowed in @fluxos/presentation.
+// Zero Node built-in imports allowed in @kailoongos/presentation.
 // ============================================================================
 
 import type {
@@ -21,7 +21,7 @@ import type {
   ThreeLayerRunProjection,
   ThreeLayerStep,
   ThreeLayerToolTraceEntry,
-} from '@fluxos/contracts/personalAgentTypes'
+} from '@kailoongos/contracts/personalAgentTypes'
 import {
   MAX_DIFF_INPUT_LINES,
   canComputeDiff,

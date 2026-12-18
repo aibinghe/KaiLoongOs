@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { SYSTEM_STATIC_BOUNDARY, splitSystemStaticBoundary } from '@fluxos/models'
-import { countTextTokens } from '@fluxos/models/tokenCounter'
+import { SYSTEM_STATIC_BOUNDARY, splitSystemStaticBoundary } from '@kailoongos/models'
+import { countTextTokens } from '@kailoongos/models/tokenCounter'
 import { buildSystemPrompt, resolveDefaultShell } from './systemPrompt'
 
 describe('buildSystemPrompt', () => {
@@ -11,7 +11,7 @@ describe('buildSystemPrompt', () => {
     const prompt = buildSystemPrompt('vibe')
     const [staticPart] = splitSystemStaticBoundary(prompt)
     expect(staticPart).toBe('You are KaiLoong Harness.')
-    expect(prompt).not.toContain('You are FluxOs,')
+    expect(prompt).not.toContain('You are KaiLoongOs,')
   })
 
   it('keeps the static prefix before SYSTEM_STATIC_BOUNDARY byte-identical across workspace configurations', () => {

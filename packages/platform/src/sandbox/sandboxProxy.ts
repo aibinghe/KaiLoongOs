@@ -549,7 +549,7 @@ export class SandboxNetworkProxy {
         const rawUrl = req.url || ''
         if (!rawUrl.startsWith('http://')) {
           res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' })
-          res.end('FluxOs Sandbox Proxy: only absolute http:// proxy requests or CONNECT tunnels are supported.\n')
+          res.end('KaiLoongOs Sandbox Proxy: only absolute http:// proxy requests or CONNECT tunnels are supported.\n')
           return
         }
         const parsed = new URL(rawUrl)
@@ -559,7 +559,7 @@ export class SandboxNetworkProxy {
         const dialed = await this.authorizeAndDial(parsed.hostname, port, 'http-proxy')
         if (!dialed.ok) {
           res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' })
-          res.end(`Connection blocked by FluxOs OS sandbox network policy: ${dialed.reason}\n`)
+          res.end(`Connection blocked by KaiLoongOs OS sandbox network policy: ${dialed.reason}\n`)
           return
         }
         const headers: Record<string, string | string[] | undefined> = {
@@ -631,7 +631,7 @@ export class SandboxNetworkProxy {
       }
       if (!dialed.ok) {
         socket.write(
-          `HTTP/1.1 403 Forbidden\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\nConnection blocked by FluxOs OS sandbox network policy: ${dialed.reason}\n`,
+          `HTTP/1.1 403 Forbidden\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\nConnection blocked by KaiLoongOs OS sandbox network policy: ${dialed.reason}\n`,
         )
         socket.end()
         return

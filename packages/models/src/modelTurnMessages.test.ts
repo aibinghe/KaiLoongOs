@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { AgentTurn, ToolCall } from '@fluxos/contracts/agentTypes'
+import type { AgentTurn, ToolCall } from '@kailoongos/contracts/agentTypes'
 import { normalizeAnthropicToolMessages } from './modelMessages'
 import { toResponsesInput } from './modelProtocol'
 import { turnToModelMessages } from './modelTurnMessages'

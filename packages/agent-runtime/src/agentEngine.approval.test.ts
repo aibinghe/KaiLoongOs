@@ -2,8 +2,8 @@ import { describe, expect, it } from 'vitest'
 import type { AgentEventType } from './agentEngine'
 import { AgentEngine } from './agentEngine'
 import { DefaultAgentStateProvider } from './runtime/stateProvider'
-import type { ToolCall, ToolResult } from '@fluxos/contracts/agentTypes'
-import type { ToolExecutor } from '@fluxos/contracts/toolExecutor'
+import type { ToolCall, ToolResult } from '@kailoongos/contracts/agentTypes'
+import type { ToolExecutor } from '@kailoongos/contracts/toolExecutor'
 
 describe('AgentEngine concurrent approval requests', () => {
   it.each(['abort', 'destroy'] as const)('preserves workflow cancellation on %s', async action => {

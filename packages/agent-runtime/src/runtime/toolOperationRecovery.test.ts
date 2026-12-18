@@ -2,9 +2,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import type { ToolCall, ToolResult } from '@fluxos/contracts/agentTypes'
+import type { ToolCall, ToolResult } from '@kailoongos/contracts/agentTypes'
 import { createAgentRuntime, type AgentRuntime } from './agentRuntime'
-import { ToolOperationStore } from '@fluxos/tools/toolOperationStore'
+import { ToolOperationStore } from '@kailoongos/tools/toolOperationStore'
 import { toolCallSignature } from '../toolExecutionLedger'
 
 const roots: string[] = []

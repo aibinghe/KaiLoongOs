@@ -5,7 +5,7 @@ import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } 
 import { parentPort, workerData } from 'node:worker_threads'
 import { Minimatch } from 'minimatch'
 import ts from 'typescript'
-import type { CodeLocation, CodeNavigationRequest, CodeNavigationResult, Result } from '@fluxos/contracts/toolExecutor'
+import type { CodeLocation, CodeNavigationRequest, CodeNavigationResult, Result } from '@kailoongos/contracts/toolExecutor'
 
 type WorkerNavigationOperation =
   | CodeNavigationRequest['operation']

@@ -11,15 +11,15 @@ import type {
   HookPayload,
   HookSecurityWarning,
   HttpHookHandlerConfig,
-} from '@fluxos/contracts/hookTypes'
-import { buildSanitizedChildEnv } from '@fluxos/platform/envScrubber'
-import { createProcessTerminator } from '@fluxos/platform/process'
+} from '@kailoongos/contracts/hookTypes'
+import { buildSanitizedChildEnv } from '@kailoongos/platform/envScrubber'
+import { createProcessTerminator } from '@kailoongos/platform/process'
 import {
   SandboxUnavailableError,
   type PlatformCapabilityProfile,
   type PlatformSandboxConfig,
   type SandboxManager,
-} from '@fluxos/platform/sandbox'
+} from '@kailoongos/platform/sandbox'
 import {
   cloneHookPayload,
   defaultBlockingDecisionForEvent,

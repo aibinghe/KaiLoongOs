@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { createWorkExecutionFixture } from '@fluxos/contracts/testing/workExecutionFixture'
+import { createWorkExecutionFixture } from '@kailoongos/contracts/testing/workExecutionFixture'
 import { ConversationEventNormalizer } from './conversationEventNormalizer'
 
 describe('shared execution event contract', () => {

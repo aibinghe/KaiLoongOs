@@ -9,8 +9,8 @@
 
 import * as fs from 'fs'
 import * as path from 'path'
-import type { Memory, MemoryFileAnchor, MemoryGroup } from '@fluxos/contracts/memoryTypes'
-import { sha256Short } from '@fluxos/platform/canonicalHash'
+import type { Memory, MemoryFileAnchor, MemoryGroup } from '@kailoongos/contracts/memoryTypes'
+import { sha256Short } from '@kailoongos/platform/canonicalHash'
 import { CONTROL_TOKEN_PATTERNS, INVISIBLE_CODEPOINTS, sanitizeMemoryText } from './sanitizer'
 
 interface LoaderContext {

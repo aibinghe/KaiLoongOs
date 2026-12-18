@@ -20,8 +20,8 @@
 
 各模块的职责划分如下：
 
-- `@fluxos/contracts/memoryTypes`：定义 `Memory`、`MemoryPolicy`、`MemoryHistorySource`、`MemoryHistoryHit` 与维护状态接口。
-- `@fluxos/conversations/conversations/conversationMemoryIndex`：基于当前会话投影增量维护可重建的倒排分片索引，记录会话 ID、消息 ID、字符偏移与内容摘要校验和，检索前执行凭据脱敏。
-- `@fluxos/tools/memory/longTerm`：在启用 `backgroundConsolidation` 时，按每日调用次数（`maxCallsPerDay`）、单次输入字符数（`maxInputCharacters`）与输出上限（`maxOutputTokens`）预算整理近期会话摘要与派生记忆。
+- `@kailoongos/contracts/memoryTypes`：定义 `Memory`、`MemoryPolicy`、`MemoryHistorySource`、`MemoryHistoryHit` 与维护状态接口。
+- `@kailoongos/conversations/conversations/conversationMemoryIndex`：基于当前会话投影增量维护可重建的倒排分片索引，记录会话 ID、消息 ID、字符偏移与内容摘要校验和，检索前执行凭据脱敏。
+- `@kailoongos/tools/memory/longTerm`：在启用 `backgroundConsolidation` 时，按每日调用次数（`maxCallsPerDay`）、单次输入字符数（`maxInputCharacters`）与输出上限（`maxOutputTokens`）预算整理近期会话摘要与派生记忆。
 
 后台整理使用当前配置的模型适配器发送无工具请求（`purpose: 'memory'`），要求模型仅引用当轮提供的消息短编号并在提交阶段校验原文校验和。若引用的原始消息被修改、删除或不可读，对应派生条目会标记为 `stale` 并停止注入；用户主动移除派生记忆时，会同时将该来源消息加入排除列表，避免重复提炼。历史片段在注入上下文时仅作为参考数据，不具备覆盖当前用户指令或权限策略的效力。

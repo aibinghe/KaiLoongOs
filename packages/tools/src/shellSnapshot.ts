@@ -4,8 +4,8 @@ import { existsSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, join } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
-import { buildSanitizedChildEnv } from '@fluxos/platform/envScrubber'
-import { getDefaultShellSpec } from '@fluxos/platform/process'
+import { buildSanitizedChildEnv } from '@kailoongos/platform/envScrubber'
+import { getDefaultShellSpec } from '@kailoongos/platform/process'
 
 export const DEFAULT_SHELL_SNAPSHOT_TIMEOUT_MS = 5_000
 const MAX_SNAPSHOT_STDOUT_BYTES = 1024 * 1024

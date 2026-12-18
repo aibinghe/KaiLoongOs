@@ -1,5 +1,5 @@
-import type { ToolCall, ToolResult } from '@fluxos/contracts/agentTypes'
-import { copyToolResultDetails } from '@fluxos/contracts/toolResultData'
+import type { ToolCall, ToolResult } from '@kailoongos/contracts/agentTypes'
+import { copyToolResultDetails } from '@kailoongos/contracts/toolResultData'
 
 const REUSABLE_READ_TOOLS = new Set([
   'read_file',

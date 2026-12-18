@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { normalizeSentinelGrantScope } from '@fluxos/contracts/personalAgentTypes'
+import { normalizeSentinelGrantScope } from '@kailoongos/contracts/personalAgentTypes'
 import {
   buildDraftDiffLines,
   createThreeLayerProjector,
@@ -24,14 +24,14 @@ describe('personalAgentProjection', () => {
   describe('humanizeToolActivity', () => {
     it('humanizes browser, search, fetch, shell, file, patch, and MCP tools without terminal jargon', () => {
       const browse = humanizeToolActivity('browse_url', {
-        url: 'https://www.github.com/fluxos/core',
-        title: 'FluxOs Repo',
+        url: 'https://www.github.com/kailoongos/core',
+        title: 'KaiLoongOs Repo',
       })
       expect(browse.emoji).toBe('🌐')
       expect(browse.summary).toBe('正在浏览 github.com')
       expect(browse.viewport).toEqual({
-        url: 'https://www.github.com/fluxos/core',
-        title: 'FluxOs Repo',
+        url: 'https://www.github.com/kailoongos/core',
+        title: 'KaiLoongOs Repo',
         domain: 'github.com',
         actionSummary: '正在浏览 github.com',
         active: true,
@@ -80,7 +80,7 @@ describe('personalAgentProjection', () => {
       })
       expect(mcpNotion.summary).not.toContain('mcp__')
 
-      // FluxOs <server>__<tool> MCP format + call_tool unwrapping + search_files + web_fetch urls[]
+      // KaiLoongOs <server>__<tool> MCP format + call_tool unwrapping + search_files + web_fetch urls[]
       expect(humanizeToolActivity('notion_workspace__create_page', { title: '纪要' })).toEqual({
         summary: '正在通过 Notion Workspace 连接器同步内容',
         emoji: '🔌',

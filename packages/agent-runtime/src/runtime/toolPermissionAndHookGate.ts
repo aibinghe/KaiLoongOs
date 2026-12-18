@@ -1,4 +1,4 @@
-import { hashText } from '@fluxos/platform/fileIO'
+import { hashText } from '@kailoongos/platform/fileIO'
 import type {
   AgentConfig,
   AgentRunPhase,
@@ -8,28 +8,28 @@ import type {
   ChangeSummary,
   ToolCall,
   ToolResult,
-} from '@fluxos/contracts/agentTypes'
-import type { HookDecision, HookEventName } from '@fluxos/contracts/hookTypes'
-import type { AgentStateProvider } from '@fluxos/contracts/stateTypes'
-import type { SubAgentDefinition } from '@fluxos/contracts/subAgentTypes'
-import type { ToolPermissionContext } from '@fluxos/contracts/toolAccess'
-import type { ToolExecutor } from '@fluxos/contracts/toolExecutor'
-import { toolResultExecutionStatus } from '@fluxos/contracts/toolResultData'
-import type { EnhancedToolDef } from '@fluxos/contracts/toolTypes'
-import { preserveHookSelector, type HookEngine } from '@fluxos/extensions/hooks/hookEngine'
-import { isMcpTool, validateMcpToolArgs } from '@fluxos/extensions/mcp/toolBridge'
-import { resolvePath } from '@fluxos/platform/pathUtils'
-import { parseApplyPatch } from '@fluxos/tools/applyPatch'
-import { deriveSafeCommandPrefix, type PermissionPipeline } from '@fluxos/tools/permissions'
-import { analyzeShellCommandSecurity } from '@fluxos/tools/shellSecurity'
-import { normalizeBuiltInToolArguments } from '@fluxos/tools/toolArgumentNormalization'
-import { validateToolArgs } from '@fluxos/tools/toolRegistry'
+} from '@kailoongos/contracts/agentTypes'
+import type { HookDecision, HookEventName } from '@kailoongos/contracts/hookTypes'
+import type { AgentStateProvider } from '@kailoongos/contracts/stateTypes'
+import type { SubAgentDefinition } from '@kailoongos/contracts/subAgentTypes'
+import type { ToolPermissionContext } from '@kailoongos/contracts/toolAccess'
+import type { ToolExecutor } from '@kailoongos/contracts/toolExecutor'
+import { toolResultExecutionStatus } from '@kailoongos/contracts/toolResultData'
+import type { EnhancedToolDef } from '@kailoongos/contracts/toolTypes'
+import { preserveHookSelector, type HookEngine } from '@kailoongos/extensions/hooks/hookEngine'
+import { isMcpTool, validateMcpToolArgs } from '@kailoongos/extensions/mcp/toolBridge'
+import { resolvePath } from '@kailoongos/platform/pathUtils'
+import { parseApplyPatch } from '@kailoongos/tools/applyPatch'
+import { deriveSafeCommandPrefix, type PermissionPipeline } from '@kailoongos/tools/permissions'
+import { analyzeShellCommandSecurity } from '@kailoongos/tools/shellSecurity'
+import { normalizeBuiltInToolArguments } from '@kailoongos/tools/toolArgumentNormalization'
+import { validateToolArgs } from '@kailoongos/tools/toolRegistry'
 import { compressToolResult } from '../tokenCompressor'
 import type { ApprovalCoordinator } from './approvalCoordinator'
 import type { InteractiveRequestEnvelope } from './extensionAndWorkflowTools'
 import type { AgentRunControl } from './runControl'
 import type { ToolDispatchOutput } from './toolDispatchResult'
-import { isFluxOsSpillPath, type ToolOutputStore } from './toolOutputStore'
+import { isKaiLoongOsSpillPath, type ToolOutputStore } from './toolOutputStore'
 
 const DEFAULT_TOOL_RESULT_MAX_CHARS = 20_000
 
@@ -225,11 +225,11 @@ export class ToolPermissionAndHookGate {
       }
       for (const candidate of candidateWritePaths) {
         const resolved = baseWorkspace ? resolvePath(baseWorkspace, candidate) : candidate
-        if (isFluxOsSpillPath(candidate) || isFluxOsSpillPath(resolved)) {
+        if (isKaiLoongOsSpillPath(candidate) || isKaiLoongOsSpillPath(resolved)) {
           return {
             toolCallId: toolCall.id,
             name: toolCall.name,
-            output: 'Error: Blocked by permission policy. FluxOs spill files are strictly read-only; write tools are confined to the workspace.',
+            output: 'Error: Blocked by permission policy. KaiLoongOs spill files are strictly read-only; write tools are confined to the workspace.',
             isError: true,
             errorKind: 'permission',
           }

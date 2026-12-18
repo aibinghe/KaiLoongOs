@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { McpClient } from '../mcp/client'
-import { getSubAgentDefinition, loadDynamicAgents } from '@fluxos/agent-runtime/subAgentRegistry'
+import { getSubAgentDefinition, loadDynamicAgents } from '@kailoongos/agent-runtime/subAgentRegistry'
 import { PluginService } from './pluginService'
 
 const directories: string[] = []

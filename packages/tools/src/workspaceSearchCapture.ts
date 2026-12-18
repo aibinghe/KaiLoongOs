@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { rgPath } from '@vscode/ripgrep'
-import type { SearchIncompleteReason } from '@fluxos/contracts/toolExecutor'
+import type { SearchIncompleteReason } from '@kailoongos/contracts/toolExecutor'
 import { SearchError } from './searchSnapshotStore'
 
 const execFileAsync = promisify(execFile)

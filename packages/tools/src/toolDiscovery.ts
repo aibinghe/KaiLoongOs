@@ -1,4 +1,4 @@
-import type { ToolCall } from '@fluxos/contracts/agentTypes'
+import type { ToolCall } from '@kailoongos/contracts/agentTypes'
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value)

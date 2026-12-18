@@ -20,7 +20,7 @@ afterEach(async () => {
   }
 })
 
-function createTempWorkspace(prefix = 'fluxos-lsp-test-'): string {
+function createTempWorkspace(prefix = 'kailoongos-lsp-test-'): string {
   const dir = realpathSync.native(mkdtempSync(join(tmpdir(), prefix)))
   tempRoots.push(dir)
   return dir

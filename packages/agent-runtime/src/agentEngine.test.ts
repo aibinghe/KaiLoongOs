@@ -1,17 +1,17 @@
-import { summarizeModelRequests } from '@fluxos/contracts/modelUsage'
-import { clearEndpointCapabilityCache } from '@fluxos/models/endpointCapabilityCache'
+import { summarizeModelRequests } from '@kailoongos/contracts/modelUsage'
+import { clearEndpointCapabilityCache } from '@kailoongos/models/endpointCapabilityCache'
 import { createHash } from 'node:crypto'
 import { describe, expect, it, vi } from 'vitest'
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Worker } from 'node:worker_threads'
-import type { AgentTurn, ToolCall, ToolResult } from '@fluxos/contracts/agentTypes'
-import type { ToolExecutor } from '@fluxos/contracts/toolExecutor'
-import { McpClient } from '@fluxos/extensions/mcp/client'
+import type { AgentTurn, ToolCall, ToolResult } from '@kailoongos/contracts/agentTypes'
+import type { ToolExecutor } from '@kailoongos/contracts/toolExecutor'
+import { McpClient } from '@kailoongos/extensions/mcp/client'
 import { AgentEngine, countTurnContextChars, downgradeReasoningEffort, splitTurnsForCompaction, type AgentEventType } from './agentEngine'
 import { TaskManager } from './taskManager'
-import { NodeToolExecutor } from '@fluxos/tools/nodeToolExecutor'
+import { NodeToolExecutor } from '@kailoongos/tools/nodeToolExecutor'
 import { DefaultAgentStateProvider } from './runtime/stateProvider'
 
 describe('reasoning effort compatibility', () => {
@@ -1066,7 +1066,7 @@ describe('AgentEngine read bandwidth', () => {
       workspacePath: workspace,
     }, executor, stateProvider)
     const dispatchTool = (engine as unknown as {
-      dispatchTool: (name: string, args: Record<string, unknown>) => Promise<{ output: string; retrieval: import('@fluxos/contracts/retrievalTypes').RetrievalResult }>
+      dispatchTool: (name: string, args: Record<string, unknown>) => Promise<{ output: string; retrieval: import('@kailoongos/contracts/retrievalTypes').RetrievalResult }>
     }).dispatchTool.bind(engine)
 
     try {
@@ -1110,7 +1110,7 @@ describe('AgentEngine read bandwidth', () => {
       })),
     } as unknown as ToolExecutor, stateProvider)
     const dispatchTool = (engine as unknown as {
-      dispatchTool: (name: string, args: Record<string, unknown>) => Promise<{ output: string; retrieval: import('@fluxos/contracts/retrievalTypes').RetrievalResult }>
+      dispatchTool: (name: string, args: Record<string, unknown>) => Promise<{ output: string; retrieval: import('@kailoongos/contracts/retrievalTypes').RetrievalResult }>
     }).dispatchTool.bind(engine)
 
     try {

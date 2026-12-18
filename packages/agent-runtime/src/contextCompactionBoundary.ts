@@ -1,5 +1,5 @@
-import type { AgentTurn } from '@fluxos/contracts/agentTypes'
-import type { ContextSegment } from '@fluxos/contracts/stateTypes'
+import type { AgentTurn } from '@kailoongos/contracts/agentTypes'
+import type { ContextSegment } from '@kailoongos/contracts/stateTypes'
 
 export interface ContextCompactionPlan {
   oldTurns: AgentTurn[]

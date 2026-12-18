@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import type { AgentTurn } from '@fluxos/contracts/agentTypes'
-import { toolResultExecutionStatus, type CommandProcessOutcome } from '@fluxos/contracts/toolResultData'
+import type { AgentTurn } from '@kailoongos/contracts/agentTypes'
+import { toolResultExecutionStatus, type CommandProcessOutcome } from '@kailoongos/contracts/toolResultData'
 import { TaskManager } from '../taskManager'
 import { AgentSessionRehydrator } from './agentSessionRehydrator'
 

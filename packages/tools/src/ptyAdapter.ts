@@ -5,7 +5,7 @@ import { createRequire } from 'node:module'
 import { constants as osConstants } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { PassThrough, type Readable } from 'node:stream'
-import { getChildProcessSpawnOptions } from '@fluxos/platform/process'
+import { getChildProcessSpawnOptions } from '@kailoongos/platform/process'
 
 export interface PtySpawnOptions {
   name?: string
@@ -200,7 +200,7 @@ function toRequireAnchor(candidate: string): string | null {
 /**
  * Dynamically probes `node-pty` from caller/host module paths (`process.cwd()`,
  * `process.argv[1]`, `import.meta.url`, or explicit `searchPaths`) without adding
- * a mandatory native compilation dependency to `@fluxos/tools`.
+ * a mandatory native compilation dependency to `@kailoongos/tools`.
  */
 export function resolveNodePtyProvider(searchPaths?: readonly string[]): PtyProvider | null {
   const hasCustomSearch = Boolean(searchPaths && searchPaths.length > 0)

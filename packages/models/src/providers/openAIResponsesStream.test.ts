@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
-import { parseTextToolCalls } from '@fluxos/contracts/toolCallMarkup'
-import type { AgentTurn } from '@fluxos/contracts/agentTypes'
+import { parseTextToolCalls } from '@kailoongos/contracts/toolCallMarkup'
+import type { AgentTurn } from '@kailoongos/contracts/agentTypes'
 import { turnToModelMessages } from '../modelTurnMessages'
 import { completeModelExchange } from './completion'
 import { openAIChatAdapter } from './openAIChatAdapter'

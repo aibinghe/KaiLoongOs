@@ -3,8 +3,8 @@ import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { existsSync, mkdirSync, realpathSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { PLUGIN_PERMISSIONS, type PluginManifest, type PluginPermission } from '@fluxos/contracts/pluginTypes'
-import { compileMacosSeatbeltPolicy } from '@fluxos/platform/sandbox'
+import { PLUGIN_PERMISSIONS, type PluginManifest, type PluginPermission } from '@kailoongos/contracts/pluginTypes'
+import { compileMacosSeatbeltPolicy } from '@kailoongos/platform/sandbox'
 import { assertApprovedPluginPermissions } from './pluginManifestValidation'
 
 interface PendingInvocation {

@@ -1,4 +1,4 @@
-# @fluxos/extensions
+# @kailoongos/extensions
 
 MCP, Skills, local plugins and work packs.
 

@@ -1,8 +1,8 @@
 import { describe, expect, it, vi } from 'vitest'
-import type { AgentTurn } from '@fluxos/contracts/agentTypes'
-import type { APIConfig } from '@fluxos/contracts/stateTypes'
-import type { ToolExecutor } from '@fluxos/contracts/toolExecutor'
-import type { ModelProtocol } from '@fluxos/models/modelProtocol'
+import type { AgentTurn } from '@kailoongos/contracts/agentTypes'
+import type { APIConfig } from '@kailoongos/contracts/stateTypes'
+import type { ToolExecutor } from '@kailoongos/contracts/toolExecutor'
+import type { ModelProtocol } from '@kailoongos/models/modelProtocol'
 import { AgentEngine } from './agentEngine'
 import { DefaultAgentStateProvider } from './runtime/stateProvider'
 

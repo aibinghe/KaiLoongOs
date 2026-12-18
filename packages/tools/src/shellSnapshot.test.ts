@@ -29,7 +29,7 @@ describe('ShellSnapshotManager', () => {
   })
 
   it.skipIf(process.platform === 'win32')('captures login + interactive toolchain env once per (shellPath, homeDir), ignores banner chatter, and scrubs secrets', async () => {
-    const home = makeTempHome('fluxos-snap-home-')
+    const home = makeTempHome('kailoongos-snap-home-')
     const countFile = join(home, 'rc-invocations.log')
     try {
       const rcBody = [
@@ -84,7 +84,7 @@ describe('ShellSnapshotManager', () => {
   })
 
   it.skipIf(process.platform === 'win32')('falls back cleanly without failing when shell rc hangs past timeout', async () => {
-    const home = makeTempHome('fluxos-snap-hang-')
+    const home = makeTempHome('kailoongos-snap-hang-')
     const pidFile = join(home, 'hung-child.pid')
     try {
       const hungRc = `sleep 30 &\necho $! > "${pidFile}"\nwait\n`
@@ -116,7 +116,7 @@ describe('ShellSnapshotManager', () => {
   })
 
   it.skipIf(process.platform === 'win32')('passes ELECTRON_RUN_AS_NODE=1 to nodeExecutable during probe without leaking it and preserves multi-byte UTF-8 env values', async () => {
-    const home = makeTempHome('fluxos-snap-electron-')
+    const home = makeTempHome('kailoongos-snap-electron-')
     const wrapperScript = join(home, 'fake-electron-node.sh')
     try {
       // Wrapper fails unless ELECTRON_RUN_AS_NODE=1 was explicitly injected into probeEnv

@@ -1,7 +1,7 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs'
-import type { AgentTurn } from '@fluxos/contracts/agentTypes'
+import type { AgentTurn } from '@kailoongos/contracts/agentTypes'
 import path from 'node:path'
-import type { SubAgentEvidence, SubAgentHandoffReceipt } from '@fluxos/contracts/subAgentTypes'
+import type { SubAgentEvidence, SubAgentHandoffReceipt } from '@kailoongos/contracts/subAgentTypes'
 
 export type SubAgentCompletionStatus = 'completed' | 'failed' | 'stopped' | 'interrupted'
 export type SubAgentJoinPolicy = 'required' | 'detached'

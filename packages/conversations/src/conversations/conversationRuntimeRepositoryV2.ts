@@ -1,10 +1,10 @@
 import { isDeepStrictEqual } from 'node:util'
-import { isTokenUsage } from '@fluxos/contracts/modelUsage'
-import type { ModelRequestRecord } from '@fluxos/contracts/agentTypes'
-import type { AgentTurn, ToolCall, ToolResult } from '@fluxos/contracts/agentTypes'
-import type { ModelSurfaceSnapshotAnchor, ModelSurfaceSnapshotUpdate } from '@fluxos/contracts/modelSurfaceTypes'
-import type { ContextCompactionCommit } from '@fluxos/contracts/stateTypes'
-import { copyToolResultDetails, toolResultCallStatus, toolResultExecutionStatus } from '@fluxos/contracts/toolResultData'
+import { isTokenUsage } from '@kailoongos/contracts/modelUsage'
+import type { ModelRequestRecord } from '@kailoongos/contracts/agentTypes'
+import type { AgentTurn, ToolCall, ToolResult } from '@kailoongos/contracts/agentTypes'
+import type { ModelSurfaceSnapshotAnchor, ModelSurfaceSnapshotUpdate } from '@kailoongos/contracts/modelSurfaceTypes'
+import type { ContextCompactionCommit } from '@kailoongos/contracts/stateTypes'
+import { copyToolResultDetails, toolResultCallStatus, toolResultExecutionStatus } from '@kailoongos/contracts/toolResultData'
 import { ConversationRepositoryV2 } from './conversationRepositoryV2'
 import { conversationUserMessage, restoreConversationAttachments } from './conversationAttachments'
 import { contextCheckpoint, contextCheckpointEventId, restoreContextCheckpoints } from './conversationContextCheckpoint'
@@ -14,8 +14,8 @@ import { conversationToolCallId, conversationV2IdFactory } from './conversationV
 import { CONVERSATION_TURN_METADATA_FIELDS } from './conversationV2Types'
 import type { AnyAppendConversationEventV2Input, ConversationItemV2, ConversationRunV2, ConversationTranscriptProjectionV2, ConversationTurnV2, ConversationV2ItemStatus, ConversationV2RunStatus } from './conversationV2Types'
 import type { ConversationMeta, PersistedConversation } from './types'
-import type { AnyConversationEvent } from '@fluxos/contracts/conversationEvent'
-import type { WorkActivity, WorkExecutionSnapshot, WorkRun, WorkRunStatus, WorkStep, WorkStepStatus } from '@fluxos/contracts/workExecutionTypes'
+import type { AnyConversationEvent } from '@kailoongos/contracts/conversationEvent'
+import type { WorkActivity, WorkExecutionSnapshot, WorkRun, WorkRunStatus, WorkStep, WorkStepStatus } from '@kailoongos/contracts/workExecutionTypes'
 
 export type CanonicalConversationContext = Pick<PersistedConversation,
   'id' | 'title' | 'titleSource' | 'createdAt' | 'updatedAt' | 'mode' | 'provider' | 'model'>

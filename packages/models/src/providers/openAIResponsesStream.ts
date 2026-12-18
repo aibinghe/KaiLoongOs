@@ -1,4 +1,4 @@
-import type { OpenAIResponsesReasoningItem, TokenUsage } from '@fluxos/contracts/agentTypes'
+import type { OpenAIResponsesReasoningItem, TokenUsage } from '@kailoongos/contracts/agentTypes'
 import type { ResponsesCustomToolInputs } from '../modelProtocol'
 import {
   MAX_STREAM_REASONING_CHARS,

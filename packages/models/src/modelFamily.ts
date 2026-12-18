@@ -1,4 +1,4 @@
-import type { ModelCapabilities } from '@fluxos/contracts/modelConfigTypes'
+import type { ModelCapabilities } from '@kailoongos/contracts/modelConfigTypes'
 
 const NON_AGENT_TOKENS = new Set([
   'embed',

@@ -1,5 +1,5 @@
 {
-  "name": "@fluxos/contracts",
+  "name": "@kailoongos/contracts",
   "version": "1.0.1",
   "description": "Browser-safe Agent, event, state and tool contracts",
   "type": "module",

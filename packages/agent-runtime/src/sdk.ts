@@ -7,32 +7,32 @@ import {
   type AgentTurn,
   type ApprovalPolicy,
   type CapabilityProfile,
-} from '@fluxos/contracts/agentTypes'
+} from '@kailoongos/contracts/agentTypes'
 import {
   normalizeSentinelGrantScope,
   type SentinelGrantScope,
-} from '@fluxos/contracts/personalAgentTypes'
+} from '@kailoongos/contracts/personalAgentTypes'
 import type {
   ContextCompactionState,
   ContextReservoirEntry,
   ContextSegment,
-} from '@fluxos/contracts/stateTypes'
+} from '@kailoongos/contracts/stateTypes'
 import {
   DEFAULT_CONTEXT_WINDOW,
   DEFAULT_MAX_TOKENS,
   loadConfig,
   type FluxAgentConfig,
   type FluxAgentProvider,
-} from '@fluxos/models/config'
-import { inferProviderFromBaseUrl, normalizeBaseUrl } from '@fluxos/models/normalizeBaseUrl'
+} from '@kailoongos/models/config'
+import { inferProviderFromBaseUrl, normalizeBaseUrl } from '@kailoongos/models/normalizeBaseUrl'
 import {
   DEFAULT_PROFILE,
   loadProfile,
   normalizeProfile,
   type FluxAgentProfile,
-} from '@fluxos/models/profile'
-import { writeFileAtomicSync } from '@fluxos/platform/fileIO'
-import { validateSchemaValue } from '@fluxos/platform/schemaValidation'
+} from '@kailoongos/models/profile'
+import { writeFileAtomicSync } from '@kailoongos/platform/fileIO'
+import { validateSchemaValue } from '@kailoongos/platform/schemaValidation'
 import type { AgentEventType } from './agentEngine'
 import { createAgentRuntime } from './runtime/agentRuntime'
 import { createSessionId } from './runtime/sessionRegistry'

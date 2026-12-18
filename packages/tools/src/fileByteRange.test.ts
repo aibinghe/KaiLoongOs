@@ -7,7 +7,7 @@ import { NodeToolExecutor } from './nodeToolExecutor'
 const roots: string[] = []
 afterEach(() => { vi.restoreAllMocks(); roots.splice(0).forEach(root => rmSync(root, { recursive: true, force: true })) })
 function fixture(text: string) {
-  const root = mkdtempSync(join(tmpdir(), 'fluxos-byte-read-')); roots.push(root)
+  const root = mkdtempSync(join(tmpdir(), 'kailoongos-byte-read-')); roots.push(root)
   const path = join(root, 'long.txt'); writeFileSync(path, text)
   return { root, path, executor: new NodeToolExecutor(root, { memoryRoot: join(root, 'memory'), runtimeLogsRoot: join(root, 'logs') }) }
 }

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import type { AgentTool, AgentTurn } from '@fluxos/contracts/agentTypes'
+import type { AgentTool, AgentTurn } from '@kailoongos/contracts/agentTypes'
 import { normalizeOpenAIToolMessages } from '../modelMessages'
 import { toResponsesInput } from '../modelProtocol'
 import { ModelSurface } from '../modelSurface'

@@ -1,5 +1,5 @@
-import type { RetrievalResult } from '@fluxos/contracts/retrievalTypes'
-import type { CodeNavigationResult, SearchContentPage, SearchFilesPage } from '@fluxos/contracts/toolExecutor'
+import type { RetrievalResult } from '@kailoongos/contracts/retrievalTypes'
+import type { CodeNavigationResult, SearchContentPage, SearchFilesPage } from '@kailoongos/contracts/toolExecutor'
 
 export function codeNavigationResult(result: CodeNavigationResult, relativePath: (path: string) => string): RetrievalResult {
   const { locations, ...metadata } = result

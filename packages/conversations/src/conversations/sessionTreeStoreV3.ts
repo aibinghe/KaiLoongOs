@@ -11,7 +11,7 @@ import {
   writeSync,
 } from 'node:fs'
 import { join } from 'node:path'
-import type { AgentTurn } from '@fluxos/contracts/agentTypes'
+import type { AgentTurn } from '@kailoongos/contracts/agentTypes'
 import {
   SESSION_TREE_V3_SCHEMA_VERSION,
   type ForkSessionOptionsV3,
@@ -25,7 +25,7 @@ import {
   type SessionTreeProjectionV3,
   type SessionTreeSnapshotV3,
   type SessionTreeTurnEntry,
-} from '@fluxos/contracts/sessionTreeTypes'
+} from '@kailoongos/contracts/sessionTreeTypes'
 
 const V3_FILE_SUFFIX = '.v3.jsonl'
 const HEADER_READ_CHUNK_BYTES = 4096

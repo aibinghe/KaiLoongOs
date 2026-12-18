@@ -2,11 +2,11 @@ import { describe, expect, it, vi } from 'vitest'
 import { mkdtempSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import type { ToolCall, ToolResult } from '@fluxos/contracts/agentTypes'
-import type { ToolExecutor } from '@fluxos/contracts/toolExecutor'
+import type { ToolCall, ToolResult } from '@kailoongos/contracts/agentTypes'
+import type { ToolExecutor } from '@kailoongos/contracts/toolExecutor'
 import { AgentEngine } from './agentEngine'
 import { DefaultAgentStateProvider } from './runtime/stateProvider'
-import { NodeToolExecutor } from '@fluxos/tools/nodeToolExecutor'
+import { NodeToolExecutor } from '@kailoongos/tools/nodeToolExecutor'
 
 function harness(workspace = process.cwd(), executor?: ToolExecutor) {
   const runCommand = vi.fn<ToolExecutor['runCommand']>(async () => ({ success: true, data: { stdout: '', stderr: '', exitCode: 0 } }))

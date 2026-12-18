@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest'
-import type { AgentTurn } from '@fluxos/contracts/agentTypes'
-import type { APIConfig } from '@fluxos/contracts/stateTypes'
+import type { AgentTurn } from '@kailoongos/contracts/agentTypes'
+import type { APIConfig } from '@kailoongos/contracts/stateTypes'
 import {
   buildContinuationSummaryAnchors,
   buildWarmPrefixContinuationSummaryPrompt,
@@ -69,7 +69,7 @@ describe('warm-prefix compaction prompt and Anthropic cache_control budget', () 
       { id: 'turn-user-2', role: 'user', content: 'UNIQUE_RECENT_TRANSCRIPT_PAYLOAD_GAMMA', timestamp: 4 },
     ]
     const snapshot = {
-      workspacePath: '/repo/fluxos',
+      workspacePath: '/repo/kailoongos',
       gitStatus: 'M src/engine.ts',
     }
     const facts = collectContinuationHandoffFacts(oldTurns, recentTurns, snapshot)
@@ -77,7 +77,7 @@ describe('warm-prefix compaction prompt and Anthropic cache_control budget', () 
 
     const prompt = buildWarmPrefixContinuationSummaryPrompt(snapshot, anchors)
     expect(prompt).toContain('<workspace_snapshot>')
-    expect(prompt).toContain('<workspace_path>/repo/fluxos</workspace_path>')
+    expect(prompt).toContain('<workspace_path>/repo/kailoongos</workspace_path>')
     expect(prompt).toContain('M src/engine.ts')
     expect(prompt).toContain('<required_anchors>')
     expect(prompt).toContain('- src/engine.ts')

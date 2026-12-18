@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
-import type { AgentTurn } from '@fluxos/contracts/agentTypes'
-import type { ToolExecutor } from '@fluxos/contracts/toolExecutor'
+import type { AgentTurn } from '@kailoongos/contracts/agentTypes'
+import type { ToolExecutor } from '@kailoongos/contracts/toolExecutor'
 import { AgentEngine, type AgentEventType } from './agentEngine'
 import { DefaultAgentStateProvider } from './runtime/stateProvider'
 

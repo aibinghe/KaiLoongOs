@@ -1,4 +1,4 @@
-import type { FluxAgentProvider } from '@fluxos/contracts/modelConfigTypes'
+import type { FluxAgentProvider } from '@kailoongos/contracts/modelConfigTypes'
 
 /**
  * Normalize an OpenAI-compatible base URL.

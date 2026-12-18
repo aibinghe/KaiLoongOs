@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { join, resolve as resolveNativePath } from 'node:path'
 import { PersistentShellManager } from './executor/persistentShell'
-import type { CapabilityProfile } from '@fluxos/contracts/agentTypes'
+import type { CapabilityProfile } from '@kailoongos/contracts/agentTypes'
 import type {
   Memory,
   MemoryConfidence,
@@ -12,19 +12,19 @@ import type {
   MemoryPolicy,
   MemoryScope,
   MemorySnapshot,
-} from '@fluxos/contracts/memoryTypes'
-import type { RuntimeTaskPresentation } from '@fluxos/contracts/runtimeTaskTypes'
+} from '@kailoongos/contracts/memoryTypes'
+import type { RuntimeTaskPresentation } from '@kailoongos/contracts/runtimeTaskTypes'
 import {
   DEFAULT_SANDBOX_CONFIG,
   normalizeSandboxConfig,
   type SandboxConfig,
   type SandboxRuntimeStatus,
-} from '@fluxos/contracts/sandboxTypes'
+} from '@kailoongos/contracts/sandboxTypes'
 import type {
   TerminalBufferResult,
   TerminalSessionInfo,
   TerminalStartCommandResult,
-} from '@fluxos/contracts/terminalTypes'
+} from '@kailoongos/contracts/terminalTypes'
 import type {
   CodeNavigationRequest,
   CodeNavigationResult,
@@ -47,11 +47,11 @@ import type {
   ToolExecutor,
   WebFetchResponse,
   WebSearchResponse,
-} from '@fluxos/contracts/toolExecutor'
-import { toolRecovery } from '@fluxos/contracts/toolResultData'
-import type { TreeNode } from '@fluxos/contracts/types'
-import type { ProcessTerminationReceipt } from '@fluxos/platform/process'
-import { SandboxManager } from '@fluxos/platform/sandbox'
+} from '@kailoongos/contracts/toolExecutor'
+import { toolRecovery } from '@kailoongos/contracts/toolResultData'
+import type { TreeNode } from '@kailoongos/contracts/types'
+import type { ProcessTerminationReceipt } from '@kailoongos/platform/process'
+import { SandboxManager } from '@kailoongos/platform/sandbox'
 import { CapabilityBoundary, type FilesystemAccess } from './capabilityBoundary'
 import { CodeNavigationService } from './codeNavigation'
 import {

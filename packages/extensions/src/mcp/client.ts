@@ -13,9 +13,9 @@ import {
   ElicitRequestSchema,
   ToolListChangedNotificationSchema,
 } from '@modelcontextprotocol/sdk/types.js'
-import type { AgentAttachment } from '@fluxos/contracts/agentTypes'
-import { buildSanitizedChildEnv } from '@fluxos/platform/envScrubber'
-import { validateSchemaValue } from '@fluxos/platform/schemaValidation'
+import type { AgentAttachment } from '@kailoongos/contracts/agentTypes'
+import { buildSanitizedChildEnv } from '@kailoongos/platform/envScrubber'
+import { validateSchemaValue } from '@kailoongos/platform/schemaValidation'
 import { PaginatedMcpSdkClient } from './paginatedClient'
 import type {
   ActiveTimeTimeoutControl,

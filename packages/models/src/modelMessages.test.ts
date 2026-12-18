@@ -218,7 +218,7 @@ describe('formatToolResultForModel raw UTF-8 wire contract', () => {
   })
 
   it('prefixes errors cleanly and appends recovery guidance and truncated spillPath notice without duplication', () => {
-    const spillPath = '/tmp/fluxos-spill/session-abc/call-1-run_command.log'
+    const spillPath = '/tmp/kailoongos-spill/session-abc/call-1-run_command.log'
     const formatted = formatToolResultForModel({
       toolCallId: 'tc_err',
       name: 'run_command',

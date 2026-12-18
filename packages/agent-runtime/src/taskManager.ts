@@ -2,10 +2,10 @@ import type {
   TaskNode,
   TaskPriority,
   TaskStatus,
-} from '@fluxos/contracts/agentTypes'
+} from '@kailoongos/contracts/agentTypes'
 import {
   generateTaskId,
-} from '@fluxos/contracts/agentTypes'
+} from '@kailoongos/contracts/agentTypes'
 
 export interface TaskToolCall {
   toolCallId: string

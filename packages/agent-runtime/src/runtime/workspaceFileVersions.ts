@@ -1,5 +1,5 @@
 import { isAbsolute, relative, resolve } from 'node:path'
-import type { ToolExecutor } from '@fluxos/contracts/toolExecutor'
+import type { ToolExecutor } from '@kailoongos/contracts/toolExecutor'
 
 export function isWorkspaceRelativeFile(workspace: string, path: string): boolean {
   if (!workspace || !path) return false

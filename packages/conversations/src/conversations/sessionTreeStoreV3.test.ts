@@ -2,8 +2,8 @@ import { appendFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import type { AgentTurn } from '@fluxos/contracts/agentTypes'
-import type { SessionTreeEntryV3 } from '@fluxos/contracts/sessionTreeTypes'
+import type { AgentTurn } from '@kailoongos/contracts/agentTypes'
+import type { SessionTreeEntryV3 } from '@kailoongos/contracts/sessionTreeTypes'
 import {
   SessionTreeStoreV3,
   getSessionTreePath,
@@ -15,7 +15,7 @@ import {
 const tempDirs: string[] = []
 
 function makeTempDir(): string {
-  const dir = mkdtempSync(join(tmpdir(), 'fluxos-tree-v3-'))
+  const dir = mkdtempSync(join(tmpdir(), 'kailoongos-tree-v3-'))
   tempDirs.push(dir)
   return dir
 }

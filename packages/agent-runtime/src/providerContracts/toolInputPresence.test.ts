@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest'
-import { validateSchemaValue } from '@fluxos/platform/schemaValidation'
-import { validateToolArgs, getToolsForMode } from '@fluxos/tools/toolRegistry'
-import { toolsToAnthropicFormat, toolsToOpenAIFormat } from '@fluxos/models/toolSchemas'
-import { normalizeBuiltInToolArguments } from '@fluxos/tools/toolArgumentNormalization'
+import { validateSchemaValue } from '@kailoongos/platform/schemaValidation'
+import { validateToolArgs, getToolsForMode } from '@kailoongos/tools/toolRegistry'
+import { toolsToAnthropicFormat, toolsToOpenAIFormat } from '@kailoongos/models/toolSchemas'
+import { normalizeBuiltInToolArguments } from '@kailoongos/tools/toolArgumentNormalization'
 
 type Schema = Record<string, unknown>
 const schemas = (name: string): Schema[] => [

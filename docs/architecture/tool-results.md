@@ -1,6 +1,6 @@
 # 工具结果、效果回执与恢复建议
 
-本文说明 `@fluxos/contracts`、`@fluxos/tools` 与 `@fluxos/agent-runtime` 中工具执行结果、变更回执与错误恢复契约的边界。
+本文说明 `@kailoongos/contracts`、`@kailoongos/tools` 与 `@kailoongos/agent-runtime` 中工具执行结果、变更回执与错误恢复契约的边界。
 
 ## 文件版本与编辑回执
 

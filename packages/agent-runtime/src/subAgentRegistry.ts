@@ -1,12 +1,12 @@
 import { existsSync, readFileSync } from 'node:fs'
-import type { ModelCapabilities } from '@fluxos/contracts/modelConfigTypes'
-import type { SubAgentDefinition } from '@fluxos/contracts/subAgentTypes'
-import { loadAgentsFromDir, type LoadedAgent } from '@fluxos/extensions/agents/loader'
-import type { SkillRuntime } from '@fluxos/extensions/skills/runtime'
+import type { ModelCapabilities } from '@kailoongos/contracts/modelConfigTypes'
+import type { SubAgentDefinition } from '@kailoongos/contracts/subAgentTypes'
+import { loadAgentsFromDir, type LoadedAgent } from '@kailoongos/extensions/agents/loader'
+import type { SkillRuntime } from '@kailoongos/extensions/skills/runtime'
 
 export type SubAgentModelTier = 'inherit' | 'fast' | 'balanced' | 'deep'
 
-declare module '@fluxos/contracts/subAgentTypes' {
+declare module '@kailoongos/contracts/subAgentTypes' {
   interface SubAgentDefinition {
     modelTier?: SubAgentModelTier
     model?: string

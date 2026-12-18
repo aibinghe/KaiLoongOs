@@ -2,8 +2,8 @@ import type {
   HookDecision,
   HookEvaluationResult,
   HookSecurityWarning,
-} from '@fluxos/contracts/hookTypes'
-import type { PermissionVerdict } from '@fluxos/contracts/toolTypes'
+} from '@kailoongos/contracts/hookTypes'
+import type { PermissionVerdict } from '@kailoongos/contracts/toolTypes'
 import { isPlainObject } from './hookMatcher'
 
 const PINNED_TOOL_IDENTITY_KEYS = ['toolName', 'tool_name', '__toolName'] as const

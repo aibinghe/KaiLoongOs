@@ -4,7 +4,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { configureActiveProfilePaths, defaultActiveProfilePaths } from '@fluxos/platform/profilePaths'
+import { configureActiveProfilePaths, defaultActiveProfilePaths } from '@kailoongos/platform/profilePaths'
 import {
   createDefaultProfileMcpOAuthTokenStore,
   FileMcpOAuthTokenStore,
@@ -285,7 +285,7 @@ describe('McpOAuthProvider', () => {
   })
 
   it('persists OAuth tokens and client info across restarts in FileMcpOAuthTokenStore (0600) without persisting PKCE verifiers', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'fluxos-oauth-store-'))
+    const dir = mkdtempSync(join(tmpdir(), 'kailoongos-oauth-store-'))
     try {
       const storePath = join(dir, 'mcp-oauth.json')
       const store1 = new FileMcpOAuthTokenStore(storePath)
@@ -312,7 +312,7 @@ describe('McpOAuthProvider', () => {
   })
 
   it('creates default profile token store under getActiveProfilePaths().configRoot/mcp-oauth/tokens.json (0600)', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'fluxos-profile-oauth-'))
+    const dir = mkdtempSync(join(tmpdir(), 'kailoongos-profile-oauth-'))
     try {
       const profileRoot = join(dir, 'custom-profile')
       configureActiveProfilePaths({
@@ -340,7 +340,7 @@ describe('McpOAuthProvider', () => {
   })
 
   it('persists non-secret OAuth endpoint metadata in project and user MCP settings while stripping secrets', () => {
-    const dir = mkdtempSync(join(tmpdir(), 'fluxos-mcp-oauth-settings-'))
+    const dir = mkdtempSync(join(tmpdir(), 'kailoongos-mcp-oauth-settings-'))
     try {
       const profileRoot = join(dir, 'profile')
       const workspacePath = join(dir, 'workspace')

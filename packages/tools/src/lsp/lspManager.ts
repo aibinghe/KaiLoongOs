@@ -13,9 +13,9 @@ import {
 import { tmpdir } from 'node:os'
 import { delimiter, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { DEFAULT_SANDBOX_CONFIG, normalizeSandboxConfig, type SandboxConfig } from '@fluxos/contracts/sandboxTypes'
-import type { CodeLocation, SupportedNavigationLanguage } from '@fluxos/contracts/toolExecutor'
-import { buildSanitizedChildEnv, createProcessTerminator, SandboxManager, type PreparedSandboxInvocation } from '@fluxos/platform'
+import { DEFAULT_SANDBOX_CONFIG, normalizeSandboxConfig, type SandboxConfig } from '@kailoongos/contracts/sandboxTypes'
+import type { CodeLocation, SupportedNavigationLanguage } from '@kailoongos/contracts/toolExecutor'
+import { buildSanitizedChildEnv, createProcessTerminator, SandboxManager, type PreparedSandboxInvocation } from '@kailoongos/platform'
 import { CapabilityBoundary } from '../capabilityBoundary'
 import { JsonRpcStdioConnection } from './jsonRpcStdio'
 
@@ -782,7 +782,7 @@ export class PolyglotLspManager {
     language: PolyglotLspLanguage,
     spec: ResolvedLspServerSpec,
   ): Promise<ActiveLspSession> {
-    const cacheDir = mkdtempSync(join(tmpdir(), `fluxos-lsp-${language}-`))
+    const cacheDir = mkdtempSync(join(tmpdir(), `kailoongos-lsp-${language}-`))
     const cacheEnvOverrides: Record<string, string> = {
       TMPDIR: cacheDir,
       TMP: cacheDir,

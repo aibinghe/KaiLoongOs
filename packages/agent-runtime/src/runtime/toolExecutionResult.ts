@@ -1,5 +1,5 @@
-import type { AgentRunInterruption, ToolCall, ToolResult } from '@fluxos/contracts/agentTypes'
-import { copyToolResultDetails, toolRecovery, toolResultExecutionStatus, type ToolRecovery } from '@fluxos/contracts/toolResultData'
+import type { AgentRunInterruption, ToolCall, ToolResult } from '@kailoongos/contracts/agentTypes'
+import { copyToolResultDetails, toolRecovery, toolResultExecutionStatus, type ToolRecovery } from '@kailoongos/contracts/toolResultData'
 import { isAgentRunInterruption, resolveAgentRunInterruption } from './runControl'
 
 export function createInterruptedToolResult(

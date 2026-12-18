@@ -5,8 +5,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createAgentRuntime, type AgentRuntime } from './agentRuntime'
-import { NodeToolExecutor } from '@fluxos/tools/nodeToolExecutor'
-import { childCapabilityProfile, normalizeChildName } from '@fluxos/contracts/childAgentTypes'
+import { NodeToolExecutor } from '@kailoongos/tools/nodeToolExecutor'
+import { childCapabilityProfile, normalizeChildName } from '@kailoongos/contracts/childAgentTypes'
 
 const runtimes: AgentRuntime[] = [], workspaces: string[] = []
 afterEach(async () => {

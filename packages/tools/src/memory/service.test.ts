@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import type { Memory } from '@fluxos/contracts/memoryTypes'
+import type { Memory } from '@kailoongos/contracts/memoryTypes'
 import {
   MemoryService,
   getAnchorDigestDiskReadCount,

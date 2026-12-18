@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
-import type { AgentTurn } from '@fluxos/contracts/agentTypes'
-import type { ModelSurfaceSnapshotUpdate } from '@fluxos/contracts/modelSurfaceTypes'
+import type { AgentTurn } from '@kailoongos/contracts/agentTypes'
+import type { ModelSurfaceSnapshotUpdate } from '@kailoongos/contracts/modelSurfaceTypes'
 import { ModelSurface } from './modelSurface'
 
 function turn(id: string, role: AgentTurn['role'], content: string, timestamp: number): AgentTurn {

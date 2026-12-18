@@ -10,9 +10,9 @@ import type {
   RuntimeTaskKind,
   RuntimeTaskPresentation,
   RuntimeTaskStatus,
-} from '@fluxos/contracts/runtimeTaskTypes'
-import { createProcessTerminator } from '@fluxos/platform/process'
-import { getRuntimeInfo, type RuntimeInfo } from '@fluxos/platform/runtime'
+} from '@kailoongos/contracts/runtimeTaskTypes'
+import { createProcessTerminator } from '@kailoongos/platform/process'
+import { getRuntimeInfo, type RuntimeInfo } from '@kailoongos/platform/runtime'
 
 export interface RuntimeTaskControl {
   stop?: () => Promise<void> | void

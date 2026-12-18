@@ -1,4 +1,4 @@
-# @fluxos/presentation
+# @kailoongos/presentation
 
 Browser-safe deterministic conversation and task projections.
 

@@ -2,9 +2,9 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import type { AnyConversationEvent } from '@fluxos/contracts/conversationEvent'
-import type { ToolResult } from '@fluxos/contracts/agentTypes'
-import type { PatchReceipt } from '@fluxos/contracts/toolResultData'
+import type { AnyConversationEvent } from '@kailoongos/contracts/conversationEvent'
+import type { ToolResult } from '@kailoongos/contracts/agentTypes'
+import type { PatchReceipt } from '@kailoongos/contracts/toolResultData'
 import { ConversationRuntimeRepositoryV2 } from './conversationRuntimeRepositoryV2'
 
 describe('canonical patch effect receipts', () => {

@@ -22,7 +22,7 @@ import type {
   MemoryForgetResponse,
   MemoryUpdateRequest,
   MemoryUpdateResponse,
-} from '@fluxos/contracts/memoryTypes'
+} from '@kailoongos/contracts/memoryTypes'
 import { FLUXAGENT_RULE_FILES, MARKDOWN_INSTRUCTION_MAX_BYTES, loadAllMemoryGroups } from './loaders'
 import {
   MemoryWriter,

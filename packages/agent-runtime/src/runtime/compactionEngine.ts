@@ -8,8 +8,8 @@ import type {
   AgentTurn,
   ToolCall,
   ToolResult,
-} from '@fluxos/contracts/agentTypes'
-import type { HookEventName } from '@fluxos/contracts/hookTypes'
+} from '@kailoongos/contracts/agentTypes'
+import type { HookEventName } from '@kailoongos/contracts/hookTypes'
 import type {
   AgentStateProvider,
   APIConfig,
@@ -19,12 +19,12 @@ import type {
   ContextHandoffFacts,
   ContextReservoirEntry,
   ContextSegment,
-} from '@fluxos/contracts/stateTypes'
-import type { RequestOptions, Result, ToolExecutor } from '@fluxos/contracts/toolExecutor'
-import { toolResultExecutionStatus } from '@fluxos/contracts/toolResultData'
-import type { HookEngine } from '@fluxos/extensions/hooks/hookEngine'
-import { countContextTextTokens } from '@fluxos/models/contextBudgetTokens'
-import { orderProtocolsWithCache, recordWorkingProtocol } from '@fluxos/models/endpointCapabilityCache'
+} from '@kailoongos/contracts/stateTypes'
+import type { RequestOptions, Result, ToolExecutor } from '@kailoongos/contracts/toolExecutor'
+import { toolResultExecutionStatus } from '@kailoongos/contracts/toolResultData'
+import type { HookEngine } from '@kailoongos/extensions/hooks/hookEngine'
+import { countContextTextTokens } from '@kailoongos/models/contextBudgetTokens'
+import { orderProtocolsWithCache, recordWorkingProtocol } from '@kailoongos/models/endpointCapabilityCache'
 import {
   formatProtocolFailure,
   ModelProtocolRequestError,
@@ -33,10 +33,10 @@ import {
   toProtocolAttempt,
   type ModelProtocol,
   type ModelProtocolAttempt,
-} from '@fluxos/models/modelProtocol'
-import { getModelProviderAdapter } from '@fluxos/models/modelProvider'
-import { modelSurfaceSnapshotAnchor, type ModelSurface } from '@fluxos/models/modelSurface'
-import { estimateFastTextTokens } from '@fluxos/models/tokenCounter'
+} from '@kailoongos/models/modelProtocol'
+import { getModelProviderAdapter } from '@kailoongos/models/modelProvider'
+import { modelSurfaceSnapshotAnchor, type ModelSurface } from '@kailoongos/models/modelSurface'
+import { estimateFastTextTokens } from '@kailoongos/models/tokenCounter'
 import type { CacheMonitor } from '../cacheMonitor'
 import {
   buildContextHandoff,

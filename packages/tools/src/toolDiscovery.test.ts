@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { ToolCall } from '@fluxos/contracts/agentTypes'
+import type { ToolCall } from '@kailoongos/contracts/agentTypes'
 import { decodeDeferredToolCall } from './toolDiscovery'
 import { getAllTools, getResidentToolsForMode, getToolByName, getToolsForMode, isResidentToolName, validateToolArgs } from './toolRegistry'
 import { toolsToAnthropicFormat, toolsToOpenAIFormat } from '../../models/src/toolSchemas'

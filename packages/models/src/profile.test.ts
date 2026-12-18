@@ -5,7 +5,7 @@ import {
   normalizeProfile,
 } from './profile'
 
-describe('FluxOs profile', () => {
+describe('KaiLoongOs profile', () => {
   it('normalizes empty profile input to clean defaults without built-in personas', () => {
     expect(DEFAULT_PROFILE.interfaceLanguage).toBe('zh-CN')
     expect(DEFAULT_PROFILE.enabledPersonaIds).toEqual([])

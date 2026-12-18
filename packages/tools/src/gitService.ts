@@ -3,15 +3,15 @@ import { statSync } from 'node:fs'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { isAbsolute, join, relative, resolve } from 'node:path'
 import { tmpdir } from 'node:os'
-import type { ToolExecutor } from '@fluxos/contracts/toolExecutor'
-import { resolveGitdirFromDotGitFile } from '@fluxos/platform/sandbox'
+import type { ToolExecutor } from '@kailoongos/contracts/toolExecutor'
+import { resolveGitdirFromDotGitFile } from '@kailoongos/platform/sandbox'
 
 const DEFAULT_OUTPUT_LIMIT = 60_000
 const MAX_PATHS_PER_OPERATION = 200
 const MAX_GIT_PATH_LENGTH = 1_024
 
-import type { GitDiffScope, GitFileState, GitCommitSummary, GitSnapshot, GitIntegrationPhase, GitOperationState, GitIntegrationState, GitOperationResult } from '@fluxos/contracts/gitTypes'
-export type { GitDiffScope, GitFileState, GitCommitSummary, GitSnapshot, GitIntegrationPhase, GitOperationState, GitIntegrationState, GitOperationResult } from '@fluxos/contracts/gitTypes'
+import type { GitDiffScope, GitFileState, GitCommitSummary, GitSnapshot, GitIntegrationPhase, GitOperationState, GitIntegrationState, GitOperationResult } from '@kailoongos/contracts/gitTypes'
+export type { GitDiffScope, GitFileState, GitCommitSummary, GitSnapshot, GitIntegrationPhase, GitOperationState, GitIntegrationState, GitOperationResult } from '@kailoongos/contracts/gitTypes'
 
 interface GitCommandResult {
   ok: boolean

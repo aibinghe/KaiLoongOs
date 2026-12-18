@@ -27,7 +27,7 @@ function makeTempDir(prefix: string): string {
 }
 
 function initGitRepo(): { repoDir: string; worktreesRoot: string } {
-  const root = makeTempDir('fluxos-wt-test-')
+  const root = makeTempDir('kailoongos-wt-test-')
   const repoDir = join(root, 'repo')
   const worktreesRoot = join(root, 'worktrees')
   mkdirSync(repoDir, { recursive: true })
@@ -39,9 +39,9 @@ function initGitRepo(): { repoDir: string; worktreesRoot: string } {
       env: {
         ...process.env,
         GIT_AUTHOR_NAME: 'FluxTest',
-        GIT_AUTHOR_EMAIL: 'test@fluxos.local',
+        GIT_AUTHOR_EMAIL: 'test@kailoongos.local',
         GIT_COMMITTER_NAME: 'FluxTest',
-        GIT_COMMITTER_EMAIL: 'test@fluxos.local',
+        GIT_COMMITTER_EMAIL: 'test@kailoongos.local',
       },
     })
 
@@ -104,9 +104,9 @@ describe('Zero-Fetch Git WorktreeManager', () => {
       env: {
         ...process.env,
         GIT_AUTHOR_NAME: 'Worker',
-        GIT_AUTHOR_EMAIL: 'worker@fluxos.local',
+        GIT_AUTHOR_EMAIL: 'worker@kailoongos.local',
         GIT_COMMITTER_NAME: 'Worker',
-        GIT_COMMITTER_EMAIL: 'worker@fluxos.local',
+        GIT_COMMITTER_EMAIL: 'worker@kailoongos.local',
       },
     })
 
@@ -162,9 +162,9 @@ describe('Zero-Fetch Git WorktreeManager', () => {
       env: {
         ...process.env,
         GIT_AUTHOR_NAME: 'FluxTest',
-        GIT_AUTHOR_EMAIL: 'test@fluxos.local',
+        GIT_AUTHOR_EMAIL: 'test@kailoongos.local',
         GIT_COMMITTER_NAME: 'FluxTest',
-        GIT_COMMITTER_EMAIL: 'test@fluxos.local',
+        GIT_COMMITTER_EMAIL: 'test@kailoongos.local',
       },
     })
     execFileSync('git', ['commit', '-q', '-m', 'multi-line app.ts'], {
@@ -172,9 +172,9 @@ describe('Zero-Fetch Git WorktreeManager', () => {
       env: {
         ...process.env,
         GIT_AUTHOR_NAME: 'FluxTest',
-        GIT_AUTHOR_EMAIL: 'test@fluxos.local',
+        GIT_AUTHOR_EMAIL: 'test@kailoongos.local',
         GIT_COMMITTER_NAME: 'FluxTest',
-        GIT_COMMITTER_EMAIL: 'test@fluxos.local',
+        GIT_COMMITTER_EMAIL: 'test@kailoongos.local',
       },
     })
     mkdirSync(join(repoDir, 'node_modules', 'dep'), { recursive: true })

@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 import type { PersistedConversation } from './types'
 import type { ConversationJournalWriterStats } from './journalWriter'
-import type { AnyConversationEvent } from '@fluxos/contracts/conversationEvent'
+import type { AnyConversationEvent } from '@kailoongos/contracts/conversationEvent'
 
 export interface ConversationRecoveryExportHealth {
   status: 'healthy' | 'degraded'
